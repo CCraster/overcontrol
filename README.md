@@ -7,7 +7,7 @@
 *城市调度 AI「OMNI」注销了你的手工操作权限。单指滑动带队闯关，选门升级，夺回属于每个人的自主选择权。*
 
 [![Live Play](https://img.shields.io/badge/在线试玩-overcontrol.craster.top-ff6b4a?style=for-the-badge)](https://overcontrol.craster.top/)
-[![Version](https://img.shields.io/badge/Version-v2.3.0-1f2937?style=for-the-badge)](package.json)
+[![Version](https://img.shields.io/badge/Version-v2.4.0-1f2937?style=for-the-badge)](package.json)
 [![Stack](https://img.shields.io/badge/Three.js-HD--2D%20%2B%20React%2019-20e47c?style=for-the-badge)](#技术架构)
 [![License](https://img.shields.io/badge/Code-MIT-3b82f6?style=for-the-badge)](LICENSE)
 
@@ -15,7 +15,7 @@
 
 <br>
 
-<img src="docs/demo.gif" alt="OVERCONTROL 实机战斗演示" width="280"><br>
+<img src="docs/demo.webp" alt="OVERCONTROL 实机战斗演示" width="280"><br>
 <sub><b>实机战斗演示</b> · 单指滑步齐射 → 射红门转蓝 <code>+2</code> 归队 → 3D 赛璐璐走廊冲锋</sub>
 
 </div>
