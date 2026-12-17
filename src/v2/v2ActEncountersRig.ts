@@ -1,0 +1,869 @@
+import * as THREE from 'three';
+import type { SimEvent } from '../engine/types';
+import type { EncounterId } from '../content/campaign';
+import { getArcConduitBounds } from '../engine/encounters/arena';
+import { getEliteAttackBounds } from '../engine/encounters/elites';
+import { getLaneHazardBounds, type M1BossState, type M1Snapshot } from '../engine/m1Prototype';
+import { createHd2dSpriteMaterial, type Hd2dSpritePack } from './v2Hd2d';
+import { createEnvironmentKit, IndustrialBatch, MovingParts } from './v2EnvironmentKit';
+import { createArcConduitMaterial, createTacticalWarningMaterial, updateTacticalWarning } from './v2Shaders';
+import type { V2Materials } from './v2Models';
+
+export type V2BossExtView = M1BossState;
+export type V2MechanicsView = Pick<
+  M1Snapshot,
+  'arcDrone' | 'activeRelays' | 'arcConduits' | 'surgePylons' | 'ballLightnings' | 'stormZones'
+> & Partial<Pick<M1Snapshot, 'enemies'>>;
+
+export interface V2ActEncountersRig {
+  group: THREE.Group;
+  syncEncounter: (boss: V2BossExtView | null, time: number, warningScale?: number) => void;
+  triggerEmp: (event: Extract<SimEvent, { type: 'pylon_emp' }>, time: number) => void;
+  syncMechanics: (mech: V2MechanicsView, time: number) => void;
+  setEnvironment: (liberationWarmth: number, fogColor: THREE.Color, time: number) => void;
+  dispose: () => void;
+}
+
+function resolveEncounterTexture(hd2d: Hd2dSpritePack, encounterId: EncounterId): THREE.Texture {
+  switch (encounterId) {
+    case 'elite_1_1_twin_shield':
+      return hd2d.eliteTwinShield ?? hd2d.shieldbotWalk;
+    case 'elite_1_2_crusher_rig':
+      return hd2d.eliteCrusher ?? hd2d.truck503;
+    case 'elite_2_1_arc_sweeper':
+      return hd2d.eliteArcSweeper ?? hd2d.shieldbotWalk;
+    case 'elite_2_2_spider_broodmother':
+      return hd2d.eliteBroodmother ?? hd2d.spiderWalk;
+    case 'boss_volt02':
+      return hd2d.bossVolt02 ?? hd2d.bossGantry;
+    case 'elite_3_1_holo_sentinel':
+      return hd2d.eliteHoloSentinel ?? hd2d.shieldbotWalk;
+    case 'elite_3_2_mirror_engineers':
+      return hd2d.eliteMirrorEngineers ?? hd2d.mechHero;
+    case 'boss_omni99':
+      return hd2d.bossOmni99 ?? hd2d.bossGantry;
+    default:
+      return hd2d.bossGantry;
+  }
+}
+
+function createMetaPlaqueTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 320;
+  const g = c.getContext('2d')!;
+  const grad = g.createLinearGradient(0, 0, 0, 320);
+  grad.addColorStop(0, '#fff9e6');
+  grad.addColorStop(1, '#f2d99b');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 512, 320);
+
+  g.strokeStyle = '#141d2e';
+  g.lineWidth = 14;
+  g.strokeRect(10, 10, 492, 300);
+
+  g.strokeStyle = '#d49a1a';
+  g.lineWidth = 5;
+  g.strokeRect(24, 24, 464, 272);
+
+  g.fillStyle = '#141d2e';
+  g.font = '900 28px sans-serif';
+  g.textAlign = 'center';
+  g.fillText('OMNI AUTO-CLEAR CERTIFICATE', 256, 76);
+
+  g.fillStyle = '#d98a00';
+  g.font = '900 84px sans-serif';
+  g.fillText('RANK S+', 256, 174);
+
+  g.fillStyle = '#c81e32';
+  g.font = '900 30px sans-serif';
+  g.fillText('系统已代您自动通关 · 永久休假', 256, 232);
+
+  g.fillStyle = '#2d3b52';
+  g.font = '700 20px sans-serif';
+  g.fillText('OMNI 市政授勋处 · 永久休假许可已签发', 256, 274);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function createV2ActEncountersRig(
+  mats: V2Materials,
+  shieldMat: THREE.ShaderMaterial,
+  hd2d: Hd2dSpritePack,
+): V2ActEncountersRig {
+  const group = new THREE.Group();
+  const kit = createEnvironmentKit();
+  const disposables: Array<{ dispose: () => void }> = [kit];
+
+  // ==================== 1. 非 ROUTE-01 通用精英 & Act 2/3 Boss 核心立绘 ====================
+  const encRoot = new THREE.Group();
+  encRoot.visible = false;
+  group.add(encRoot);
+
+  const mainGeo = new THREE.PlaneGeometry(1, 1);
+  mainGeo.translate(0, 0.48, 0);
+  const mainMat = createHd2dSpriteMaterial({
+    map: hd2d.bossGantry,
+    emissiveMode: 'auto',
+    emissiveBoost: 1.05,
+  });
+  const mainMesh = new THREE.Mesh(mainGeo, mainMat);
+  encRoot.add(mainMesh);
+  disposables.push(mainGeo, mainMat);
+
+  // 精英弱点信标 & 全息假分身（3-1）
+  const decoyMat = createHd2dSpriteMaterial({
+    map: hd2d.bossGantry,
+    emissiveMode: 'afterimage',
+    transparent: true,
+    additive: true,
+  });
+  const decoyMesh = new THREE.Mesh(mainGeo, decoyMat);
+  decoyMesh.visible = false;
+  group.add(decoyMesh);
+  disposables.push(decoyMat);
+
+  const weakBeaconGeo = new THREE.OctahedronGeometry(0.42, 1);
+  const weakBeaconMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(2.2, 1.35, 0.2),
+    toneMapped: false,
+  });
+  const weakBeacon = new THREE.Mesh(weakBeaconGeo, weakBeaconMat);
+  weakBeacon.visible = false;
+  group.add(weakBeacon);
+  disposables.push(weakBeaconGeo, weakBeaconMat);
+
+  // 精英与 OMNI 互斥，复用一张按真实判定边界缩放的预警平面。
+  const laneWarnGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+  const laneWarnMat = createTacticalWarningMaterial('elite');
+  const laneWarnMesh = new THREE.Mesh(laneWarnGeo, laneWarnMat);
+  laneWarnMesh.visible = false;
+  group.add(laneWarnMesh);
+  disposables.push(laneWarnGeo, laneWarnMat);
+  const beamGeo = new THREE.BoxGeometry(0.18, 0.24, 1);
+  const beamMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(2.6, 0.31, 0.26), transparent: true, depthWrite: false, toneMapped: false,
+  });
+  const rail = new THREE.Mesh(beamGeo, beamMat);
+  rail.name = 'OmniRail';
+  rail.visible = false;
+  group.add(rail);
+  disposables.push(beamGeo, beamMat);
+
+  // 精英动态护盾片（1-1 双盾 / 2-1 电弧清道夫）
+  const eliteShieldGeo = new THREE.CylinderGeometry(1.75, 1.75, 2.8, 12, 1, true, -Math.PI * 0.3, Math.PI * 0.6);
+  const eliteShieldMesh = new THREE.Mesh(eliteShieldGeo, shieldMat);
+  eliteShieldMesh.visible = false;
+  group.add(eliteShieldMesh);
+  disposables.push(eliteShieldGeo);
+
+  // ==================== 2. VOLT-02 P2 双联旋转磁电涡轮柱（紧凑铜青等离子定子，绝不遮挡 Boss 精绘立绘） ====================
+  const podCylGeo = new THREE.CylinderGeometry(0.28, 0.34, 1.08, 12);
+  const podRingGeo = new THREE.TorusGeometry(0.54, 0.075, 8, 20);
+  podRingGeo.rotateX(Math.PI / 2);
+  const podCopperMat = new THREE.MeshToonMaterial({
+    color: '#d99044', emissive: '#412818', gradientMap: kit.materials.copper.gradientMap,
+  });
+  const podCharredMat = mats.gunmetal;
+  const podGlowMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.32, 1.95, 2.65), toneMapped: false });
+  const tetherMat = new THREE.LineBasicMaterial({
+    color: new THREE.Color(0.35, 1.8, 2.6),
+    transparent: true,
+    opacity: 0.85,
+  });
+  disposables.push(podCylGeo, podRingGeo, podCopperMat, podGlowMat, tetherMat);
+
+  const stator = new IndustrialBatch(kit);
+  for (let i = 0; i < 8; i++) {
+    const a = i * Math.PI / 4;
+    const x = Math.sin(a), z = Math.cos(a);
+    stator.box('#c87741', [x * 0.41, 0, z * 0.41], [0.22, 1.21, 0.17], [0, a, 0]);
+    for (const y of [-0.57, 0.57])
+      stator.box('#e4e8e7', [x * 0.49, y, z * 0.49], [0.32, 0.34, 0.26], [0, a, 0]);
+  }
+  const rotor = stator.finish(0.026);
+  const voltPods: Array<{
+    stator: THREE.Group;
+    root: THREE.Group;
+    body: THREE.Mesh;
+    ring: THREE.Mesh;
+    tether: THREE.Line;
+    tetherPos: Float32Array;
+  }> = [];
+  for (let i = 0; i < 2; i += 1) {
+    const root = new THREE.Group();
+    root.visible = false;
+    const body = new THREE.Mesh(podCylGeo, podCopperMat);
+    const ring = new THREE.Mesh(podRingGeo, podGlowMat);
+    const winding = rotor.clone();
+    root.add(body, ring, winding);
+    const tetherPos = new Float32Array(6);
+    const tGeo = new THREE.BufferGeometry();
+    tGeo.setAttribute('position', new THREE.BufferAttribute(tetherPos, 3));
+    const tether = new THREE.Line(tGeo, tetherMat);
+    tether.visible = false;
+    tether.frustumCulled = false;
+    group.add(root, tether);
+    disposables.push(tGeo);
+    voltPods.push({ root, body, ring, stator: winding, tether, tetherPos });
+  }
+
+  // ==================== 3. OMNI v9.9 四重同心数据环 + Meta 假 S 牌匾 + 实体红总电闸 ====================
+  // 局部 +X 留出锁扣缺口。破环后下一层使用半径 1.45m 的真实弱点轨道。
+  const dataRingMeshes = Array.from({ length: 4 }, (_, i) => {
+    const r = 1.45 + i * 0.57;
+    const ring = new IndustrialBatch(kit);
+    const gap = 0.88 / r;
+    const pitch = (Math.PI * 2 - gap) / 12;
+    ring.part('#bda273', new THREE.TorusGeometry(r - 0.14, 0.079, 6, 64, Math.PI * 2 - gap),
+      [0, 0, 0], [0, 0, gap / 2]);
+    for (let k = 0; k < 12; ++k) {
+      const a = gap / 2 + k * pitch;
+      ring.part(k % 3 === 0 ? '#a3b6cb' : '#e4e8e7',
+        new THREE.TorusGeometry(r, 0.148, 6, 7, pitch * 0.91), [0, 0, 0], [0, 0, a]);
+      ring.box('#34465d', [r * Math.cos(a), r * Math.sin(a), 0], [0.39, 0.069, 0.28], [0, 0, a]);
+    }
+    const mesh = ring.finish(0.039);
+    mesh.visible = false;
+    mesh.name = 'OmniRing' + i;
+    group.add(mesh);
+    return { mesh, r };
+  });
+  const latch = new IndustrialBatch(kit);
+  latch.box('#5d3e29', [0, 0, 0], [0.65, 0.89, 0.32]);
+  for (const s of [-1, 1]) latch.box('#ffb326', [0, s * 0.33, 0.22], [0.79, 0.2, 0.21]);
+  latch.cylinder(new THREE.Color(2.5, 1.11, 0.06), [0, 0, 0.29], [0.6, 0.25, 0.6], [Math.PI / 2, 0, 0]);
+  latch.box('#ffedac', [0, 0, 0.44], [0.36, 0.13, 0.05]);
+  const ringWeakGroup = latch.finish(0.048);
+  ringWeakGroup.name = 'OmniWeakLatch';
+  ringWeakGroup.visible = false;
+  group.add(ringWeakGroup);
+
+  const plaqueTex = createMetaPlaqueTexture();
+  const plaqueGeo = new THREE.BoxGeometry(5.2, 3.25, 0.24);
+  const plaqueMat = new THREE.MeshBasicMaterial({ map: plaqueTex });
+  const plaqueSealGeo = new THREE.OctahedronGeometry(0.62, 0);
+  const plaqueSealMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(2.1, 0.2, 0.32),
+    toneMapped: false,
+  });
+  const plaqueFrame = new IndustrialBatch(kit);
+  plaqueFrame.box('#34465d', [0, 0, -0.21], [5.76, 3.79, 0.33]);
+  for (const s of [-1, 1]) {
+    plaqueFrame.box('#d2ae6b', [s * 2.69, 0, 0], [0.22, 3.64, 0.32]);
+    plaqueFrame.box('#d2ae6b', [0, s * 1.72, 0], [5.55, 0.22, 0.32]);
+    for (const y of [-1.67, 1.67])
+      plaqueFrame.cylinder('#fbe19e', [s * 2.65, y, 0.22], [0.36, 0.19, 0.36], [Math.PI / 2, 0, 0]);
+  }
+  const plaqueGroup = plaqueFrame.finish(0.052);
+  plaqueGroup.visible = false;
+  const plaqueSlab = new THREE.Mesh(plaqueGeo, plaqueMat);
+  const plaqueSeal = new THREE.Mesh(plaqueSealGeo, plaqueSealMat);
+  plaqueSeal.position.set(0, -0.35, 0.26);
+  plaqueGroup.add(plaqueSlab, plaqueSeal);
+  group.add(plaqueGroup);
+  disposables.push(plaqueTex, plaqueGeo, plaqueMat, plaqueSealGeo, plaqueSealMat);
+
+  const cabinet = new IndustrialBatch(kit);
+  cabinet.box('safety', [0, 0.14, 0], [2.41, 0.28, 1.66]);
+  cabinet.box('steel', [0, 1.27, -0.21], [2, 2.18, 0.91]);
+  cabinet.box('#354555', [0, 1.12, 0.25], [1.65, 1.67, 0.31]);
+  cabinet.box('manual', [0, 2.08, 0.36], [1.41, 0.42, 0.17]);
+  cabinet.box('ceramic', [0, 2.44, -0.22], [2.46, 0.29, 1.19]);
+  const handle = new IndustrialBatch(kit);
+  for (const s of [-1, 1]) {
+    cabinet.box('ceramic', [s * 1.04, 1.24, -0.11], [0.41, 2.12, 1.14], [0, 0, s * 0.07]);
+    cabinet.box('#c07a45', [s * 0.73, 1.09, 0.47], [0.18, 1.57, 0.21]);
+    for (const y of [0.43, 1.23, 1.75])
+      cabinet.cylinder('#c9cfcb', [s * 0.73, y, 0.6], [0.13, 0.1, 0.13], [Math.PI / 2, 0, 0]);
+    handle.box('#a86136', [s * 0.47, 0.73, 0], [0.17, 1.53, 0.2]);
+    handle.cylinder('#243344', [s * 0.47, 0, 0], [0.39, 0.38, 0.39], [0, 0, Math.PI / 2]);
+  }
+  handle.cylinder('#e12629', [0, 1.43, 0], [0.43, 1.81, 0.43], [0, 0, Math.PI / 2]);
+  for (const x of [-0.77, -0.55, 0.39, 0.68])
+    handle.box('#b7875f', [x, 1.49, 0.199], [0.115, 0.071, 0.035], [0, 0, 0.34]);
+  const switchGroup = cabinet.finish(0.056);
+  switchGroup.name = 'MasterSwitch';
+  switchGroup.visible = false;
+  const swLeverPivot = handle.finish(0.053);
+  swLeverPivot.name = 'ManualLever';
+  swLeverPivot.position.set(0, 1.28, 0.66);
+  const swBeaconGeo = new THREE.RingGeometry(1.34, 1.42, 40).rotateX(-Math.PI / 2);
+  const swBeaconMat = new THREE.MeshBasicMaterial({ color: '#ffbf4a' });
+  const swBeacon = new THREE.Mesh(swBeaconGeo, swBeaconMat);
+  swBeacon.position.y = 0.04;
+  switchGroup.add(swLeverPivot, swBeacon);
+  group.add(switchGroup);
+  disposables.push(swBeaconGeo, swBeaconMat);
+
+  // 轨道和放电图案均使用 [−0.5, 0.5] 局部坐标，由判定范围统一缩放。
+  const railBatch = new IndustrialBatch(kit);
+  for (const s of [-1, 1]) {
+    railBatch.box('#15202b', [s * 0.464, -0.029, 0], [0.072, 0.028, 1]);
+    for (let i = 0; i < 8; ++i) {
+      const z = (i + 0.5) / 8 - 0.5;
+      railBatch.box('#cf8044', [s * 0.469, -0.017, z], [0.043, 0.022, 0.119]);
+      railBatch.box('#e4e8e7', [s * 0.434, -0.013, z], [0.059, 0.024, 0.041]);
+      railBatch.box('#f2b067', [s * 0.461, -0.005, z], [0.009, 0.008, 0.106]);
+    }
+  }
+  const rails = railBatch.finish();
+  const conduitGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+  const conduits = Array.from({ length: 6 }, () => {
+    const mat = createArcConduitMaterial();
+    const mesh = new THREE.Mesh(conduitGeo, mat);
+    mesh.name = 'ArcConduit';
+    mesh.visible = false;
+    mesh.add(rails.clone());
+    group.add(mesh);
+    disposables.push(mat);
+    return { mesh, mat };
+  });
+  disposables.push(conduitGeo);
+
+  // 保留放电瞬间的圆心和半径，与已经销毁的电容柱脱离。
+  const empRingGeo = new THREE.RingGeometry(0.952, 1.0, 48);
+  empRingGeo.rotateX(-Math.PI / 2);
+  const empRings: Array<{ mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; start: number; radius: number }> = [];
+  for (let i = 0; i < 4; i += 1) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(0.38, 1.95, 2.55),
+      transparent: true,
+      opacity: 0,
+      side: THREE.FrontSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const mesh = new THREE.Mesh(empRingGeo, mat);
+    mesh.visible = false;
+    group.add(mesh);
+    disposables.push(mat);
+    mesh.name = 'PylonEMP';
+    empRings.push({ mesh, mat, start: -Infinity, radius: 0 });
+  }
+  disposables.push(empRingGeo);
+  const triggerEmp: V2ActEncountersRig['triggerEmp'] = (event, time) => {
+    const slot = empRings.reduce((a, b) => a.start <= b.start ? a : b);
+    slot.start = time;
+    slot.radius = event.radius;
+    slot.mesh.position.set(event.x, 0.08, event.z);
+  };
+
+  // 球形闪电池
+  const ballGeo = new THREE.SphereGeometry(0.55, 14, 12);
+  const balls: Array<{ group: THREE.Group; coreMat: THREE.MeshBasicMaterial }> = [];
+  for (let i = 0; i < 6; i += 1) {
+    const bg = new THREE.Group();
+    bg.visible = false;
+    const coreMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(0.55, 2.1, 2.65),
+      toneMapped: false,
+    });
+    const core = new THREE.Mesh(ballGeo, coreMat);
+    bg.add(core);
+    group.add(bg);
+    disposables.push(coreMat);
+    balls.push({ group: bg, coreMat });
+  }
+  disposables.push(ballGeo);
+
+  // 雷暴落雷预警圈 + 垂直闪电柱
+  const stormOuterGeo = new THREE.RingGeometry(0.86, 1.0, 24);
+  stormOuterGeo.rotateX(-Math.PI / 2);
+  const stormInnerGeo = new THREE.CircleGeometry(1.0, 24);
+  stormInnerGeo.rotateX(-Math.PI / 2);
+  const stormSlots: Array<{
+    group: THREE.Group;
+    outerMat: THREE.MeshBasicMaterial;
+    inner: THREE.Mesh;
+    innerMat: THREE.MeshBasicMaterial;
+  }> = [];
+  for (let i = 0; i < 6; i += 1) {
+    const sg = new THREE.Group();
+    sg.visible = false;
+    const outerMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(2.0, 0.32, 0.45),
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const innerMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(0.4, 1.8, 2.4),
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const outer = new THREE.Mesh(stormOuterGeo, outerMat);
+    outer.position.y = 0.05;
+    const inner = new THREE.Mesh(stormInnerGeo, innerMat);
+    inner.position.y = 0.04;
+    sg.add(outer, inner);
+    group.add(sg);
+    disposables.push(outerMat, innerMat);
+    stormSlots.push({ group: sg, outerMat, inner, innerMat });
+  }
+  disposables.push(stormOuterGeo, stormInnerGeo);
+
+  // 落雷、球形闪电和接力共用折线段。端点严格落在目标位置，只有中间节点抖动。
+  const strokes = new MovingParts(group, 'ArcSegments', 512, new THREE.BoxGeometry(), true);
+  const rings = new MovingParts(group, 'RelayRings', 12, new THREE.TorusGeometry(1, 0.038, 6, 36), true);
+  const arms = new MovingParts(group, 'RelayArms', 16, new THREE.BoxGeometry());
+  disposables.push(strokes, rings, arms);
+  const plasma = new THREE.Color(0.42, 1.7, 2.4);
+  const gold = new THREE.Color(2.28, 1.17, 0.25);
+  function arc(color: THREE.Color, x: number, y: number, z: number, tx: number, ty: number, tz: number,
+      time: number, amplitude: number, steps: number) {
+    let px = x, py = y, pz = z;
+    for (let i = 1; i <= steps; i++) {
+      const u = i / steps;
+      const phase = i * 9.17 + Math.floor(time * 19) * 1.73 + z;
+      const jitter = i === steps ? 0 : amplitude;
+      const nx = x + (tx - x) * u + jitter * Math.sin(phase);
+      const ny = y + (ty - y) * u + jitter * Math.cos(phase * 2.13) * 0.58;
+      const nz = z + (tz - z) * u;
+      const dx = nx - px, dy = ny - py, dz = nz - pz;
+      const width = 0.041 + amplitude * 0.12;
+      strokes.add(color, (px + nx) / 2, (py + ny) / 2, (pz + nz) / 2, width, width,
+        Math.hypot(dx, dy, dz) + width * 0.6, -Math.atan2(dy, dz), Math.atan2(dx, Math.hypot(dy, dz)));
+      px = nx;
+      py = ny;
+      pz = nz;
+    }
+  }
+  const ghosts = [0.54, 0.25].map(alpha => {
+    const mat = createHd2dSpriteMaterial({ map: hd2d.engineerHover, transparent: true, emissiveMode: 'afterimage' });
+    mat.forceSinglePass = true;
+    mat.uniforms.uAlpha.value = alpha;
+    const sprite = new THREE.Mesh(mainGeo, mat);
+    sprite.rotation.set(-0.42, 0, -0.39);
+    sprite.scale.setScalar(1.93);
+    sprite.visible = false;
+    group.add(sprite);
+    disposables.push(mat);
+    return sprite;
+  });
+
+  // SQ-02 凌工浮游电弧无人机 + 瞬时高压链闪连线
+  const arcDroneGroup = new THREE.Group();
+  arcDroneGroup.visible = false;
+  const droneBodyGeo = new THREE.OctahedronGeometry(0.32, 0);
+  const droneRingGeo = new THREE.TorusGeometry(0.46, 0.045, 6, 16);
+  droneRingGeo.rotateX(Math.PI / 2);
+  const droneBodyMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(0.76, 0.52, 2.35),
+    toneMapped: false,
+  });
+  const droneBody = new THREE.Mesh(droneBodyGeo, droneBodyMat);
+  const droneRing = new THREE.Mesh(droneRingGeo, podGlowMat);
+  arcDroneGroup.add(droneBody, droneRing);
+  const droneArcPos = new Float32Array(6);
+  const droneArcGeo = new THREE.BufferGeometry();
+  droneArcGeo.setAttribute('position', new THREE.BufferAttribute(droneArcPos, 3));
+  const droneArcLine = new THREE.Line(droneArcGeo, tetherMat);
+  droneArcLine.visible = false;
+  droneArcLine.frustumCulled = false;
+  group.add(arcDroneGroup, droneArcLine);
+  disposables.push(droneBodyGeo, droneRingGeo, droneBodyMat, droneArcGeo);
+
+  const syncEncounter = (boss: V2BossExtView | null, time: number, warningScale = 1) => {
+    const encId = boss?.encounterId ?? 'boss_route01';
+    rail.visible = false;
+    laneWarnMesh.visible = false;
+    const isNonRoute01 = boss && (boss.active || boss.liberationBlend > 0) && encId !== 'boss_route01';
+    if (!isNonRoute01 || !boss) {
+      mainMat.uniforms.uMap.value = decoyMat.uniforms.uMap.value = null;
+      encRoot.visible = false;
+      decoyMesh.visible = false;
+      weakBeacon.visible = false;
+      eliteShieldMesh.visible = false;
+      voltPods.forEach((p) => {
+        p.root.visible = false;
+        p.tether.visible = false;
+      });
+      dataRingMeshes.forEach((r) => {
+        r.mesh.visible = false;
+      });
+      ringWeakGroup.visible = false;
+      plaqueGroup.visible = false;
+      switchGroup.visible = false;
+      return;
+    }
+
+    encRoot.visible = boss.active;
+    const isVolt = encId === 'boss_volt02';
+    const isOmni = encId === 'boss_omni99';
+    const isActBoss = isVolt || isOmni;
+
+    const tex = resolveEncounterTexture(hd2d, encId);
+    if (mainMat.uniforms.uMap!.value !== tex) {
+      mainMat.uniforms.uMap!.value = tex;
+    }
+    const baseW = isOmni ? 6.8 : isVolt ? 7.0 : 4.55;
+    const baseH = isOmni ? 6.4 : isVolt ? 5.9 : 4.35;
+    const easeDrop = 1 - Math.pow(1 - Math.min(1, boss.entryProgress), 3);
+    const dropY = (1 - easeDrop) * 7.5;
+    const stunShake = boss.stunTimer > 0 ? Math.sin(time * 46) * 0.14 : 0;
+    const hoverY = isOmni ? 0.55 + Math.sin(time * 2.4) * 0.2 : 0.12 + Math.sin(time * 3.2) * 0.08;
+    encRoot.position.set(boss.x + stunShake, dropY + hoverY, boss.z - boss.hitFlash * 0.18);
+    mainMesh.scale.set(baseW, baseH, 1);
+    mainMat.uniforms.uHitFlash!.value = boss.hitFlash * 0.65;
+    mainMat.uniforms.uCharred!.value = boss.phase === 'liberating' ? boss.phaseProgress * 0.6 : 0;
+    mainMat.uniforms.uEmissiveBoost!.value = boss.stunTimer > 0 ? 1.85 : isActBoss ? 1.15 : 0.95;
+
+    // 精英机制可视化（弱点信标 / 锁道预警 / 全息分身 / 能量盾）
+    const es = boss.eliteState;
+    if (es && !isActBoss) {
+      if (es.weakpointExposed) {
+        weakBeacon.visible = true;
+        weakBeacon.position.set(es.weakpointX, 2.25 + Math.sin(time * 12) * 0.14, boss.z + 0.9);
+        weakBeacon.rotation.y = time * 4.5;
+        weakBeacon.scale.setScalar(0.9 + Math.sin(time * 18) * 0.16);
+      } else {
+        weakBeacon.visible = false;
+      }
+
+      const eliteAttackBounds = getEliteAttackBounds(es);
+      if (Number.isFinite(eliteAttackBounds.minX) && Number.isFinite(eliteAttackBounds.maxX) && eliteAttackBounds.maxX > eliteAttackBounds.minX) {
+        const centerX = (eliteAttackBounds.minX + eliteAttackBounds.maxX) * 0.5;
+        const width = eliteAttackBounds.maxX - eliteAttackBounds.minX;
+        laneWarnMesh.visible = true;
+        const length = 5 - boss.z;
+        laneWarnMesh.position.set(centerX, 0.045, boss.z + length / 2);
+        laneWarnMesh.scale.set(width, 1, length);
+        const progress = es.telegraphProgress ?? 0;
+        const remaining = (1 - progress) * (boss.phase === 1 ? 1.15 : 0.92) * warningScale;
+        updateTacticalWarning(laneWarnMat, 'elite', time, progress, remaining, length);
+      } else {
+        laneWarnMesh.visible = false;
+      }
+
+      if (encId === 'elite_3_1_holo_sentinel' && es.decoySide !== undefined) {
+        decoyMesh.visible = true;
+        if (decoyMat.uniforms.uMap!.value !== tex) decoyMat.uniforms.uMap!.value = tex;
+        const decoyX = es.decoySide === 0 ? -1.78 : 1.78;
+        decoyMesh.position.set(decoyX, hoverY, boss.z + 0.4);
+        decoyMesh.scale.set(baseW * 0.92, baseH * 0.92, 1);
+        decoyMat.uniforms.uAlpha!.value = 0.55 + Math.sin(time * 14) * 0.12;
+        decoyMat.uniforms.uTime!.value = time;
+      } else {
+        decoyMesh.visible = false;
+      }
+
+      const showEliteShield =
+        (encId === 'elite_1_1_twin_shield' || encId === 'elite_2_1_arc_sweeper') && boss.stunTimer <= 0;
+      eliteShieldMesh.visible = showEliteShield;
+      if (showEliteShield) {
+        eliteShieldMesh.position.set(boss.shieldVisualX, 1.85, boss.z + 1.5);
+      }
+    } else {
+      weakBeacon.visible = false;
+      laneWarnMesh.visible = false;
+      decoyMesh.visible = false;
+      eliteShieldMesh.visible = false;
+    }
+
+    // VOLT-02 P2 双旋转磁电涡轮柱（严格读取引擎 podLeftX/Z & podRightX/Z！）
+    if (isVolt && (boss.phase === 2 || boss.phase === 'to_phase2')) {
+      const podsData = [
+        { x: boss.podLeftX ?? -2.4, z: boss.podLeftZ ?? boss.z + 1.2, broken: boss.capLeftBroken, flash: boss.capLeftHitFlash },
+        { x: boss.podRightX ?? 2.4, z: boss.podRightZ ?? boss.z + 1.2, broken: boss.capRightBroken, flash: boss.capRightHitFlash },
+      ];
+      podsData.forEach((pd, i) => {
+        const slot = voltPods[i]!;
+        slot.root.visible = true;
+        slot.root.position.set(pd.x, 1.85 + Math.sin(time * 6 + i * 2) * 0.12, pd.z);
+        slot.body.material = pd.broken ? podCharredMat : podCopperMat;
+        slot.stator.visible = slot.ring.visible = !pd.broken;
+        slot.stator.rotation.y = time * (i ? -4 : 4);
+
+        slot.ring.rotation.z = time * 5.5 * (i === 0 ? 1 : -1);
+        slot.root.scale.setScalar(pd.broken ? 0.82 : 1.0 + pd.flash * 0.16);
+        slot.tether.visible = !pd.broken;
+        if (!pd.broken) {
+          slot.tetherPos[0] = pd.x;
+          slot.tetherPos[1] = 2.0;
+          slot.tetherPos[2] = pd.z;
+          slot.tetherPos[3] = boss.x;
+          slot.tetherPos[4] = 3.2;
+          slot.tetherPos[5] = boss.z;
+          (slot.tether.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+        }
+      });
+    } else {
+      voltPods.forEach((p) => {
+        p.root.visible = false;
+        p.tether.visible = false;
+      });
+    }
+
+    // OMNI v9.9 四重同心数据环 + Meta 假 S 级牌匾 + 实体红总电闸
+    if (isOmni) {
+      const firing = boss.railBeamFlash > 0 && boss.railBeamLane != null;
+      const lane = firing ? boss.railBeamLane : boss.railTelegraphLane;
+      if (lane != null && !boss.masterSwitch && boss.phase === 2) {
+        const { centerX, width } = getLaneHazardBounds(lane);
+        const length = 5 - boss.z;
+        const midZ = boss.z + length / 2;
+        const charge = firing ? 1 : boss.railTelegraphProgress;
+        laneWarnMesh.visible = true;
+        laneWarnMesh.position.set(centerX, 0.06, midZ);
+        laneWarnMesh.scale.set(width, 1, length);
+        updateTacticalWarning(laneWarnMat, 'boss', time, charge, (1 - charge) * 1.2 * warningScale, length);
+        rail.visible = firing;
+        rail.position.set(centerX, 0.24, midZ);
+        rail.scale.z = length;
+        beamMat.opacity = boss.railBeamFlash;
+      }
+      const rings = boss.dataRings ?? [];
+      const activeRing = boss.phase !== 'liberating' ? rings.find((r) => !r.broken) : undefined;
+      for (let i = 0; i < dataRingMeshes.length; i += 1) {
+        const rm = dataRingMeshes[i]!;
+        const data = rings[i];
+        if (!data || data.broken || boss.phase === 'liberating') {
+          rm.mesh.visible = false;
+          continue;
+        }
+        rm.mesh.visible = true;
+        rm.mesh.position.set(0, 3.4, boss.z + 0.65);
+        rm.mesh.rotation.z = data.angle;
+        rm.mesh.scale.setScalar((1.45 + (i - (activeRing?.index ?? 0)) * 0.57) / rm.r);
+      }
+
+      if (activeRing) {
+        const weakX = activeRing.weakNodeX;
+        const weakY = 3.4 + Math.sin(activeRing.angle) * 1.45;
+        ringWeakGroup.visible = true;
+        ringWeakGroup.position.set(weakX, weakY, boss.z + 0.75);
+        ringWeakGroup.rotation.z = activeRing.angle;
+        ringWeakGroup.scale.setScalar(1 + Math.sin(time * 16) * 0.055 + activeRing.hitFlash * 0.22);
+      } else {
+        ringWeakGroup.visible = false;
+      }
+
+      const mp = boss.metaPlaque;
+      if (mp && mp.active && !mp.shattered) {
+        plaqueGroup.visible = true;
+        plaqueGroup.position.set(0, 2.75 + Math.sin(time * 3.5) * 0.08, boss.z + 3.4);
+        plaqueSeal.position.set(mp.sealX, -0.35, 0.26);
+        plaqueSeal.rotation.y = time * 3.2;
+        plaqueSeal.scale.setScalar(mp.swipeUnlocked ? 1.25 + Math.sin(time * 16) * 0.15 : 0.95);
+        plaqueSealMat.color.setRGB(
+          mp.swipeUnlocked ? 0.25 : 2.1,
+          mp.swipeUnlocked ? 2.1 : 0.22,
+          mp.swipeUnlocked ? 0.72 : 0.32,
+        );
+      } else {
+        plaqueGroup.visible = false;
+      }
+
+      const sw = boss.masterSwitch;
+      const pulled = sw?.pulled || sw?.phase === 'pulled' || boss.liberationBlend > 0;
+      if (sw && (sw.active || pulled)) {
+        switchGroup.visible = true;
+        switchGroup.position.set(sw.x, 0, sw.z);
+        // P1-05：严格按引擎 MasterSwitch.phase 仅在 pulling/pulled 阶段压下拉杆，await_exit/await_displacement 保持直立！
+        const effectivePull =
+          pulled
+            ? 1
+            : sw.phase === 'pulling'
+              ? Math.max(0, Math.min(1, sw.pullProgress))
+              : 0;
+        swLeverPivot.rotation.x = THREE.MathUtils.lerp(0.32, 2.14, effectivePull);
+        swBeacon.scale.setScalar(1.0 + Math.sin(time * 10) * 0.16);
+        swBeaconMat.color.setRGB(
+          pulled ? 0.3 : 2.2,
+          pulled ? 2.2 : 1.35,
+          pulled ? 0.65 : 0.18,
+        );
+      } else {
+        switchGroup.visible = false;
+      }
+    } else {
+      dataRingMeshes.forEach((r) => {
+        r.mesh.visible = false;
+      });
+      ringWeakGroup.visible = false;
+      plaqueGroup.visible = false;
+      switchGroup.visible = false;
+    }
+  };
+
+  const syncMechanics = (mech: V2MechanicsView, time: number) => {
+    // 1) Act 2 高压电弧带
+    const acList = mech.arcConduits ?? [];
+    for (let i = 0; i < conduits.length; i += 1) {
+      const slot = conduits[i]!;
+      const c = acList[i];
+      if (!c || c.z < -54 || c.z > 8) {
+        slot.mesh.visible = false;
+        continue;
+      }
+      slot.mesh.visible = true;
+      const bounds = getArcConduitBounds(c);
+      slot.mesh.position.set((bounds.minX + bounds.maxX) * 0.5, 0.045, (bounds.minZ + bounds.maxZ) * 0.5);
+      slot.mesh.scale.set(bounds.width, 1, bounds.length);
+      const u = slot.mat.uniforms;
+      u.uTime.value = time;
+      u.uCut.value = c.state === 'cut';
+      u.uActive.value = c.state === 'active';
+      u.uCharge.value = c.state === 'warning' ? 1 - c.timer / 0.86 : 0;
+    }
+
+    for (const slot of empRings) {
+      const age = (time - slot.start) / 0.5;
+      slot.mesh.visible = age >= 0 && age < 1;
+      if (!slot.mesh.visible) continue;
+      slot.mesh.scale.setScalar(slot.radius * Math.min(1, age / 0.72));
+      slot.mat.opacity = Math.min(0.85, (1 - age) * 2);
+    }
+
+    strokes.begin();
+    rings.begin();
+    arms.begin();
+    for (const ghost of ghosts) ghost.visible = false;
+    // 3) VOLT-02 球形闪电
+    const blList = mech.ballLightnings ?? [];
+    for (let i = 0; i < balls.length; i += 1) {
+      const slot = balls[i]!;
+      const b = blList[i];
+      if (!b) {
+        slot.group.visible = false;
+        continue;
+      }
+      slot.group.visible = true;
+      slot.group.position.set(b.x, 1.35 + Math.sin(time * 16 + b.id) * 0.14, b.z);
+      slot.group.scale.setScalar(Math.max(0.75, b.radius * 1.15));
+      const rad = slot.group.scale.x * 0.75;
+      for (let j = 0; j < 6; j++) {
+        const a = time * 5 + j * Math.PI / 3;
+        const next = a + Math.PI / 3;
+        const y = slot.group.position.y;
+        arc(b.locked ? gold : plasma, b.x + rad * Math.cos(a), y + rad * Math.sin(a), b.z,
+          b.x + rad * Math.cos(next), y + rad * Math.sin(next), b.z, time, 0.19, 3);
+      }
+      slot.coreMat.color.setRGB(b.locked ? 2.1 : 0.45, b.locked ? 1.55 : 2.05, b.locked ? 0.35 : 2.65);
+    }
+
+    // 4) VOLT-02 P3 雷暴落雷预警圈与落雷电柱
+    const stList = mech.stormZones ?? [];
+    for (let i = 0; i < stormSlots.length; i += 1) {
+      const slot = stormSlots[i]!;
+      const sz = stList[i];
+      if (!sz) {
+        slot.group.visible = false;
+        continue;
+      }
+      slot.group.visible = true;
+      slot.group.position.set(sz.x, 0, sz.z);
+      const rad = Math.max(1.0, sz.radius);
+      slot.group.scale.set(rad, 1, rad);
+      slot.inner.scale.setScalar(Math.max(0.12, Math.min(1, sz.progress)));
+      slot.outerMat.opacity = 0.55 + 0.35 * Math.sin(time * 28 + sz.id);
+      if (!sz.struck) {
+        // 外圈保留真实半径，双层断角向落点收拢。
+        for (const s of [-1, 1]) for (const d of [-1, 1]) for (const layer of [0, 1]) {
+          const r = rad * (.88 - .64 * sz.progress - layer * .1);
+          const tint = layer ? '#fff' : '#ffb430';
+          strokes.add(tint, sz.x + s * r, .12, sz.z + d * r * .72, .065, .065, r * .56);
+          strokes.add(tint, sz.x + s * r * .72, .12, sz.z + d * r, r * .56, .065, .065);
+        }
+      }
+      if (sz.struck) {
+        arc(plasma, sz.x, 15, sz.z, sz.x, 0.05, sz.z, time, 0.62, 14);
+        arc(plasma, sz.x, 8, sz.z, sz.x + rad * 0.71, 2, sz.z, time, 0.38, 8);
+      }
+    }
+
+    for (const r of mech.activeRelays) {
+      const p = r.progress;
+      const sweep = 1 - 46 * p;
+      if (r.hero === 'achi') {
+        ghosts.forEach((ghost, i) => {
+          ghost.visible = true;
+          ghost.position.set(r.x - 0.74 + p * 2.2 - i * 0.21, 0.19, sweep + i * 1.54);
+        });
+        for (const s of [-1, 1]) {
+          strokes.add(plasma, r.x + s * 0.61, 0.07, sweep + 4.2, 0.13, 0.05, 9.7, 0, -0.05);
+          strokes.add('#ffffff', r.x + s * 0.82, 0.14, sweep + 2.7, 0.052, 0.07, 6.4, 0, -0.05);
+        }
+      } else if (r.hero === 'linggong') {
+        const span = 2.73 * THREE.MathUtils.smoothstep(p, 0, 0.17);
+        for (const s of [-1, 1]) for (let k = 0; k < 4; k++)
+          rings.add(k % 2 ? '#e3914a' : plasma, s * span, 0.69 + k * 0.36, r.z,
+            0.71, 0.71, 0.84, Math.PI / 2, 0, 0);
+        // 跟随受接力麻痹的存活单位，敌兵死亡后移出链路。
+        let x = span, z = r.z;
+        if (p < 1.8 / 2.2) for (const enemy of mech.enemies ?? []) {
+          if (enemy.dead || !enemy.stunTimer || enemy.z < -56) continue;
+          arc(plasma, x, 1.17, z, enemy.x, 1.17, enemy.z, time, 0.42, 7);
+          x = enemy.x;
+          z = enemy.z;
+        }
+      } else if (r.hero === 'tieshu') {
+        const close = THREE.MathUtils.smoothstep(p, 0, 0.16) - THREE.MathUtils.smoothstep(p, 0.7, 1);
+        for (const s of [-1, 1]) {
+          const x = s * (4.65 - 2.09 * close);
+          arms.add('#38485d', s * 4.21, 2.12, r.z, 0.78, 4.25, 1.1);
+          arms.add('#f3b42a', (x + s * 4.2) / 2, 2.65, r.z, 2.94, 0.55, 0.84, 0, 0, s * (1.17 - 0.65 * close));
+          arms.add('#273747', x, 1.56, r.z, 1.12, 1.47, 1.33);
+          arms.add('#ffbc23', x, 1.82, r.z, 1.23, 0.48, 1.42);
+          if (p > 0.16) for (let k = 0; k < 3; k++)
+            strokes.add(gold, x + s * (k - 1) * 0.28, 1.34, r.z - ((p - 0.16) * 102 + k * 9) % 27,
+              0.13, 0.12, 3.2);
+        }
+      } else {
+        for (let k = 0; k < 3; k++) {
+          const z = sweep + k * 2.93;
+          const radius = 2.42 + p * 2;
+          rings.add(k === 1 ? gold : '#ff7723', 0, 0.58, z, radius, radius * 0.6, 1, -0.42, 0, 0);
+          for (const s of [-1, 1])
+            strokes.add(gold, s * (2.4 + Math.sin(time * 14 + k)), 1.4 + Math.sin(k + time * 17), z,
+              0.46, 0.09, 0.12, 0, 0, s * time * 6);
+        }
+      }
+    }
+    strokes.end();
+    rings.end();
+    arms.end();
+
+    // 6) SQ-02 凌工浮游电弧无人机
+    const drone = mech.arcDrone;
+    if (drone && drone.active) {
+      arcDroneGroup.visible = true;
+      const dy = 2.05 + Math.sin(time * 7.5) * 0.16;
+      arcDroneGroup.position.set(drone.x, dy, drone.z);
+      droneRing.rotation.z = time * 6.2;
+      droneBody.rotation.y = -time * 3.4;
+      droneArcLine.visible = true;
+      droneArcPos[0] = drone.x;
+      droneArcPos[1] = dy;
+      droneArcPos[2] = drone.z;
+      droneArcPos[3] = drone.aimX;
+      droneArcPos[4] = 1.1;
+      droneArcPos[5] = drone.aimZ;
+      (droneArcLine.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    } else {
+      arcDroneGroup.visible = false;
+      droneArcLine.visible = false;
+    }
+  };
+
+  const setEnvironment = (liberationWarmth: number, fogColor: THREE.Color, time: number) => {
+    mainMat.uniforms.uLiberationWarmth!.value = liberationWarmth;
+    mainMat.uniforms.uFogColor!.value.copy(fogColor);
+    mainMat.uniforms.uTime!.value = time;
+  };
+
+  const dispose = () => {
+    disposables.forEach((d) => d.dispose());
+  };
+
+  return { group, syncEncounter, syncMechanics, triggerEmp, setEnvironment, dispose };
+}

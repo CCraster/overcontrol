@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#111822" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="OVERCONTROL" />
+    <link rel="icon" href="./favicon.ico" sizes="any" />
+    <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="preload" as="image" href="./assets/brand/overcontrol_logo.webp" />
+    <title>OVERCONTROL</title>
+    <script>
+      try {
+        if (
+          navigator.standalone ||
+          (window.matchMedia &&
+            (window.matchMedia('(display-mode: standalone)').matches ||
+              window.matchMedia('(display-mode: fullscreen)').matches))
+        ) {
+          document.documentElement.classList.add('ios-standalone');
+        }
+      } catch (e) {}
+    </script>
+    <style>
+      html,
+      body,
+      #root {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        overscroll-behavior: none;
+        background-color: #111822;
+        -webkit-text-size-adjust: 100%;
+      }
+      #oc-boot-splash,
+      #oc-boot-splash * {
+        box-sizing: border-box;
+      }
+      #oc-boot-splash,
+      .oc-boot-word,
+      .oc-boot-sub {
+        margin: 0;
+        padding: 0;
+        line-height: 1.2;
+      }
+      #oc-boot-splash {
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        z-index: 9999;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        background:
+          radial-gradient(circle at 50% 38%, rgba(59, 232, 255, 0.14) 0%, rgba(17, 24, 34, 0) 54%),
+          radial-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px) 0 0 / 12px 12px,
+          #111822;
+        color: #f4f7fc;
+        font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Helvetica Neue', sans-serif;
+        transition: opacity 0.24s ease-out;
+        pointer-events: none;
+      }
+      @media (display-mode: standalone), (display-mode: fullscreen) {
+        html,
+        body,
+        #root {
+          height: 100vh;
+          min-height: 100vh;
+        }
+        #oc-boot-splash {
+          bottom: auto;
+          height: 100vh;
+          min-height: 100vh;
+        }
+      }
+      html.ios-standalone,
+      html.ios-standalone body,
+      html.ios-standalone #root {
+        height: 100vh;
+        min-height: 100vh;
+      }
+      html.ios-standalone #oc-boot-splash {
+        bottom: auto;
+        height: 100vh;
+        min-height: 100vh;
+      }
+      #oc-boot-splash.is-done {
+        opacity: 0;
+      }
+      .oc-boot-emblem {
+        flex-shrink: 0;
+        width: 68px;
+        height: 68px;
+        border-radius: 14px;
+        border: 3px solid #090c12;
+        background: linear-gradient(155deg, #253c59 0%, #162336 100%);
+        box-shadow: 5px 5px 0 #090c12;
+        display: grid;
+        place-items: center;
+      }
+      .oc-boot-emblem svg {
+        display: block;
+      }
+      .oc-boot-word {
+        font-size: 20px;
+        font-weight: 950;
+        letter-spacing: 0.14em;
+        color: #ffca2c;
+        text-shadow: 2px 2px 0 #090c12;
+        white-space: nowrap;
+      }
+      .oc-boot-sub {
+        font-size: 11px;
+        font-weight: 800;
+        letter-spacing: 0.08em;
+        color: #9ec8e8;
+        white-space: nowrap;
+      }
+      .oc-boot-bar {
+        flex-shrink: 0;
+        width: 176px;
+        height: 8px;
+        border: 2px solid #090c12;
+        border-radius: 999px;
+        background: #0b111b;
+        overflow: hidden;
+        box-shadow: 2px 2px 0 #090c12;
+      }
+      .oc-boot-bar i {
+        display: block;
+        height: 100%;
+        width: 46%;
+        background: linear-gradient(90deg, #ffca2c 0%, #3be8ff 100%);
+        animation: ocBootSweep 0.9s ease-in-out infinite alternate;
+      }
+      @keyframes ocBootSweep {
+        from { transform: translateX(-18%); }
+        to { transform: translateX(132%); }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="oc-boot-splash" aria-label="OVERCONTROL 启动中">
+      <div class="oc-boot-emblem" aria-hidden="true">
+        <svg width="42" height="42" viewBox="0 0 42 42" fill="none">
+          <rect x="6" y="7" width="30" height="28" rx="5" fill="#0d1522" stroke="#3be8ff" stroke-width="2.4" />
+          <path d="M13 21H29" stroke="#ffca2c" stroke-width="3" stroke-linecap="round" />
+          <circle cx="25" cy="21" r="6.5" fill="#ff354d" stroke="#090c12" stroke-width="2.2" />
+          <path d="M19 10L15 21H21L18 32" stroke="#ffca2c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </div>
+      <div class="oc-boot-word">OVERCONTROL</div>
+      <div class="oc-boot-bar"><i></i></div>
+      <div class="oc-boot-sub">404 离线通道接入中 · MANUAL OVERRIDE</div>
+    </div>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

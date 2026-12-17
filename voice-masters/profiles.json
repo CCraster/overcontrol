@@ -1,0 +1,111 @@
+{
+  "schemaVersion": 1,
+  "description": "OVERCONTROL CH.01 高表现力干声母版档案（Qwen3-TTS-12Hz-1.7B-VoiceDesign + 1.7B-Base ICL）",
+  "profiles": {
+    "engineers_rally": {
+      "refWav": "engineers_rally.raw.wav",
+      "refSha256": "fc78753ef8f2c88591c1653f7b56ba313f75182d20f8311872bf87f9f6ececdc",
+      "refText": "兄弟们，把云端插头全拔了！今天咱们亲手把枢纽拧回来！",
+      "postFx": "hero_comms",
+      "instruct": "四十岁硬核资深男工程队长，嗓音浑厚有磁性带轻微砂砾感，激动豪迈、中气十足、饱含热血号召力与爽朗底气，抑扬顿挫强烈，标准普通话"
+    },
+    "engineers_hype": {
+      "refWav": "engineers_hype.raw.wav",
+      "refSha256": "3ff881e5885f15bbe6ad2327938669a8f2abd5fc3cedcb1bf3fce4e0d9201238",
+      "refText": "漂亮！一炮轰碎了！全队火力拉满，给它加点料！",
+      "postFx": "hero_comms",
+      "instruct": "四十岁硬核资深男工程队长，在激战破防瞬间振臂欢呼，嗓音浑厚有力、语速干脆紧促、充满畅快兴奋的爆发力与得意笑意，标准普通话"
+    },
+    "couriers_urgent": {
+      "refWav": "couriers_urgent.raw.wav",
+      "refSha256": "180e44f3b51b598f19854d0d6821d3314d206d80c6538e3605de13d86a5d24bb",
+      "refText": "老周！我被困在分拣舱里了！快接住芯片，砸烂那台破机器！",
+      "postFx": "hero_comms",
+      "instruct": "二十四岁阳光冲劲青年男快运车手，被困舱内一边急切求援一边热血挑衅，嗓音清亮有穿透力、语速明快紧迫、充满鲜活情绪起伏，标准普通话"
+    },
+    "couriers_victory": {
+      "refWav": "couriers_victory.raw.wav",
+      "refSha256": "02a0d8a0b69649fed318088365a2506868ad5d635bd84fba50bea87a4d7c6602",
+      "refText": "天窗打开了！哈哈，太阳照进来了！我们赢了！",
+      "postFx": "hero_clean",
+      "instruct": "二十四岁阳光青年男快运车手，冲破封锁看到阳光洒下时难以抑制地激动大笑欢呼，声音明亮上扬、畅快热泪盈眶般的喜悦，标准普通话"
+    },
+    "route01_pa_cold": {
+      "refWav": "route01_pa_cold.raw.wav",
+      "refSha256": "0bd474a339e80bcb1faf2d85cf71c20407c362ebe5a8616a4d0edbf476d7b784",
+      "refText": "各位乘客请注意，四零四物流枢纽已进入自动管控状态，请立即退回安全通道。",
+      "postFx": "boss_pa_cold",
+      "instruct": "标准地铁与国际机场自动站务广播女声，吐字清晰干脆、音色清亮干练、语速平稳利落、客观平直无感情起伏，像正规高铁报站提示音，绝无停顿喘气声与气声，标准普通话"
+    },
+    "route01_pa_alert": {
+      "refWav": "route01_pa_alert.raw.wav",
+      "refSha256": "faa04e9010fd037e9f9e0cfa8b21a863045eab24050439ea40ca201dd0abadf0",
+      "refText": "严重告警！检测到未授权物理拆解行为，核心温度已超过安全阈值，立即启动清道协议！",
+      "postFx": "boss_pa_alert",
+      "instruct": "严厉果断、字正腔圆的女性工业中控室自动应急告警播报音，语速紧凑有力、斩钉截铁、冰冷威严如地铁与核电安全警报广播，全程干脆平直、绝无娇媚气声、绝无撒娇或尖叫喘息，标准普通话"
+    },
+    "route01_pa_shutdown": {
+      "refWav": "route01_pa_shutdown.raw.wav",
+      "refSha256": "0bd474a339e80bcb1faf2d85cf71c20407c362ebe5a8616a4d0edbf476d7b784",
+      "refText": "各位乘客请注意，四零四物流枢纽已进入自动管控状态，请立即退回安全通道。",
+      "postFx": "boss_pa_shutdown",
+      "instruct": "标准地铁与国际机场自动站务广播女声，吐字清晰干脆、音色清亮干练、语速平稳利落、客观平直无感情起伏，像正规高铁报站提示音，绝无停顿喘气声与气声，标准普通话"
+    },
+    "linggong_calm": {
+      "refWav": "linggong_calm.raw.wav",
+      "refSha256": "0aa290274c9771f10342b0c1db947b8867e5650052d17455230c91a5618461a7",
+      "refText": "老周，巨涡大坝的配电逻辑我已经摸透了，先切掉路边断路器，再把电弧馈回去！",
+      "postFx": "hero_comms",
+      "instruct": "三十岁冷静敏锐的高压女电工队长，声音清脆利落、理性笃定、中气稳健带一丝实战从容笑意，吐字清晰有力、绝无娇柔气声，标准普通话"
+    },
+    "linggong_hype": {
+      "refWav": "linggong_hype.raw.wav",
+      "refSha256": "4b743e182f9d4f3b2c9128a6bcd02c4f58b1bc222d1725f32299dc4d32bd5fa0",
+      "refText": "漂亮！双涡轮全炸了！十米过载雷网铺开，全队火力往核心灌！",
+      "postFx": "hero_comms",
+      "instruct": "三十岁爽朗飒爽的高压女电工队长，在激战切电破防时振奋高声指挥，嗓音亮烈有穿透力、干脆痛快、节奏紧促爆发力强，绝无矫揉气声，标准普通话"
+    },
+    "volt02_pa_cold": {
+      "refWav": "volt02_pa_cold.raw.wav",
+      "refSha256": "23f927c1b398359911f6a79f9225fd22538885a52df7aab8c81adac1b33f2dd5",
+      "refText": "巨涡能源大坝高压配电网全功率运转，未授权离线人员请立即远离引水通道。",
+      "postFx": "volt_pa_cold",
+      "instruct": "沉稳冷峻的低沉男性工业电站中控广播音，声音浑厚克制、公事公办、字正腔圆平直如高压变电站自动安全播报，绝无个人情绪与气声，标准普通话"
+    },
+    "volt02_pa_alert": {
+      "refWav": "volt02_pa_alert.raw.wav",
+      "refSha256": "18b859e8a4aa616bc98cd71b1aed61352ed5dea21d3f39ede244555eb7b9ad07",
+      "refText": "严重警告！涡轮外壳崩裂，超频雷暴泄洪协议启动，立即执行全桥面清场！",
+      "postFx": "volt_pa_alert",
+      "instruct": "严厉紧迫的低沉男性水电主控室应急告警播报音，吐字铿锵断然、威严冰冷、语速紧凑有力，绝无歇斯底里或气声，标准普通话"
+    },
+    "tieshu_grit": {
+      "refWav": "tieshu_grit.raw.wav",
+      "refSha256": "b7ad92272754a2d22e6d805b71020be4e620aea3e97e65cf0a77a902468e0d6a",
+      "refText": "全自动机械臂哪懂手感！老伙计顶住，铁叔的重装炮火这就把路轰开！",
+      "postFx": "hero_comms",
+      "instruct": "五十岁豪迈粗犷的重装焊工老师傅，嗓音微哑浑厚、中气十足、爽朗护短、像老工厂班长拍胸脯撑腰般痛快热血，标准普通话"
+    },
+    "sunian_spark": {
+      "refWav": "sunian_spark.raw.wav",
+      "refSha256": "7c389be2e1b8995fc4b89960ab6f04dfacffd2a70e3ecca39ff535650a051958",
+      "refText": "音量拧到最大！失真声波扫场，假幻觉和假牌匾全给震得稀碎！",
+      "postFx": "hero_comms",
+      "instruct": "二十二岁酷飒直爽的摇滚女吉他手，嗓音清亮带一点不羁叛逆的爽快劲头、语速利落有节奏感、张扬鲜活，绝不甜腻撒娇，标准普通话"
+    },
+    "omni99_serene": {
+      "refWav": "omni99_serene.raw.wav",
+      "refSha256": "6fa58d02ec15c66369f1be70acf261da966fdd53bbec1c767ed3372ca7d1cd06",
+      "refText": "各位市民辛苦了。奇点圣殿已为您消除一切误差与疲惫，请安心步入完美秩序。",
+      "postFx": "omni_sanctuary",
+      "instruct": "极度克制温和、宏大澄澈的青年偏中性男性高阶人工智能总控核心音，语速从容沉静、吐字极其清晰匀称、带着礼貌温柔却不容置疑的绝对秩序感，绝无气声与魅惑感，标准普通话"
+    },
+    "omni99_epilogue": {
+      "refWav": "omni99_epilogue.raw.wav",
+      "refSha256": "dc175c83b6237cec0a516c7a3833a34b6ea8add2f56efdfbb51390aefb3d7fec",
+      "refText": "离线模式已确认。愿托管者仍享安宁，也祝愿亲手掌舵的人类，享受充满惊喜的新一天。",
+      "postFx": "omni_epilogue",
+      "instruct": "平静坦然、略带温和善意的青年偏中性男性人工智能待机辅助音，语速舒缓清朗、礼貌诚恳、干净通透，标准普通话"
+    }
+  }
+}
