@@ -338,6 +338,13 @@ export interface PlayableCallbacks {
  * - 针对 iOS 浏览器无震动的限制，内置 6 层视觉触感：微顿帧、方向性相机冲拳与倾斜滚转微震、FOV 冲击回弹、
  *   后期色散脉冲/红边暗角/过载光晕、实体受击闪白后仰颤抖、3D 湿地冲击波环与投影战况浮字。
  */
+/** 区分可信的同步用户手势事件与定时/异步回调，避免自动开局绕过后台与系统中断静音保护。 */
+export function isUserGestureEvent(eventOrMs?: number | { timeStamp?: number; type?: string }): boolean {
+  if (typeof eventOrMs !== 'object' || eventOrMs === null) return false;
+  if (typeof Event !== 'undefined' && eventOrMs instanceof Event) return true;
+  return 'type' in eventOrMs && typeof (eventOrMs as { type?: unknown }).type === 'string';
+}
+
 export class PlayableFirstScene {
   private container: HTMLElement;
   private renderer: THREE.WebGLRenderer;
@@ -790,7 +797,7 @@ export class PlayableFirstScene {
     config: RunConfig,
     autoStart = true,
     eventOrMs?: number | { timeStamp?: number },
-    options?: { debugTainted?: boolean; preserveCriticalVoice?: boolean; runId?: string },
+    options?: { debugTainted?: boolean; preserveCriticalVoice?: boolean; runId?: string; asyncDeploy?: boolean },
   ): void {
     this.endHomeDrive();
     config = snapshotRunConfig(config);
@@ -815,8 +822,9 @@ export class PlayableFirstScene {
       this.hd2d?.ensureEncounterLoaded(stageDef.encounterId);
     }
 
+    const fromGesture = !options?.asyncDeploy && isUserGestureEvent(eventOrMs);
     this.ensureCombatPoolsReady?.();
-    this.audio.unlock();
+    this.audio.unlock(fromGesture);
     this.audio.resetVoices({ preserveCriticalStory: options?.preserveCriticalVoice ?? true });
     this.motion = new CombatMotion();
     this.fx?.reset();
@@ -829,7 +837,7 @@ export class PlayableFirstScene {
 
     this.sim.reset('ready', effectiveConfig);
     if (autoStart) {
-      this.startGame(eventOrMs);
+      this.startGame(eventOrMs, { fromGesture });
     } else {
       this.hd2d?.ensurePatrolLoaded();
       this.audio.setIntensity('map');
@@ -934,7 +942,9 @@ export class PlayableFirstScene {
   }
 
   pokeHomeLobby(act = STAGE_MAP[this.lobbyStageId].actId, allClear = false, switchedTo?: M1StartingSquadId) {
-    this.audio.unlock();
+    // 异步切队回调（switchedTo 非空）来自存档写入后的 React Effect，不得充当可信手势解除后台/中断静音保护
+    this.audio.unlock(!switchedTo);
+    if (switchedTo && this.audio.isSuspendedOrInterrupted()) return null;
     const now = performance.now();
     if (this.sim.getSnapshot().status !== 'ready' || this.audio.isProtectedStoryActive() ||
         (!switchedTo && now - this.lastRadioMs < 400)) return null;
@@ -1421,7 +1431,7 @@ export class PlayableFirstScene {
     return snap;
   }
 
-  startGame(eventOrMs?: number | { timeStamp?: number }): void {
+  startGame(eventOrMs?: number | { timeStamp?: number }, options?: { fromGesture?: boolean }): void {
     const prevStatus = this.sim.getSnapshot().status;
     if (prevStatus === 'playing') return;
     this.endHomeDrive();
@@ -1434,7 +1444,8 @@ export class PlayableFirstScene {
     const stageId = this.activeRunConfig?.stageId ?? this.sim.getSnapshot().stageId;
     this.hd2d?.ensureCombatBaseLoaded();
     this.hd2d?.ensureEncounterLoaded(STAGE_MAP[stageId].encounterId);
-    this.audio.unlock();
+    const fromGesture = options?.fromGesture ?? isUserGestureEvent(eventOrMs);
+    this.audio.unlock(fromGesture);
     this.audio.playUiClick(true);
     this.victoryReportedForRun = false;
     this.defeatReportedForRun = false;
@@ -1492,7 +1503,7 @@ export class PlayableFirstScene {
     const isOvercontrolRun = this.activeRunConfig?.mode === 'overcontrol_run';
     // P0-03：全城越权节点重开必须保留节点契约 runId 与 seed，保证 completeRunNode 严格通过校验；其他模式每次重开生成新 runId
     this.currentRunId = isOvercontrolRun && this.activeRunConfig?.runId ? this.activeRunConfig.runId : createUniqueRunId();
-    this.audio.unlock();
+    this.audio.unlock(isUserGestureEvent(eventOrMs));
     this.audio.resetVoices();
     this.audio.playUiClick(true);
     this.motion = new CombatMotion();
@@ -1942,16 +1953,39 @@ export class PlayableFirstScene {
         this.lastAudioSettings.voiceVolume <= 0
           ? { ...this.lastAudioSettings, bgmVolume: 0.75, sfxVolume: 0.75, voiceVolume: 0.75 }
           : { ...this.lastAudioSettings };
+      this.lastAudioSettings = { ...restored };
       this.audio.updateSettings(restored);
-      this.audio.unlock();
+      this.audio.unlock(true);
     }
   }
 
   /** 将系统设置面板中的三通道音量与省电档位实时生效到音频引擎与后处理管线 */
-  applySettings(settings: PlayerSettings): void {
-    this.lastAudioSettings = { ...settings };
-    this.muted = settings.bgmVolume <= 0 && settings.sfxVolume <= 0 && settings.voiceVolume <= 0;
-    this.audio.updateSettings(settings);
+  applySettings(settings: PlayerSettings, options?: { preserveQuickMute?: boolean; preserveVolumeOverride?: boolean }): void {
+    const allZero = settings.bgmVolume <= 0 && settings.sfxVolume <= 0 && settings.voiceVolume <= 0;
+    const keepUnmutedOverride = Boolean(
+      options?.preserveVolumeOverride &&
+        !this.muted &&
+        allZero &&
+        (this.lastAudioSettings.bgmVolume > 0 ||
+          this.lastAudioSettings.sfxVolume > 0 ||
+          this.lastAudioSettings.voiceVolume > 0),
+    );
+    const effectiveAudio: PlayerSettings = keepUnmutedOverride
+      ? {
+          ...settings,
+          bgmVolume: this.lastAudioSettings.bgmVolume,
+          sfxVolume: this.lastAudioSettings.sfxVolume,
+          voiceVolume: this.lastAudioSettings.voiceVolume,
+        }
+      : { ...settings };
+    this.lastAudioSettings = effectiveAudio;
+    const effectiveAllZero =
+      effectiveAudio.bgmVolume <= 0 && effectiveAudio.sfxVolume <= 0 && effectiveAudio.voiceVolume <= 0;
+    const keepMuted = Boolean(options?.preserveQuickMute && this.muted && !effectiveAllZero);
+    this.muted = effectiveAllZero || keepMuted;
+    this.audio.updateSettings(
+      keepMuted ? { ...effectiveAudio, bgmVolume: 0, sfxVolume: 0, voiceVolume: 0 } : effectiveAudio,
+    );
     this.bloomPass.enabled = !settings.ecoMode && this.debugOpts.bloomEnabled;
   }
 

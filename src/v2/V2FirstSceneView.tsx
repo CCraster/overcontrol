@@ -940,6 +940,11 @@ export function V2FirstSceneView() {
   const metricsNeeded = useRef(false);
   metricsNeeded.current = debugEnabled || showFps || drawerOpen;
   const [muted, setMuted] = useState(false);
+  const mutedRef = useRef(false);
+  const syncMuted = useCallback((next: boolean) => {
+    mutedRef.current = next;
+    setMuted(next);
+  }, []);
   const [audioUnlocked, setAudioUnlocked] = useState(false);
   const [metrics, setMetrics] = useState<V2RenderMetrics>(INITIAL_METRICS);
   const [hud, setHud] = useState<M1Snapshot | null>(null);
@@ -1082,7 +1087,7 @@ export function V2FirstSceneView() {
       setVictoryInfo(null);
       setRunIntermissionOpen(false);
       // 场景加载复用部署上下文已冻结的同一份配置快照，防止二次读取导致模式偏移。
-      game.loadStage(context.deployedConfig, true, ev, { preserveCriticalVoice: true });
+      game.loadStage(context.deployedConfig, true, ev, { preserveCriticalVoice: true, asyncDeploy: true });
     },
     [clearBattleSession],
   );
@@ -1448,7 +1453,7 @@ export function V2FirstSceneView() {
     });
     gameRef.current = game;
     game.applySettings(saveRef.current.settings);
-    setMuted(
+    syncMuted(
       saveRef.current.settings.bgmVolume <= 0 &&
         saveRef.current.settings.sfxVolume <= 0 &&
         saveRef.current.settings.voiceVolume <= 0,
@@ -1464,8 +1469,23 @@ export function V2FirstSceneView() {
       if (ev?.key && ev.key !== STORAGE_KEY_V2 && ev.key !== RUN_STORAGE_KEY_V2) return;
       const synced = await resolveResumeOvercontrolRun(saveRef.current, activeRunRef.current, persistedRunRef.current, undefined, false);
       if (gameRef.current !== game) return;
+      const prevSettings = saveRef.current.settings;
+      const nextSettings = synced.latestSave.settings;
+      const volumesChanged =
+        prevSettings.bgmVolume !== nextSettings.bgmVolume ||
+        prevSettings.sfxVolume !== nextSettings.sfxVolume ||
+        prevSettings.voiceVolume !== nextSettings.voiceVolume;
+      const preserveQuickMute = !volumesChanged && mutedRef.current;
+      const preserveVolumeOverride = !volumesChanged && !mutedRef.current;
       applyRunState(synced);
-      game.applySettings(synced.latestSave.settings);
+      game.applySettings(nextSettings, { preserveQuickMute, preserveVolumeOverride });
+      syncMuted(
+        preserveQuickMute ||
+          (!preserveVolumeOverride &&
+            nextSettings.bgmVolume <= 0 &&
+            nextSettings.sfxVolume <= 0 &&
+            nextSettings.voiceVolume <= 0),
+      );
     });
     void handleStorageSync();
     window.addEventListener('storage', handleStorageSync);
@@ -1480,7 +1500,7 @@ export function V2FirstSceneView() {
       game.dispose();
       gameRef.current = null;
     };
-  }, [applyRunState, enqueueStorage]);
+  }, [applyRunState, enqueueStorage, syncMuted]);
 
   const status = hud?.status ?? 'ready';
   // 3-3 结案证明和解放演出仍在 playing 内运行，保留实时瞄准与演出。Debug 懒加载遮罩也同步暂停底层 3D（P2-05）。
@@ -1890,7 +1910,7 @@ export function V2FirstSceneView() {
               debugRunPreviewRef.current = next;
               setDebugRunPreview(next);
               setRunIntermissionOpen(false);
-              gameRef.current?.loadStage(buildRunConfig(next), true, ev, { debugTainted: true });
+              gameRef.current?.loadStage(buildRunConfig(next), true, ev, { debugTainted: true, asyncDeploy: true });
             } catch {
               // ignore
             }
@@ -1970,10 +1990,20 @@ export function V2FirstSceneView() {
     (patch: Partial<PlayerSettings>) => {
       const nextSettings: PlayerSettings = { ...saveRef.current.settings, ...patch };
       void updateSaveAndPersist({ kind: 'preferences', patch: { settings: patch } });
-      gameRef.current?.applySettings(nextSettings);
-      setMuted(nextSettings.bgmVolume <= 0 && nextSettings.sfxVolume <= 0 && nextSettings.voiceVolume <= 0);
+      const touchesAudioVolume =
+        patch.bgmVolume !== undefined || patch.sfxVolume !== undefined || patch.voiceVolume !== undefined;
+      const preserveQuickMute = !touchesAudioVolume && mutedRef.current;
+      const preserveVolumeOverride = !touchesAudioVolume && !mutedRef.current;
+      gameRef.current?.applySettings(nextSettings, { preserveQuickMute, preserveVolumeOverride });
+      syncMuted(
+        preserveQuickMute ||
+          (!preserveVolumeOverride &&
+            nextSettings.bgmVolume <= 0 &&
+            nextSettings.sfxVolume <= 0 &&
+            nextSettings.voiceVolume <= 0),
+      );
     },
-    [updateSaveAndPersist],
+    [syncMuted, updateSaveAndPersist],
   );
 
   const handleClearAllSaves = useCallback(() => {
@@ -2006,12 +2036,18 @@ export function V2FirstSceneView() {
       setHandoffError(null);
       setSettingsOpen(false);
       setReadyScreen('home');
+      gameRef.current?.applySettings(res.next.settings);
+      syncMuted(
+        res.next.settings.bgmVolume <= 0 &&
+          res.next.settings.sfxVolume <= 0 &&
+          res.next.settings.voiceVolume <= 0,
+      );
       gameRef.current?.setStartingSquad('engineers');
       gameRef.current?.applyStageLighting('1-1');
       gameRef.current?.returnToHub({ preserveCriticalVoice: false });
       showDebugToast(res.warning ?? '✓ 已清除全部本地档案，进度已重置为全新初始状态', 2400);
     });
-  }, [clearBattleSession, enqueueStorage, openHandoff, showDebugToast]);
+  }, [clearBattleSession, enqueueStorage, openHandoff, showDebugToast, syncMuted]);
 
   const handleStartFromStoryIntro = useCallback(
     (ev?: Event) => {
@@ -2148,12 +2184,19 @@ export function V2FirstSceneView() {
   }, []);
 
   const handleToggleMute = useCallback(() => {
-    setMuted((prev) => {
-      const next = !prev;
-      gameRef.current?.setMuted(next);
-      return next;
-    });
-  }, []);
+    const next = !mutedRef.current;
+    syncMuted(next);
+    if (!next) {
+      const cur = saveRef.current.settings;
+      if (cur.bgmVolume <= 0 && cur.sfxVolume <= 0 && cur.voiceVolume <= 0) {
+        void updateSaveAndPersist({
+          kind: 'preferences',
+          patch: { settings: { bgmVolume: 0.75, sfxVolume: 0.75, voiceVolume: 0.75 } },
+        });
+      }
+    }
+    gameRef.current?.setMuted(next);
+  }, [syncMuted, updateSaveAndPersist]);
 
   const troops = hud?.troopCount ?? 8;
   const progress = hud?.progress ?? 0;

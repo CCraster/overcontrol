@@ -128,11 +128,12 @@ function decodedBytes(buffer: AudioBuffer): number {
 type AudioWindow = Window & { webkitAudioContext?: typeof AudioContext };
 
 /**
- * OVERCONTROL v0.8.1 母带级混合音频引擎（全面对齐 iOS Safari / PWA 后台音频恢复工程底线）：
- * 1. 遵循 WebKit CoreAudio 实机铁律：切后台绝不手动调用 ctx.suspend()，而是极短斜坡静音、记录配乐偏移并停掉旧源；
- * 2. 完整监听 visibilitychange / pagehide / blur / pageshow / focus / ctx.onstatechange（覆盖 WebKit interrupted 状态），
- *    同时在全局 pointerdown / touchend / keydown 手势内做 1 采样硬件解锁、时钟卡死（clockStalled）检测重建与配乐续播淡入；
- * 3. 加载 3 首无缝回卷 Industrial Funk 配乐 + 27 条差异化重击 SFX + 19 条高表现力中文配音（播音自动 Ducking BGM）。
+ * OVERCONTROL 混合音频引擎（全面对齐 iOS Safari / WKWebView / PWA 后台音频恢复工程底线）：
+ * 1. 遵循 WebKit CoreAudio 实机铁律：切后台绝不手动调用 ctx.suspend()，而是同步主总线归零、断开扬声器输出、
+ *    停掉全部活跃声源（配乐/淡出配乐/人声/SFX/合成振荡器）并记录断点；
+ * 2. 完整监听 visibilitychange / pagehide / blur / pageshow(含 BFCache) / focus / ctx.onstatechange（覆盖 WebKit interrupted），
+ *    隔离系统中断期间的普通音效重连，配合固定截止时间的挂死恢复检测与时钟健康探针自愈重建上下文；
+ * 3. 加载 3 幕 7 首无缝回卷配乐 + 36 条差异化重击 SFX + 全剧情与场景中文配音（播音自动 Ducking BGM）。
  */
 export class AudioEngine {
   private ctx: AudioContext | null = null;
@@ -159,7 +160,10 @@ export class AudioEngine {
   private activeBgmSource: AudioBufferSourceNode | null = null;
   private activeBgmGain: GainNode | null = null;
   private activeBgmStartedAt = 0;
+  private activeBgmFadeInStartAt = 0;
+  private activeBgmFadeInEndAt = 0;
   private pausedBgm: { key: BgmKey; offset: number } | null = null;
+  private fadingBgmNodes = new Set<{ src: AudioBufferSourceNode; gain: GainNode; timer: number }>();
 
   private settings: PlayerSettings;
   private currentActId: ActId = 'act1';
@@ -170,11 +174,51 @@ export class AudioEngine {
   private inactive = false;
   private disposed = false;
   private pendingResume = false;
+  /** 系统音频会话中断态（如 iOS AVAudioSession interrupted）：期间禁止普通 SFX/语音请求自动恢复或创建上下文 */
+  private systemInterrupted = false;
+  /** 生命周期世代号：每次退后台、系统中断或上下文释放时递增，用于阻断跨生命周期的迟到解码/补播回调 */
+  private lifecycleEpoch = 0;
+  private outputConnected = false;
+  /** 每次挂起周期内仅允许自动无手势尝试恢复一次，防止每帧 SFX 触发高频无效 resume() 冲垮 WebKit 音频状态机 */
+  private nonGestureResumeAttempted = false;
+  /** 切后台或系统打断返回前台后，须实测硬件音频时钟确实推进才解除校验态 */
+  private needsClockVerification = false;
+  /** 每个恢复周期仅建立一次时钟采样基准与 350ms 停钟探针，避免未加载完 BGM 时的连续触摸反复刷新检测窗口 */
+  private clockCheckArmedForCycle = false;
+  private healthCheckTimer = 0;
+  /** 手势恢复固定超时截止墙钟（同一恢复周期内连续手势不得推迟该截止时间） */
+  private gestureResumeDeadlineWallMs: number | null = null;
+  private gestureResumeDeadlineTimer = 0;
+  /** 无手势 resume() 永久 pending 时的固定超时探测计时器与当前周期在途尝试集合，兼容 visibilitychange+pageshow 双发及跨周期迟到回调 */
+  private nonGesturePendingTimer = 0;
+  private resumeAttemptSeq = 0;
+  private inFlightNonGestureResumeIds = new Set<number>();
   private clockSample: { wall: number; audio: number } | null = null;
-  /** 看门狗检测到硬件音频时钟滞后/停钟时置位，确保下次手势恢复必定重建上下文（P1-11） */
+  /** 看门狗或前台健康探针检测到硬件音频时钟滞后/停钟时置位，确保下次手势恢复必定重建上下文（P1-11） */
   private clockStallDetected = false;
+  /** 前台探针判定停钟瞬间的 audioTime 快照；若后续真实硬件时钟自行恢复推进，则免除不必要的重建 */
+  private clockStallAudioTime: number | null = null;
+  private lastWakeKickWallMs = 0;
 
   private activeSfxCount = 0;
+  private activeSfxNodes = new Set<{ src: AudioBufferSourceNode; gain: GainNode; panner?: StereoPannerNode }>();
+  private activeOscillators = new Set<{ osc: OscillatorNode; gain: GainNode; channel: 'sfx' | 'voice' }>();
+  private pendingSfxReplays = new Map<SfxKey, number>();
+  private sfxReplaySeq = 0;
+  /** 冷启动异步 resume() 尚未进入 running 期间暂存的可补播短音效（如首页首次试射、撕单、Boss 进场） */
+  private deferredReplaySfx = new Map<
+    SfxKey,
+    {
+      opts: { gain?: number; pan?: number; rate?: number; priority?: boolean };
+      startWallMs: number;
+      startEpoch: number;
+      sfxMuteEpoch: number;
+    }
+  >();
+  /** SFX 静音世代号：用户静音 SFX 时递增，彻底作废在途未解码或未恢复的旧补播回调 */
+  private sfxMuteEpoch = 0;
+  /** 标记当前活跃语音是否仅走纯字幕兜底（无真实音频播放，例如 voiceVolume=0 或解码失败），避免停钟重建误降 BGM Ducking */
+  private voiceSubtitleOnly = false;
   /** AudioContext 世代编号：上下文重建后递增，阻断旧上下文迟到的 onended 污染新上下文计数（P1-11） */
   private ctxGeneration = 0;
   private lastShotMs = 0;
@@ -190,6 +234,7 @@ export class AudioEngine {
   private variantCursor = new Map<string, number>();
   private voiceCooldowns = new Map<string, number>();
   private activeVoiceSource: AudioBufferSourceNode | null = null;
+  private activeVoiceGain: GainNode | null = null;
   private activeVoiceLineId: string | null = null;
   private activeVoiceTier: VoiceTier | null = null;
   private activeVoiceStartedAt = 0;
@@ -199,6 +244,8 @@ export class AudioEngine {
   private watchdogFallbackVoiceLog: Array<{ id: string; playedSec: number; durationSec: number }> = [];
   private voiceState: 'idle' | 'waiting_resume' | 'decoding' | 'playing' | 'paused_bg' = 'idle';
   private pendingVoicePlayback: { lineId: string; tier: VoiceTier; token: number; offsetSec: number } | null = null;
+  /** 纯字幕剧情在后台/系统中断期间冻结的剩余展示时长，独立于 pendingVoicePlayback 以免误压 Ducking */
+  private pausedSubtitlePlayback: { token: number; remainingMs: number } | null = null;
   private storyVoiceQueue: string[] = [];
   private voicePlayToken = 0;
   private currentSubtitlePriority = -1;
@@ -222,14 +269,252 @@ export class AudioEngine {
       document.addEventListener('visibilitychange', this.onVisibilityChange);
     }
     if (typeof window !== 'undefined') {
-      window.addEventListener('pageshow', this.onForeground);
+      window.addEventListener('pageshow', this.onPageShow as EventListener);
       window.addEventListener('focus', this.onForeground);
       window.addEventListener('blur', this.onBackground);
       window.addEventListener('pagehide', this.onBackground);
       window.addEventListener('pointerdown', this.onUserGesture, { capture: true, passive: true });
+      window.addEventListener('pointerup', this.onUserGesture, { capture: true, passive: true });
+      window.addEventListener('touchstart', this.onUserGesture, { capture: true, passive: true });
       window.addEventListener('touchend', this.onUserGesture, { capture: true, passive: true });
+      window.addEventListener('click', this.onUserGesture, { capture: true, passive: true });
       window.addEventListener('keydown', this.onUserGesture, { capture: true, passive: true });
     }
+  }
+
+  private isPageHidden(): boolean {
+    return typeof document !== 'undefined' && Boolean(document.hidden);
+  }
+
+  private expectsBgmPlaying(): boolean {
+    return this.settings.bgmVolume > 0.001;
+  }
+
+  private clearHealthCheckTimer(): void {
+    if (this.healthCheckTimer && typeof window !== 'undefined') {
+      window.clearTimeout(this.healthCheckTimer);
+    }
+    this.healthCheckTimer = 0;
+  }
+
+  private clearNonGesturePendingWatch(): void {
+    if (this.nonGesturePendingTimer && typeof window !== 'undefined') {
+      window.clearTimeout(this.nonGesturePendingTimer);
+    }
+    this.nonGesturePendingTimer = 0;
+    this.inFlightNonGestureResumeIds.clear();
+  }
+
+  private clearResumeDeadlineTimers(): void {
+    if (typeof window !== 'undefined') {
+      if (this.gestureResumeDeadlineTimer) window.clearTimeout(this.gestureResumeDeadlineTimer);
+    }
+    this.gestureResumeDeadlineTimer = 0;
+    this.gestureResumeDeadlineWallMs = null;
+    this.clearNonGesturePendingWatch();
+  }
+
+  /** 安全保持当前自动化音频参数值（优先 cancelAndHoldAtTime，旧 WebKit/Mock 退化为 cancel + 锚点） */
+  private holdAudioParam(param: AudioParam, now: number, fallbackValue?: number): void {
+    const ext = param as AudioParam & { cancelAndHoldAtTime?: (t: number) => AudioParam };
+    if (typeof ext.cancelAndHoldAtTime === 'function') {
+      ext.cancelAndHoldAtTime(now);
+    } else {
+      param.cancelScheduledValues(now);
+      param.setValueAtTime(fallbackValue ?? param.value, now);
+    }
+  }
+
+  /** 为同一次恢复周期设置不可推迟的固定手势恢复截止时间，防止连续触摸反复刷新 350ms 计时器导致永不重建。 */
+  private armGestureResumeDeadline(ctx: AudioContext): void {
+    if (this.gestureResumeDeadlineWallMs !== null) return;
+    const nowWall = performance.now();
+    this.gestureResumeDeadlineWallMs = nowWall + 350;
+    if (typeof window === 'undefined') return;
+    this.gestureResumeDeadlineTimer = window.setTimeout(() => {
+      this.gestureResumeDeadlineTimer = 0;
+      if (this.disposed || this.inactive || this.isPageHidden() || this.ctx !== ctx || ctx.state === 'closed') return;
+      if ((ctx.state as string) !== 'running') {
+        this.clockStallDetected = true;
+        this.clockStallAudioTime = null;
+        this.pendingResume = true;
+      }
+    }, 350);
+  }
+
+  /** 监测无手势自动 resume() 返回永久 pending Promise 的卡死态：同一恢复周期内保留首次 900ms 截止并追踪全部在途请求，任一在途未决期间旧请求拒绝均不得取消探针。 */
+  private armNonGesturePendingWatch(ctx: AudioContext, attemptId: number): void {
+    if (typeof window === 'undefined') return;
+    this.inFlightNonGestureResumeIds.add(attemptId);
+    if (this.nonGesturePendingTimer) return;
+    this.nonGesturePendingTimer = window.setTimeout(() => {
+      this.nonGesturePendingTimer = 0;
+      this.inFlightNonGestureResumeIds.clear();
+      if (this.disposed || this.inactive || this.isPageHidden() || this.ctx !== ctx || ctx.state === 'closed') return;
+      if ((ctx.state as string) !== 'running') {
+        this.clockStallDetected = true;
+        this.clockStallAudioTime = null;
+        this.pendingResume = true;
+      }
+    }, 900);
+  }
+
+  private connectDestinationOutput(): void {
+    if (!this.compressor || !this.ctx || this.ctx.state === 'closed' || this.outputConnected) return;
+    try {
+      this.compressor.connect(this.ctx.destination);
+      this.outputConnected = true;
+    } catch {
+      // ignore
+    }
+  }
+
+  /** 切后台或系统中断时立刻断开扬声器输出通路（保留录屏流），阻断压缩器前瞻残余样本进入冻结的硬件缓冲导致「哔」声。 */
+  private disconnectDestinationOutput(): void {
+    if (!this.compressor || !this.ctx || !this.outputConnected) return;
+    this.outputConnected = false;
+    try {
+      this.compressor.disconnect(this.ctx.destination);
+    } catch {
+      try {
+        this.compressor.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private registerOscillator(
+    osc: OscillatorNode,
+    gain: GainNode,
+    channel: 'sfx' | 'voice',
+    onEndedExtra?: () => void,
+  ): void {
+    const entry = { osc, gain, channel };
+    this.activeOscillators.add(entry);
+    osc.onended = () => {
+      if (this.activeOscillators.delete(entry)) {
+        try {
+          osc.disconnect();
+        } catch {
+          // ignore
+        }
+        try {
+          gain.disconnect();
+        } catch {
+          // ignore
+        }
+      }
+      onEndedExtra?.();
+    };
+  }
+
+  private stopOscillators(channel?: 'sfx' | 'voice'): void {
+    for (const entry of Array.from(this.activeOscillators)) {
+      if (channel && entry.channel !== channel) continue;
+      this.activeOscillators.delete(entry);
+      entry.osc.onended = null;
+      try {
+        entry.osc.stop();
+      } catch {
+        // already stopped
+      }
+      try {
+        entry.osc.disconnect();
+      } catch {
+        // ignore
+      }
+      try {
+        entry.gain.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private stopFadingBgm(): void {
+    for (const entry of this.fadingBgmNodes) {
+      if (typeof window !== 'undefined') {
+        window.clearTimeout(entry.timer);
+      }
+      entry.src.onended = null;
+      try {
+        entry.src.stop();
+      } catch {
+        // already stopped
+      }
+      try {
+        entry.src.disconnect();
+      } catch {
+        // ignore
+      }
+      try {
+        entry.gain.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+    this.fadingBgmNodes.clear();
+  }
+
+  /** 同步停止并断开短时音效源与合成振荡器；默认停全部通道（切后台防「哔」声），指定 'sfx' 时仅停 SFX 通道保留语音提示音。 */
+  private stopAllTransientAudio(channel?: 'sfx'): void {
+    for (const entry of this.activeSfxNodes) {
+      entry.src.onended = null;
+      try {
+        entry.src.stop();
+      } catch {
+        // already stopped
+      }
+      try {
+        entry.src.disconnect();
+      } catch {
+        // ignore
+      }
+      try {
+        entry.gain.disconnect();
+      } catch {
+        // ignore
+      }
+      try {
+        entry.panner?.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+    this.activeSfxNodes.clear();
+    this.activeSfxCount = 0;
+    this.stopOscillators(channel);
+  }
+
+  /** 回前台或手势恢复后延迟探测硬件时钟与上下文状态，及时检出 running 假活（时钟停走）或手势卡死。 */
+  private scheduleForegroundHealthCheck(ctx: AudioContext, baselineAudioTime: number, fromGesture: boolean): void {
+    this.clearHealthCheckTimer();
+    if (typeof window === 'undefined' || this.disposed || this.inactive || this.isPageHidden()) return;
+    this.healthCheckTimer = window.setTimeout(() => {
+      this.healthCheckTimer = 0;
+      if (this.disposed || this.inactive || this.isPageHidden() || this.ctx !== ctx || ctx.state === 'closed') return;
+      const state = ctx.state as string;
+      if (state !== 'running') {
+        this.pendingResume = true;
+        if (fromGesture) {
+          this.clockStallDetected = true;
+          this.clockStallAudioTime = null;
+        }
+        return;
+      }
+      const audioElapsed = ctx.currentTime - baselineAudioTime;
+      if (audioElapsed >= 0.04) {
+        this.needsClockVerification = false;
+        this.clockStallDetected = false;
+        this.clockStallAudioTime = null;
+        this.clockSample = { wall: performance.now(), audio: ctx.currentTime };
+      } else {
+        this.clockStallDetected = true;
+        this.clockStallAudioTime = ctx.currentTime;
+        this.pendingResume = true;
+      }
+    }, 350);
   }
 
   private getAudioConstructor(): typeof AudioContext | null {
@@ -245,13 +530,15 @@ export class AudioEngine {
     this.compressor.attack.value = 0.004;
     this.compressor.release.value = 0.14;
     this.compressor.connect(ctx.destination);
+    this.outputConnected = true;
 
     this.masterGain = ctx.createGain();
     this.masterGain.gain.value = 0.94;
     this.masterGain.connect(this.compressor);
 
     this.duckGain = ctx.createGain();
-    this.duckGain.gain.value = 1;
+    // 新建或停钟重建上下文时直接依据保留的语音状态、待续播记录与剧情队列锚定 Duck 初始增益，防止 180ms 提前重建漏出 1.0 满音量
+    this.duckGain.gain.value = this.shouldDuckBgm() ? 0.42 : 1;
     this.duckGain.connect(this.masterGain);
 
     this.bgmBus = ctx.createGain();
@@ -282,28 +569,37 @@ export class AudioEngine {
 
   /**
    * 检测 iOS WebKit 偶发的“状态显示 running 但 CoreAudio 时钟停滞”现象（P1-11）：
-   * 同时比对绝对增量与墙钟-音频钟漂移（>=0.5s），即使播放至 6.60s/7.01s 后突然停钟也能立刻检出。
+   * 正常游戏期间按 500ms 窗口检查；刚从后台切回前台且尚未通过健康探针前，收紧至 180ms 避免首次触屏落入盲区。
    */
   private clockStalled(ctx: AudioContext): boolean {
     const sample = this.clockSample;
     const wall = performance.now();
-    if (!sample || ctx.state !== 'running' || wall - sample.wall < 500) return false;
+    const minWallMs = this.needsClockVerification ? 180 : 500;
+    if (!sample || ctx.state !== 'running' || wall - sample.wall < minWallMs) return false;
     const audio = ctx.currentTime;
     const wallElapsedSec = (wall - sample.wall) / 1000;
     const audioElapsedSec = audio - sample.audio;
-    const stalled = audioElapsedSec < 0.05 || wallElapsedSec - audioElapsedSec >= 0.4;
+    const stalled = this.needsClockVerification
+      ? audioElapsedSec < 0.03 || wallElapsedSec - audioElapsedSec >= 0.16
+      : audioElapsedSec < 0.05 || wallElapsedSec - audioElapsedSec >= 0.4;
     if (!stalled) {
       this.clockSample = { wall, audio };
+      this.needsClockVerification = false;
+      this.clockStallAudioTime = null;
     }
     return stalled;
   }
 
   private releaseContext(ctx: AudioContext): void {
     ctx.onstatechange = null;
+    this.lifecycleEpoch += 1;
+    this.clearHealthCheckTimer();
+    this.clearResumeDeadlineTimers();
     this.ctxGeneration += 1;
-    this.activeSfxCount = 0;
+    this.disconnectDestinationOutput();
     this.stopBgmImmediate();
     this.stopActiveVoice();
+    this.stopAllTransientAudio();
     this.buffers.clear();
     this.loadingPromises.clear();
     this.compressor = null;
@@ -316,8 +612,19 @@ export class AudioEngine {
     this.bgmBus = null;
     this.sfxBus = null;
     this.voiceBus = null;
+    this.outputConnected = false;
+    this.systemInterrupted = false;
+    this.nonGestureResumeAttempted = false;
+    this.needsClockVerification = false;
+    this.clockCheckArmedForCycle = false;
+    this.activeBgmFadeInStartAt = 0;
+    this.activeBgmFadeInEndAt = 0;
+    this.pendingSfxReplays.clear();
+    this.deferredReplaySfx.clear();
     this.clockSample = null;
     this.clockStallDetected = false;
+    this.clockStallAudioTime = null;
+    this.lastWakeKickWallMs = 0;
     if (this.ctx === ctx) this.ctx = null;
     try {
       void ctx.close().catch(() => {});
@@ -328,6 +635,44 @@ export class AudioEngine {
 
   private ensureContext(fromGesture = false): AudioContext | null {
     if (this.disposed || typeof window === 'undefined') return null;
+    const rawState = this.ctx ? (this.ctx.state as string) : null;
+    // 非手势调用在后台、页面不可见、系统音频中断态或上下文已进入 interrupted（即使 onstatechange 尚未交付）时严禁创建或恢复上下文
+    if (!fromGesture && (this.inactive || this.isPageHidden() || this.systemInterrupted || rawState === 'interrupted')) {
+      if (rawState === 'interrupted') {
+        this.systemInterrupted = true;
+        this.nonGestureResumeAttempted = true;
+      }
+      return null;
+    }
+
+    if (fromGesture) {
+      this.systemInterrupted = false;
+      // 若同一次恢复周期的手势固定截止时间已到期而上下文仍未进入 running，立刻标定停钟以触发重建
+      if (
+        this.ctx &&
+        this.ctx.state !== 'running' &&
+        this.gestureResumeDeadlineWallMs !== null &&
+        performance.now() >= this.gestureResumeDeadlineWallMs
+      ) {
+        this.clockStallDetected = true;
+        this.clockStallAudioTime = null;
+      }
+    }
+
+    // 若前台探针曾误判慢启动设备为停钟，但手势到达时真实硬件时钟已稳定推进，则直接清除异常标记并重建采样基准免除误重建
+    if (
+      this.ctx &&
+      fromGesture &&
+      this.clockStallDetected &&
+      this.clockStallAudioTime !== null &&
+      this.ctx.state === 'running' &&
+      this.ctx.currentTime - this.clockStallAudioTime >= 0.08
+    ) {
+      this.clockStallDetected = false;
+      this.clockStallAudioTime = null;
+      this.needsClockVerification = false;
+      this.clockSample = { wall: performance.now(), audio: this.ctx.currentTime };
+    }
 
     if (
       this.ctx &&
@@ -343,26 +688,36 @@ export class AudioEngine {
       const AudioCtx = this.getAudioConstructor();
       if (!AudioCtx) return null;
       this.ctx = new AudioCtx();
+      this.needsClockVerification = false;
+      this.nonGestureResumeAttempted = false;
+      this.systemInterrupted = false;
       this.createGraph(this.ctx);
       this.preloadAssets();
       if (this.desiredIntensity !== 'map') this.preloadCombatAssets();
       if (this.desiredIntensity === 'boss2') this.preloadBossAssets();
     }
 
-    if (fromGesture && !this.inactive && (this.pendingResume || this.ctx.state !== 'running')) {
+    if (fromGesture && !this.inactive && (this.pendingResume || !this.outputConnected || this.ctx.state !== 'running')) {
       this.playSilentUnlockSample(this.ctx);
-      this.resumePlayback();
-    } else if (!this.inactive && this.ctx.state !== 'running') {
-      this.resumePlayback();
+      this.resumePlayback(true);
+    } else if (
+      !this.inactive &&
+      !this.isPageHidden() &&
+      !this.systemInterrupted &&
+      this.gestureResumeDeadlineWallMs === null &&
+      this.ctx.state !== 'running' &&
+      !this.nonGestureResumeAttempted
+    ) {
+      this.resumePlayback(false);
     }
     return this.ctx;
   }
 
-  /** iOS 要求在同步用户手势调用栈内播放 1 帧静音采样并调用 resume，以唤醒硬件音频路由。 */
+  /** iOS 要求在同步用户手势调用栈内播放 128 采样静音缓冲（标准 WebAudio 渲染量子）并调用 resume，以唤醒硬件音频路由并避免硬件 DAC 起振杂音。 */
   private playSilentUnlockSample(ctx: AudioContext): void {
     try {
       const silent = ctx.createBufferSource();
-      silent.buffer = ctx.createBuffer(1, 1, ctx.sampleRate || 44100);
+      silent.buffer = ctx.createBuffer(1, 128, ctx.sampleRate || 44100);
       silent.connect(ctx.destination);
       silent.start(0);
     } catch {
@@ -370,44 +725,154 @@ export class AudioEngine {
     }
   }
 
-  private resumePlayback(): void {
+  private resumePlayback(fromGesture = false): void {
     const ctx = this.ctx;
-    if (!ctx || this.disposed || this.inactive || ctx.state === 'closed') return;
+    if (!ctx || this.disposed || this.inactive || this.isPageHidden() || ctx.state === 'closed') return;
+    if (!fromGesture) {
+      if (this.systemInterrupted) return;
+      if (this.nonGestureResumeAttempted && ctx.state !== 'running') return;
+      this.nonGestureResumeAttempted = true;
+    } else {
+      this.systemInterrupted = false;
+    }
     this.pendingResume = true;
+    const attemptId = ++this.resumeAttemptSeq;
+    const startEpoch = this.lifecycleEpoch;
+    let settled = false;
     try {
       const task = ctx.resume();
-      this.completeResume(ctx);
+      this.completeResume(ctx, fromGesture);
+      if ((ctx.state as string) !== 'running') {
+        if (fromGesture) {
+          this.armGestureResumeDeadline(ctx);
+        } else {
+          this.armNonGesturePendingWatch(ctx, attemptId);
+        }
+      }
       if (task && typeof task.then === 'function') {
         void task.then(
-          () => this.completeResume(ctx),
           () => {
-            if (this.ctx === ctx && !this.disposed && ctx.state !== 'closed' && ctx.state !== 'running') {
+            settled = true;
+            if (!fromGesture && this.inFlightNonGestureResumeIds.delete(attemptId) && this.inFlightNonGestureResumeIds.size === 0) {
+              this.clearNonGesturePendingWatch();
+            }
+            if (this.ctx !== ctx || this.disposed || this.lifecycleEpoch !== startEpoch) return;
+            this.completeResume(ctx, fromGesture);
+          },
+          () => {
+            settled = true;
+            if (!fromGesture && this.inFlightNonGestureResumeIds.delete(attemptId) && this.inFlightNonGestureResumeIds.size === 0) {
+              this.clearNonGesturePendingWatch();
+            }
+            if (
+              this.ctx === ctx &&
+              !this.disposed &&
+              this.lifecycleEpoch === startEpoch &&
+              ctx.state !== 'closed' &&
+              ctx.state !== 'running'
+            ) {
               this.pendingResume = true;
+              if (fromGesture) {
+                this.clockStallDetected = true;
+                this.clockStallAudioTime = null;
+              }
             }
           },
         );
+      } else {
+        settled = true;
       }
     } catch {
+      settled = true;
       this.pendingResume = true;
+      if (fromGesture) {
+        this.clockStallDetected = true;
+        this.clockStallAudioTime = null;
+      }
+    }
+    if (settled && !fromGesture && this.inFlightNonGestureResumeIds.delete(attemptId) && this.inFlightNonGestureResumeIds.size === 0) {
+      this.clearNonGesturePendingWatch();
     }
   }
 
-  private completeResume(ctx: AudioContext): void {
-    if (this.ctx !== ctx || this.disposed || this.inactive || ctx.state !== 'running') return;
-    // 幂等保护：同一次恢复周期内同步分支已完成后，后续异步 resume.then / statechange 不再重复调用 restoreGains 覆盖 Ducking（P1-17）
-    const wasPending = this.pendingResume;
-    if (!wasPending && this.activeBgmSource && !this.pendingVoicePlayback) {
-      return;
+  private completeResume(ctx: AudioContext, fromGesture = false): void {
+    if (this.ctx !== ctx || this.disposed || this.inactive || this.isPageHidden() || ctx.state !== 'running') return;
+    this.systemInterrupted = false;
+    this.clearResumeDeadlineTimers();
+
+    const audioNow = ctx.currentTime;
+    // 每个新上下文首次进入 running 时必须无条件建立时钟采样基准并通知解锁（不依赖 BGM 是否开启）
+    if (this.clockSample === null) {
+      this.clockSample = { wall: performance.now(), audio: audioNow };
     }
-    this.clockSample = { wall: performance.now(), audio: ctx.currentTime };
-    this.pendingResume = false;
     if (!this.lastNotifiedUnlocked) {
       this.lastNotifiedUnlocked = true;
       this.onAudioUnlocked?.(true);
     }
-    this.restoreGains(wasPending);
-    this.ensureBgmPlaying(wasPending);
+
+    // 幂等保护：同一次恢复周期内同步分支已完成后，后续异步 resume.then / statechange 不再重复调用 restoreGains 覆盖 Ducking（P1-17）
+    const wasPending = this.pendingResume;
+    const needsOutput = !this.outputConnected;
+    const needsBgm = this.expectsBgmPlaying() && !this.activeBgmSource;
+    const needsVoice =
+      Boolean(this.pendingVoicePlayback) ||
+      Boolean(this.pausedSubtitlePlayback) ||
+      (this.voiceState === 'idle' && !this.activeVoiceLineId && this.storyVoiceQueue.length > 0);
+    const needsDeferredSfx = this.deferredReplaySfx.size > 0;
+    if (!wasPending && !needsOutput && !needsBgm && !needsVoice && !needsDeferredSfx) {
+      return;
+    }
+
+    // 将 BGM 加载重试与上下文恢复完成彻底分离：一个恢复周期仅建立一次时钟采样基准与 350ms 停钟探针，
+    // 等待配乐加载期间的连续手势绝不得刷新 clockSample 或推迟停钟检测窗口。
+    const isContextRecovery = wasPending || needsOutput;
+    if (isContextRecovery) {
+      if (!this.clockCheckArmedForCycle) {
+        this.clockSample = { wall: performance.now(), audio: audioNow };
+      }
+      this.pendingResume = false;
+      this.restoreGains();
+    }
+    this.ensureBgmPlaying(isContextRecovery);
     this.resumePendingVoiceIfNeeded();
+    this.flushDeferredReplaySfx();
+    if (this.needsClockVerification && !this.clockCheckArmedForCycle) {
+      this.clockCheckArmedForCycle = true;
+      this.scheduleForegroundHealthCheck(ctx, audioNow, fromGesture);
+    }
+  }
+
+  /** 判断当前是否仍有可发声语音处于播放、解码、待续播、后台暂停或排队态；纯字幕兜底（或人声静音）绝不压低 BGM */
+  private shouldDuckBgm(): boolean {
+    if (this.settings.voiceVolume <= 0.01) return false;
+    if (
+      this.voiceSubtitleOnly &&
+      this.storyVoiceQueue.length === 0 &&
+      !this.pendingVoicePlayback &&
+      !this.activeVoiceSource
+    ) {
+      return false;
+    }
+    return (
+      this.voiceState === 'playing' ||
+      this.voiceState === 'decoding' ||
+      this.voiceState === 'waiting_resume' ||
+      this.voiceState === 'paused_bg' ||
+      this.activeVoiceSource !== null ||
+      this.pendingVoicePlayback !== null ||
+      this.storyVoiceQueue.length > 0
+    );
+  }
+
+  /** 供上层异步回调（如首页异步切队）检查音频引擎当前是否处于后台、隐藏或系统中断保护态 */
+  isSuspendedOrInterrupted(): boolean {
+    return (
+      this.disposed ||
+      this.inactive ||
+      this.isPageHidden() ||
+      this.systemInterrupted ||
+      (this.ctx?.state as string) === 'interrupted'
+    );
   }
 
   /** 单一 Ducking 调度入口（P1-17）：语音播完回 idle 时必然回升至 1.0，连播期间持续保持 0.42 无突升 */
@@ -419,7 +884,7 @@ export class AudioEngine {
     this.duckGain.gain.setTargetAtTime(ducked ? 0.42 : 1.0, now, ducked ? 0.04 : 0.16);
   }
 
-  private restoreGains(fadeIn: boolean): void {
+  private restoreGains(): void {
     const ctx = this.ctx;
     if (!ctx || !this.masterGain || !this.bgmBus || !this.sfxBus || !this.voiceBus) return;
     const now = ctx.currentTime;
@@ -428,47 +893,35 @@ export class AudioEngine {
     const sfxTarget = this.settings.sfxVolume * 0.9;
     const voiceTarget = this.settings.voiceVolume * 0.88;
 
+    // 回前台时直接锚定各总线确定目标值再重连扬声器，消除 WebKit 取消渐变后增益卡在 0 的静默故障；
+    // BGM 渐入由 ensureBgmPlaying 的独立源增益完成，避免与 bgmBus 叠加衰减。
     this.masterGain.gain.cancelScheduledValues(now);
     this.masterGain.gain.setValueAtTime(masterTarget, now);
 
     this.bgmBus.gain.cancelScheduledValues(now);
-    if (fadeIn) {
-      this.bgmBus.gain.setValueAtTime(0.0001, now);
-      this.bgmBus.gain.linearRampToValueAtTime(bgmTarget, now + 0.35);
-    } else {
-      this.bgmBus.gain.setTargetAtTime(bgmTarget, now, 0.05);
-    }
+    this.bgmBus.gain.setValueAtTime(bgmTarget, now);
 
     this.sfxBus.gain.cancelScheduledValues(now);
-    this.sfxBus.gain.setTargetAtTime(sfxTarget, now, 0.03);
+    this.sfxBus.gain.setValueAtTime(sfxTarget, now);
 
     this.voiceBus.gain.cancelScheduledValues(now);
-    this.voiceBus.gain.setTargetAtTime(voiceTarget, now, 0.03);
+    this.voiceBus.gain.setValueAtTime(voiceTarget, now);
+
+    this.connectDestinationOutput();
 
     if (this.duckGain) {
-      // 恢复总线增益时若剧情/战中语音仍在播放或待续播，保持 0.42 Ducking；若已空闲则恢复 1.0（P1-17）
-      const shouldDuck =
-        this.voiceState === 'playing' || this.activeVoiceSource !== null || this.pendingVoicePlayback !== null;
-      this.setVoiceDuck(shouldDuck);
+      // 恢复总线增益时若剧情/战中语音仍在播放、解码、待续播或排队中，统一保持 0.42 Ducking；仅全部空闲时恢复 1.0（P1-17）
+      this.setVoiceDuck(this.shouldDuckBgm());
     }
   }
 
-  private silenceImmediate(duration = 0.015): void {
+  private silenceImmediate(): void {
     const ctx = this.ctx;
-    if (!ctx || ctx.state === 'closed') return;
+    if (!ctx || ctx.state === 'closed' || !this.masterGain) return;
     const now = ctx.currentTime;
-    for (const node of [this.masterGain, this.bgmBus, this.sfxBus, this.voiceBus]) {
-      if (!node) continue;
-      const param = node.gain;
-      const current = Number.isFinite(param.value) ? param.value : 0;
-      if (typeof param.cancelAndHoldAtTime === 'function') {
-        param.cancelAndHoldAtTime(now);
-      } else {
-        param.cancelScheduledValues(now);
-        param.setValueAtTime(current, now);
-      }
-      param.linearRampToValueAtTime(0, now + duration);
-    }
+    const param = this.masterGain.gain;
+    param.cancelScheduledValues(now);
+    param.setValueAtTime(0, now);
   }
 
   private rememberBgmPosition(): void {
@@ -479,6 +932,7 @@ export class AudioEngine {
   }
 
   private stopBgmImmediate(): void {
+    this.stopFadingBgm();
     const src = this.activeBgmSource;
     const gain = this.activeBgmGain;
     this.activeBgmSource = null;
@@ -508,7 +962,9 @@ export class AudioEngine {
 
   private stopActiveVoice(): void {
     const src = this.activeVoiceSource;
+    const gain = this.activeVoiceGain;
     this.activeVoiceSource = null;
+    this.activeVoiceGain = null;
     if (src) {
       src.onended = null;
       try {
@@ -516,11 +972,40 @@ export class AudioEngine {
       } catch {
         // ignore
       }
+      try {
+        src.disconnect();
+      } catch {
+        // ignore
+      }
     }
+    if (gain) {
+      try {
+        gain.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+    this.stopOscillators('voice');
   }
 
   private pauseStoryVoiceForSuspension(): void {
     if (this.activeVoiceTier === 'story' && this.activeVoiceLineId) {
+      // 若当前剧情仅处于纯字幕兜底（例如语音静音或资源加载失败），无音频断点可续播：
+      // 必须冻结纯字幕倒计时并独立记录剩余展示时长，避免后台超时耗空剧情队列；
+      // 同时不写入 pendingVoicePlayback 避免误压 Ducking，且重复后台/中断事件不得覆盖已保存的剩余时长。
+      if (this.voiceSubtitleOnly) {
+        if (!this.pausedSubtitlePlayback || this.pausedSubtitlePlayback.token !== this.voicePlayToken) {
+          const remainMs = Math.max(120, Math.round(this.currentSubtitleUntil - Date.now()));
+          this.pausedSubtitlePlayback = { token: this.voicePlayToken, remainingMs: remainMs };
+        }
+        this.voiceState = this.inactive || this.isPageHidden() ? 'paused_bg' : 'waiting_resume';
+        if (typeof window !== 'undefined') {
+          window.clearTimeout(this.subtitleClearTimer);
+        }
+        this.stopActiveVoice();
+        return;
+      }
+      this.pausedSubtitlePlayback = null;
       let nextOffset = this.activeVoiceOffsetSec;
       if (this.ctx && this.activeVoiceSource && this.voiceState === 'playing') {
         const played = Math.max(0, this.ctx.currentTime - this.activeVoiceStartedAt);
@@ -528,6 +1013,8 @@ export class AudioEngine {
         const cap = this.activeVoiceDurationSec > 0.08 ? this.activeVoiceDurationSec - 0.03 : nextOffset + played;
         nextOffset = Math.min(Math.max(0, nextOffset + played), Math.max(0, cap));
       }
+      // 递增播放令牌，彻底作废暂停/重建前所有在途异步解码回调，同时保留剧情 ID、队列与断点偏移
+      this.voicePlayToken += 1;
       this.pendingVoicePlayback = {
         lineId: this.activeVoiceLineId,
         tier: 'story',
@@ -540,8 +1027,25 @@ export class AudioEngine {
         window.clearTimeout(this.subtitleClearTimer);
       }
     } else if (this.activeVoiceLineId) {
-      // 非关键闲聊语音在切后台时直接收口，不占用恢复通道
-      this.finishActiveVoice(this.voicePlayToken);
+      // 非关键闲聊/插播教学语音在切后台或系统中断时静默收口并保留剧情队列待回前台续播，
+      // 严禁走 finishActiveVoice 立即拉起下一句剧情或触发 ctx.resume()/振荡器！
+      this.voicePlayToken += 1;
+      this.pendingVoicePlayback = null;
+      this.pausedSubtitlePlayback = null;
+      this.activeVoiceLineId = null;
+      this.activeVoiceTier = null;
+      this.activeVoiceStartedAt = 0;
+      this.activeVoiceStartedWallMs = 0;
+      this.activeVoiceOffsetSec = 0;
+      this.activeVoiceDurationSec = 0;
+      this.voiceState = 'idle';
+      this.voiceSubtitleOnly = false;
+      this.currentSubtitlePriority = -1;
+      this.currentSubtitleUntil = 0;
+      if (typeof window !== 'undefined') {
+        window.clearTimeout(this.subtitleClearTimer);
+      }
+      this.onSubtitle?.(null);
     }
     this.stopActiveVoice();
   }
@@ -551,46 +1055,127 @@ export class AudioEngine {
     if (!ctx || this.disposed) return;
     const state = ctx.state as string;
     if (state === 'running') {
-      this.completeResume(ctx);
+      this.systemInterrupted = false;
+      if (!this.inactive && !this.isPageHidden()) {
+        this.completeResume(ctx, false);
+      }
       return;
     }
-    // 覆盖标准 'suspended' 以及 iOS WebKit 专属 'interrupted' 状态！
+    // 覆盖标准 'suspended' 以及 iOS WebKit 专属 'interrupted' 状态：
+    // 先置位生命周期与系统中断保护再停源/清理语音，彻底杜绝清理过程中的任何副效应重新调用 resume() 或接通扬声器；
+    // interrupted -> suspended 状态过渡时保留正在进行的手势恢复截止计时器。
+    this.lifecycleEpoch += 1;
+    this.clearHealthCheckTimer();
+    this.clearNonGesturePendingWatch();
+    this.clockCheckArmedForCycle = false;
+    this.pendingSfxReplays.clear();
+    this.deferredReplaySfx.clear();
+    if (state === 'interrupted') {
+      this.systemInterrupted = true;
+      this.nonGestureResumeAttempted = true;
+    } else if (state === 'suspended') {
+      // 若此前已处于系统中断（interrupted -> suspended），延续中断保护与手势截止时间，不开放无手势自动抢恢
+      if (!this.systemInterrupted) {
+        this.nonGestureResumeAttempted = false;
+      }
+    } else if (state === 'closed') {
+      this.systemInterrupted = false;
+      this.clearResumeDeadlineTimers();
+      this.buffers.clear();
+    }
+    this.needsClockVerification = state !== 'closed';
+    this.pendingResume = state !== 'closed';
     this.rememberBgmPosition();
+    this.silenceImmediate();
+    this.disconnectDestinationOutput();
     this.stopBgmImmediate();
     this.pauseStoryVoiceForSuspension();
-    this.pendingResume = state !== 'closed';
-    if (state === 'closed') {
-      this.buffers.clear();
-    } else if (!this.inactive) {
-      this.resumePlayback();
+    this.stopAllTransientAudio();
+    if (
+      !this.inactive &&
+      !this.isPageHidden() &&
+      !this.systemInterrupted &&
+      this.gestureResumeDeadlineWallMs === null &&
+      state === 'suspended'
+    ) {
+      this.resumePlayback(false);
     }
   };
 
   /**
    * 后台切换或失焦：绝不手动调用 ctx.suspend()（iOS WebKit 手调 suspend 再 resume 会卡死时钟），
-   * 改为 15ms 极速静音斜坡 + 记录配乐与关键剧情语音偏移 + 立刻停掉声源，回前台时全新起播无缝接续！
+   * 改为同步主总线归零 + 断开扬声器输出 + 停掉全部 BGM/人声/SFX/振荡器并记录偏移，彻底消除退后台「哔」声。
    */
   private onBackground = (): void => {
     if (this.disposed || this.inactive) return;
     this.inactive = true;
     this.pendingResume = true;
+    this.lifecycleEpoch += 1;
+    this.nonGestureResumeAttempted = false;
+    this.needsClockVerification = true;
+    this.clockCheckArmedForCycle = false;
+    this.pendingSfxReplays.clear();
+    this.deferredReplaySfx.clear();
+    this.clearHealthCheckTimer();
+    this.clearResumeDeadlineTimers();
     this.rememberBgmPosition();
-    this.silenceImmediate(0.015);
+    this.silenceImmediate();
+    this.disconnectDestinationOutput();
     this.stopBgmImmediate();
     this.pauseStoryVoiceForSuspension();
+    this.stopAllTransientAudio();
+  };
+
+  private onPageShow = (ev?: PageTransitionEvent): void => {
+    if (ev?.persisted) {
+      // 幂等处理 BFCache 恢复：若刚刚已由 visibilitychange 完成前台恢复且输出/BGM 就绪，绝不重跑 restoreGains 惊扰连续剧情 Ducking
+      const alreadyHealthyForeground =
+        !this.inactive &&
+        !this.pendingResume &&
+        !this.systemInterrupted &&
+        !this.pausedSubtitlePlayback &&
+        this.outputConnected &&
+        this.ctx?.state === 'running' &&
+        (!this.expectsBgmPlaying() || this.activeBgmSource !== null);
+      this.needsClockVerification = true;
+      if (alreadyHealthyForeground) {
+        if (this.ctx && !this.clockCheckArmedForCycle && !this.healthCheckTimer) {
+          this.clockCheckArmedForCycle = true;
+          this.scheduleForegroundHealthCheck(this.ctx, this.ctx.currentTime, false);
+        }
+        return;
+      }
+      this.clockCheckArmedForCycle = false;
+      this.pendingResume = true;
+      this.systemInterrupted = false;
+      this.nonGestureResumeAttempted = false;
+    }
+    this.onForeground();
   };
 
   private onForeground = (): void => {
-    if (this.disposed || (typeof document !== 'undefined' && document.hidden)) return;
+    if (this.disposed || this.isPageHidden()) return;
+    const wasInactive = this.inactive;
+    const wasInterrupted = this.systemInterrupted;
     this.inactive = false;
+    this.systemInterrupted = false;
+    this.resumePausedSubtitleIfNeeded();
     if (!this.ctx) return;
-    if (this.pendingResume || this.ctx.state !== 'running' || !this.activeBgmSource) {
-      this.resumePlayback();
+    if (wasInactive || wasInterrupted) {
+      this.nonGestureResumeAttempted = false;
+    }
+    if (
+      this.pendingResume ||
+      !this.outputConnected ||
+      this.ctx.state !== 'running' ||
+      (this.expectsBgmPlaying() && !this.activeBgmSource)
+    ) {
+      this.resumePlayback(false);
     }
   };
 
   private onVisibilityChange = (): void => {
-    if (typeof document !== 'undefined' && document.hidden) {
+    if (this.isPageHidden()) {
       this.onBackground();
     } else {
       this.onForeground();
@@ -598,16 +1183,31 @@ export class AudioEngine {
   };
 
   private onUserGesture = (): void => {
-    if (this.disposed || (typeof document !== 'undefined' && document.hidden)) return;
+    if (this.disposed || this.isPageHidden()) return;
+    const wasInactive = this.inactive;
+    const wasInterrupted = this.systemInterrupted;
     this.inactive = false;
+    this.systemInterrupted = false;
     // 首页冷启动首次交互：若音频尚未初始化且未全静音，立刻借此次手势解锁 AudioContext 并淡入首页 bgm_map
     if (!this.ctx) {
+      this.resumePausedSubtitleIfNeeded();
       if (this.settings.bgmVolume > 0.001 || this.settings.sfxVolume > 0.001 || this.settings.voiceVolume > 0.001) {
         this.unlock();
       }
       return;
     }
-    if (this.pendingResume || this.ctx.state !== 'running' || !this.activeBgmSource || this.clockStalled(this.ctx)) {
+    if (
+      wasInactive ||
+      wasInterrupted ||
+      this.pendingResume ||
+      this.pausedSubtitlePlayback !== null ||
+      !this.outputConnected ||
+      this.clockStallDetected ||
+      this.needsClockVerification ||
+      this.ctx.state !== 'running' ||
+      (this.expectsBgmPlaying() && !this.activeBgmSource) ||
+      this.clockStalled(this.ctx)
+    ) {
       this.unlock();
     }
   };
@@ -640,8 +1240,7 @@ export class AudioEngine {
     if (!this.ctx || !this.dramaticGain) return;
     const now = this.ctx.currentTime;
     const gain = this.dramaticGain.gain;
-    gain.cancelScheduledValues(now);
-    gain.setValueAtTime(gain.value, now);
+    this.holdAudioParam(gain, now);
     gain.linearRampToValueAtTime(active ? 0.025 : 1, now + (active ? 0.18 : 0.24));
   }
 
@@ -649,8 +1248,7 @@ export class AudioEngine {
     if (!this.ctx || !this.beatGain) return;
     const now = this.ctx.currentTime;
     const gain = this.beatGain.gain;
-    gain.cancelScheduledValues(now);
-    gain.setValueAtTime(gain.value, now);
+    this.holdAudioParam(gain, now);
     gain.linearRampToValueAtTime(0.16, now + 0.018);
     gain.setValueAtTime(0.16, now + 0.1);
     gain.linearRampToValueAtTime(1, now + 0.22);
@@ -803,24 +1401,60 @@ export class AudioEngine {
     return p;
   }
 
-  unlock(): void {
-    if (this.disposed || (typeof document !== 'undefined' && document.hidden)) return;
+  unlock(fromUserGesture = true): void {
+    if (this.disposed || this.isPageHidden()) return;
+    // 非可信用户手势（如撕单 380ms 定时器或章节承接自动倒计时）绝不得清除后台/系统中断保护或重新接通扬声器！
+    if (!fromUserGesture) {
+      if (this.inactive || this.systemInterrupted || (this.ctx?.state as string) === 'interrupted') {
+        return;
+      }
+      const ctx = this.ensureContext(false);
+      if (ctx && ctx.state === 'running' && this.outputConnected) {
+        this.completeResume(ctx, false);
+      }
+      return;
+    }
     const wasInactive = this.inactive;
+    const wasInterrupted = this.systemInterrupted;
     this.inactive = false;
+    this.systemInterrupted = false;
     // 上下文已处于稳定运行且无挂起恢复/时钟停滞时直接返回，防止普通触控反复调用 restoreGains 取消语音 Ducking（P1-17）
     if (
       !wasInactive &&
+      !wasInterrupted &&
       !this.pendingResume &&
       !this.clockStallDetected &&
+      this.outputConnected &&
+      this.clockSample !== null &&
+      this.lastNotifiedUnlocked &&
       this.ctx &&
       this.ctx.state === 'running' &&
+      (!this.expectsBgmPlaying() || this.activeBgmSource !== null) &&
       !this.clockStalled(this.ctx)
     ) {
+      if (this.needsClockVerification) {
+        const wall = performance.now();
+        if (wall - this.lastWakeKickWallMs >= 250) {
+          this.lastWakeKickWallMs = wall;
+          this.playSilentUnlockSample(this.ctx);
+          try {
+            const task = this.ctx.resume();
+            if (task && typeof task.catch === 'function') void task.catch(() => {});
+          } catch {
+            // ignore
+          }
+        }
+      }
+      if (this.pausedSubtitlePlayback !== null) {
+        this.resumePausedSubtitleIfNeeded();
+      }
       return;
     }
     const ctx = this.ensureContext(true);
     if (ctx && ctx.state === 'running') {
-      this.completeResume(ctx);
+      this.completeResume(ctx, true);
+    } else {
+      this.resumePausedSubtitleIfNeeded();
     }
   }
 
@@ -832,10 +1466,13 @@ export class AudioEngine {
     desiredBgm: BgmKey;
     pendingResume: boolean;
     inactive: boolean;
+    outputConnected: boolean;
+    clockStallDetected: boolean;
     voiceState: 'idle' | 'waiting_resume' | 'decoding' | 'playing' | 'paused_bg';
     activeVoiceLineId: string | null;
     pendingVoiceLineId: string | null;
     activeAudioNodes: number;
+    activeOscillatorCount: number;
     playedVoiceLogLength: number;
     completedVoiceLogLength: number;
     cachedBufferCount: number;
@@ -852,10 +1489,13 @@ export class AudioEngine {
       desiredBgm: this.desiredBgm,
       pendingResume: this.pendingResume,
       inactive: this.inactive,
+      outputConnected: this.outputConnected,
+      clockStallDetected: this.clockStallDetected,
       voiceState: this.voiceState,
       activeVoiceLineId: this.activeVoiceLineId,
       pendingVoiceLineId: this.pendingVoicePlayback?.lineId ?? null,
       activeAudioNodes: this.activeSfxCount + (this.activeBgmSource ? 1 : 0) + (this.activeVoiceSource ? 1 : 0),
+      activeOscillatorCount: this.activeOscillators.size,
       playedVoiceLogLength: this.playedVoiceLog.length,
       completedVoiceLogLength: this.completedVoiceLog.length,
       cachedBufferCount: this.buffers.size,
@@ -872,22 +1512,47 @@ export class AudioEngine {
   }
 
   updateSettings(next: PlayerSettings): void {
+    const prevSfx = this.settings.sfxVolume;
     const prevVoice = this.settings.voiceVolume;
     this.settings = { ...next };
-    if (!this.ctx) {
+    if (!this.ctx || this.ctx.state === 'closed') {
+      if (next.sfxVolume <= 0.001 && prevSfx > 0.001) {
+        this.sfxMuteEpoch += 1;
+        this.pendingSfxReplays.clear();
+        this.deferredReplaySfx.clear();
+      }
       if (next.voiceVolume <= 0.001 && prevVoice > 0.001) {
         this.resetVoices({ forceStopAll: true });
       }
       return;
     }
     const now = this.ctx.currentTime;
-    this.bgmBus?.gain.setTargetAtTime(next.bgmVolume * 0.54, now, 0.06);
-    this.sfxBus?.gain.setTargetAtTime(next.sfxVolume * 0.9, now, 0.05);
-    this.voiceBus?.gain.setTargetAtTime(next.voiceVolume * 0.88, now, 0.05);
+    if (this.bgmBus) {
+      this.bgmBus.gain.cancelScheduledValues(now);
+      if (next.bgmVolume <= 0.001) this.bgmBus.gain.setValueAtTime(0, now);
+      else this.bgmBus.gain.setTargetAtTime(next.bgmVolume * 0.54, now, 0.06);
+    }
+    if (this.sfxBus) {
+      this.sfxBus.gain.cancelScheduledValues(now);
+      if (next.sfxVolume <= 0.001) this.sfxBus.gain.setValueAtTime(0, now);
+      else this.sfxBus.gain.setTargetAtTime(next.sfxVolume * 0.9, now, 0.05);
+    }
+    if (this.voiceBus) {
+      this.voiceBus.gain.cancelScheduledValues(now);
+      if (next.voiceVolume <= 0.001) this.voiceBus.gain.setValueAtTime(0, now);
+      else this.voiceBus.gain.setTargetAtTime(next.voiceVolume * 0.88, now, 0.05);
+    }
     if (next.bgmVolume <= 0.001) {
       this.stopBgmImmediate();
-    } else if (!this.inactive && this.ctx.state === 'running') {
-      this.ensureBgmPlaying();
+    } else if (!this.inactive && !this.isPageHidden() && !this.systemInterrupted && this.outputConnected && this.ctx.state === 'running') {
+      this.ensureBgmPlaying(true);
+    }
+    if (next.sfxVolume <= 0.001 && prevSfx > 0.001) {
+      // 用户主动静音音效时仅停 SFX 通道的短时音效与合成振荡器（保留 voiceBus 提示音），并作废未决 SFX 补播
+      this.sfxMuteEpoch += 1;
+      this.pendingSfxReplays.clear();
+      this.deferredReplaySfx.clear();
+      this.stopAllTransientAudio('sfx');
     }
     if (next.voiceVolume <= 0.001 && prevVoice > 0.001) {
       // 用户主动静音人声时强制收口当前语音（含关键结语），与普通导航保播区分（R2-P1-06）
@@ -914,8 +1579,10 @@ export class AudioEngine {
       this.activeBgmKey === 'bgm_dam_run' ||
       this.activeBgmKey === 'bgm_sanctuary_run';
     if (this.activeBgmSource && this.ctx && isRunTrack) {
+      const now = this.ctx.currentTime;
       const rate = level === 'overclock' ? 1.045 : 1.0;
-      this.activeBgmSource.playbackRate.setTargetAtTime(rate, this.ctx.currentTime, 0.35);
+      this.activeBgmSource.playbackRate.cancelScheduledValues(now);
+      this.activeBgmSource.playbackRate.setTargetAtTime(rate, now, 0.35);
     }
   }
 
@@ -924,6 +1591,9 @@ export class AudioEngine {
       !this.ctx ||
       !this.bgmBus ||
       this.inactive ||
+      this.isPageHidden() ||
+      this.systemInterrupted ||
+      !this.outputConnected ||
       this.disposed ||
       this.ctx.state !== 'running' ||
       this.settings.bgmVolume <= 0.001
@@ -947,16 +1617,39 @@ export class AudioEngine {
       const oldSrc = this.activeBgmSource;
       const oldGain = this.activeBgmGain;
       oldSrc.onended = null;
-      oldGain.gain.cancelScheduledValues(now);
-      oldGain.gain.setValueAtTime(Math.max(0.0001, oldGain.gain.value), now);
-      oldGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.55);
-      window.setTimeout(() => {
+      const approxOldGain =
+        this.activeBgmFadeInEndAt > now
+          ? Math.max(
+              0,
+              Math.min(
+                1,
+                (now - this.activeBgmFadeInStartAt) /
+                  Math.max(0.001, this.activeBgmFadeInEndAt - this.activeBgmFadeInStartAt),
+              ),
+            )
+          : 1;
+      this.holdAudioParam(oldGain.gain, now, approxOldGain);
+      oldGain.gain.linearRampToValueAtTime(0, now + 0.45);
+      const entry = { src: oldSrc, gain: oldGain, timer: 0 };
+      entry.timer = window.setTimeout(() => {
+        if (!this.fadingBgmNodes.delete(entry)) return;
         try {
           oldSrc.stop();
         } catch {
           // already stopped
         }
-      }, 620);
+        try {
+          oldSrc.disconnect();
+        } catch {
+          // ignore
+        }
+        try {
+          oldGain.disconnect();
+        } catch {
+          // ignore
+        }
+      }, 520);
+      this.fadingBgmNodes.add(entry);
     }
 
     const src = ctx.createBufferSource();
@@ -977,25 +1670,32 @@ export class AudioEngine {
       src.playbackRate.value = 1.045;
     }
 
-    // 从切后台前记录的偏移无缝续播！
-    let startOffset = 0;
+    // 冷启动从 safeStart 起播避开 AAC 首帧 priming 瞬态，切后台恢复则从记录偏移无缝续播
+    let startOffset = safeStart;
     if (this.pausedBgm && this.pausedBgm.key === targetKey && exactLoop > 0.5) {
       startOffset = safeStart + (this.pausedBgm.offset % exactLoop);
     }
     this.pausedBgm = null;
 
+    // 先将新建 GainNode 初始值归零并在 15ms 前瞻锚点后起播渐入，杜绝 WebKit 默认 gain=1.0 漏出一帧「嘟」爆音
+    const startAt = now + 0.015;
+    const fadeDur = fadeIn ? 0.35 : 0.52;
     const g = ctx.createGain();
-    g.gain.setValueAtTime(0.0001, now);
-    g.gain.linearRampToValueAtTime(1.0, now + (fadeIn ? 0.35 : 0.52));
+    g.gain.value = 0;
+    g.gain.setValueAtTime(0, now);
+    g.gain.setValueAtTime(0, startAt);
+    g.gain.linearRampToValueAtTime(1.0, startAt + fadeDur);
 
     src.connect(g);
     g.connect(this.bgmBus);
-    src.start(now, startOffset);
+    src.start(startAt, startOffset);
 
     this.activeBgmKey = targetKey;
     this.activeBgmSource = src;
     this.activeBgmGain = g;
-    this.activeBgmStartedAt = now - Math.max(0, startOffset - safeStart);
+    this.activeBgmStartedAt = startAt - Math.max(0, startOffset - safeStart);
+    this.activeBgmFadeInStartAt = startAt;
+    this.activeBgmFadeInEndAt = startAt + fadeDur;
 
     // 若循环源被系统意外中止，立即清空状态并自愈重启，永不留下“僵尸源”导致静默！
     src.onended = () => {
@@ -1010,19 +1710,97 @@ export class AudioEngine {
     };
   }
 
-  private playBufferSfx(key: SfxKey, opts: { gain?: number; pan?: number; rate?: number; priority?: boolean } = {}): void {
+  private flushDeferredReplaySfx(): void {
+    if (
+      !this.ctx ||
+      this.ctx.state !== 'running' ||
+      !this.outputConnected ||
+      this.disposed ||
+      this.inactive ||
+      this.isPageHidden() ||
+      this.systemInterrupted ||
+      this.deferredReplaySfx.size === 0
+    ) {
+      return;
+    }
+    const nowWall = performance.now();
+    const entries = Array.from(this.deferredReplaySfx.entries());
+    this.deferredReplaySfx.clear();
+    for (const [key, req] of entries) {
+      if (
+        req.startEpoch === this.lifecycleEpoch &&
+        req.sfxMuteEpoch === this.sfxMuteEpoch &&
+        nowWall - req.startWallMs < 380 &&
+        this.settings.sfxVolume > 0.01
+      ) {
+        this.playBufferSfx(key, { ...req.opts, replayOnDecode: true, startWallMs: req.startWallMs });
+      }
+    }
+  }
+
+  private playBufferSfx(
+    key: SfxKey,
+    opts: { gain?: number; pan?: number; rate?: number; priority?: boolean; replayOnDecode?: boolean; startWallMs?: number } = {},
+  ): void {
     const ctx = this.ensureContext(false);
-    if (!ctx || !this.sfxBus || this.inactive || ctx.state !== 'running' || this.settings.sfxVolume <= 0.01 || this.activeSfxCount >= (opts.priority ? 18 : 14)) {
+    if (
+      !ctx ||
+      !this.sfxBus ||
+      this.inactive ||
+      this.isPageHidden() ||
+      this.systemInterrupted ||
+      this.settings.sfxVolume <= 0.01
+    ) {
+      return;
+    }
+    const isReplayable = Boolean(
+      opts.replayOnDecode || key === 'sfx_paper_rip' || key === 'sfx_boss_entry' || key === 'sfx_master_switch',
+    );
+    if (!this.outputConnected || ctx.state !== 'running') {
+      // 冷启动异步 resume() 尚未完成时，可补播关键/首发试射音效先挂起等待恢复与并行解码，共享 380ms 有效期
+      if (isReplayable && !this.deferredReplaySfx.has(key)) {
+        this.deferredReplaySfx.set(key, {
+          opts: { gain: opts.gain, pan: opts.pan, rate: opts.rate, priority: opts.priority },
+          startWallMs: opts.startWallMs ?? performance.now(),
+          startEpoch: this.lifecycleEpoch,
+          sfxMuteEpoch: this.sfxMuteEpoch,
+        });
+        void this.loadBuffer(key);
+      }
+      return;
+    }
+    if (this.activeSfxCount >= (opts.priority ? 18 : 14)) {
       return;
     }
     const buf = this.buffers.get(key);
     if (!buf) {
-      // 首次点击撕单或直接跳至 Boss 时可能还在解码，关键音效在本次操作内补播一次。
-      if (key === 'sfx_paper_rip' || key === 'sfx_boss_entry' || key === 'sfx_master_switch') {
+      // 首次点击撕单、冷启动首页试射或直接跳至 Boss 时可能还在解码，仅在同一前台生命周期、未静音且真实耗时 <380ms 内补播一次。
+      if (isReplayable) {
+        if (this.pendingSfxReplays.has(key)) return;
+        const replayToken = ++this.sfxReplaySeq;
+        this.pendingSfxReplays.set(key, replayToken);
         const start = ctx.currentTime;
-        void this.loadBuffer(key).then(buf => {
-          if (buf && this.ctx === ctx && ctx.currentTime - start < 0.38 && this.buffers.has(key)) {
-            this.playBufferSfx(key, opts);
+        const startWallMs = opts.startWallMs ?? performance.now();
+        const startEpoch = this.lifecycleEpoch;
+        const startSfxMuteEpoch = this.sfxMuteEpoch;
+        void this.loadBuffer(key).then((loaded) => {
+          if (this.pendingSfxReplays.get(key) === replayToken) {
+            this.pendingSfxReplays.delete(key);
+          }
+          if (
+            loaded &&
+            this.ctx === ctx &&
+            this.lifecycleEpoch === startEpoch &&
+            this.sfxMuteEpoch === startSfxMuteEpoch &&
+            !this.inactive &&
+            !this.isPageHidden() &&
+            !this.systemInterrupted &&
+            this.outputConnected &&
+            performance.now() - startWallMs < 380 &&
+            ctx.currentTime - start < 0.38 &&
+            this.buffers.has(key)
+          ) {
+            this.playBufferSfx(key, { ...opts, replayOnDecode: false });
           }
         });
       } else void this.loadBuffer(key);
@@ -1040,8 +1818,9 @@ export class AudioEngine {
       (this.voiceState === 'playing' || this.activeVoiceSource !== null);
     g.gain.value = (opts.gain ?? 0.9) * (underVoice ? 0.55 : 1);
 
+    let panner: StereoPannerNode | undefined;
     if (typeof ctx.createStereoPanner === 'function' && opts.pan !== undefined) {
-      const panner = ctx.createStereoPanner();
+      panner = ctx.createStereoPanner();
       panner.pan.value = Math.max(-0.8, Math.min(0.8, opts.pan));
       src.connect(g);
       g.connect(panner);
@@ -1051,8 +1830,38 @@ export class AudioEngine {
       g.connect(this.sfxBus);
     }
 
-    src.start(ctx.currentTime);
+    const entry = { src, gain: g, panner };
+    this.activeSfxNodes.add(entry);
+    try {
+      src.start(ctx.currentTime);
+    } catch {
+      this.activeSfxNodes.delete(entry);
+      try { src.disconnect(); } catch { /* ignore */ }
+      try { g.disconnect(); } catch { /* ignore */ }
+      try { panner?.disconnect(); } catch { /* ignore */ }
+      if (gen === this.ctxGeneration) {
+        this.activeSfxCount = Math.max(0, this.activeSfxCount - 1);
+      }
+      return;
+    }
     src.onended = () => {
+      if (this.activeSfxNodes.delete(entry)) {
+        try {
+          src.disconnect();
+        } catch {
+          // ignore
+        }
+        try {
+          g.disconnect();
+        } catch {
+          // ignore
+        }
+        try {
+          panner?.disconnect();
+        } catch {
+          // ignore
+        }
+      }
       if (gen === this.ctxGeneration) {
         this.activeSfxCount = Math.max(0, this.activeSfxCount - 1);
       }
@@ -1088,7 +1897,7 @@ export class AudioEngine {
   }
 
   private vibrate(pattern: number | number[]): void {
-    if (!this.settings.hapticsEnabled) return;
+    if (this.disposed || this.inactive || this.isPageHidden() || !this.settings.hapticsEnabled) return;
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
       try {
         navigator.vibrate(pattern);
@@ -1138,6 +1947,7 @@ export class AudioEngine {
     if (this.activeVoiceLineId && outdated.has(this.activeVoiceLineId)) {
       this.voicePlayToken += 1;
       this.pendingVoicePlayback = null;
+      this.pausedSubtitlePlayback = null;
       this.stopActiveVoice();
       this.activeVoiceLineId = null;
       this.activeVoiceTier = null;
@@ -1145,6 +1955,7 @@ export class AudioEngine {
       this.activeVoiceOffsetSec = 0;
       this.activeVoiceDurationSec = 0;
       this.voiceState = 'idle';
+      this.voiceSubtitleOnly = false;
       this.currentSubtitlePriority = -1;
       this.currentSubtitleUntil = 0;
       if (typeof window !== 'undefined') {
@@ -1196,6 +2007,7 @@ export class AudioEngine {
     this.voicePlayToken += 1;
     this.storyVoiceQueue = [];
     this.pendingVoicePlayback = null;
+    this.pausedSubtitlePlayback = null;
     this.activeVoiceLineId = null;
     this.activeVoiceTier = null;
     this.activeVoiceStartedAt = 0;
@@ -1203,6 +2015,7 @@ export class AudioEngine {
     this.activeVoiceOffsetSec = 0;
     this.activeVoiceDurationSec = 0;
     this.voiceState = 'idle';
+    this.voiceSubtitleOnly = false;
     this.currentSubtitlePriority = -1;
     this.currentSubtitleUntil = 0;
     this.voiceCooldowns.clear();
@@ -1282,6 +2095,12 @@ export class AudioEngine {
    */
   private onVoiceWatchdogTimeout(token: number): void {
     if (this.disposed || token !== this.voicePlayToken) return;
+    if (this.voiceSubtitleOnly && this.isSuspendedOrInterrupted()) {
+      if (this.activeVoiceTier === 'story' && this.activeVoiceLineId) {
+        this.pauseStoryVoiceForSuspension();
+      }
+      return;
+    }
     if (this.activeVoiceSource && this.ctx) {
       const ctx = this.ctx;
       const audioElapsed = Math.max(0, ctx.currentTime - this.activeVoiceStartedAt);
@@ -1292,7 +2111,10 @@ export class AudioEngine {
       const stalled = this.clockStalled(ctx) || wallAudioLagSec >= 0.25;
 
       if (ctx.state !== 'running' || stalled || remainingAudioSec > 0.005) {
-        if (stalled) this.clockStallDetected = true;
+        if (stalled) {
+          this.clockStallDetected = true;
+          this.clockStallAudioTime = null;
+        }
         if (stalled || ctx.state !== 'running') {
           if (this.activeVoiceTier === 'story' && this.activeVoiceLineId) {
             this.pauseStoryVoiceForSuspension();
@@ -1330,6 +2152,7 @@ export class AudioEngine {
     // 立即递增 token，彻底杜绝超时后延迟解码完成的旧音频晚到错播（P1-11）！
     this.voicePlayToken += 1;
     this.pendingVoicePlayback = null;
+    this.pausedSubtitlePlayback = null;
     this.stopActiveVoice();
     this.activeVoiceLineId = null;
     this.activeVoiceTier = null;
@@ -1337,6 +2160,7 @@ export class AudioEngine {
     this.activeVoiceOffsetSec = 0;
     this.activeVoiceDurationSec = 0;
     this.voiceState = 'idle';
+    this.voiceSubtitleOnly = false;
     this.currentSubtitlePriority = -1;
     this.currentSubtitleUntil = 0;
     if (typeof window !== 'undefined') {
@@ -1360,16 +2184,69 @@ export class AudioEngine {
     }
   }
 
+  /** 恢复被后台或系统中断冻结的纯字幕剧情计时；不依赖 AudioContext，支持静音/无音频上下文路径 */
+  private resumePausedSubtitleIfNeeded(): void {
+    if (this.isSuspendedOrInterrupted()) return;
+    const paused = this.pausedSubtitlePlayback;
+    if (!paused) {
+      if (
+        this.settings.voiceVolume <= 0.01 &&
+        this.voiceState === 'idle' &&
+        !this.activeVoiceLineId &&
+        this.storyVoiceQueue.length > 0
+      ) {
+        const nextStory = this.storyVoiceQueue.shift()!;
+        this.playVoiceNow(nextStory, 'story');
+      }
+      return;
+    }
+    this.pausedSubtitlePlayback = null;
+    if (!this.voiceSubtitleOnly || !this.activeVoiceLineId || paused.token !== this.voicePlayToken) {
+      return;
+    }
+    const remainMs = Math.max(120, paused.remainingMs);
+    this.voiceState = 'playing';
+    this.currentSubtitleUntil = Date.now() + remainMs;
+    this.setVoiceDuck(this.shouldDuckBgm());
+    this.scheduleVoiceFinish(paused.token, remainMs);
+  }
+
   private resumePendingVoiceIfNeeded(): void {
+    this.resumePausedSubtitleIfNeeded();
+    if (this.disposed || this.inactive || this.isPageHidden() || this.systemInterrupted || !this.outputConnected) return;
+    if (!this.ctx || !this.voiceBus || this.ctx.state !== 'running') return;
     const pending = this.pendingVoicePlayback;
-    if (!pending || this.disposed || this.inactive) return;
+    if (!pending) {
+      if (this.voiceState === 'idle' && !this.activeVoiceLineId && this.storyVoiceQueue.length > 0) {
+        const nextStory = this.storyVoiceQueue.shift()!;
+        this.playVoiceNow(nextStory, 'story');
+      }
+      return;
+    }
     if (pending.token !== this.voicePlayToken) {
       this.pendingVoicePlayback = null;
       return;
     }
-    if (!this.ctx || !this.voiceBus || this.ctx.state !== 'running') return;
     this.pendingVoicePlayback = null;
     this.startVoiceAudioPlayback(pending.lineId, pending.tier, pending.token, pending.offsetSec, false);
+  }
+
+  /** 统一纯字幕兜底入口：标记 voiceSubtitleOnly 并立即按 shouldDuckBgm() 重新校准 BGM Ducking；若当前处于后台/中断态则直接冻结剩余时长 */
+  private enterSubtitleOnlyFallback(token: number, fallbackMs: number): void {
+    this.voiceSubtitleOnly = true;
+    this.currentSubtitleUntil = Date.now() + fallbackMs;
+    this.setVoiceDuck(this.shouldDuckBgm());
+    if (this.isSuspendedOrInterrupted()) {
+      this.voiceState = this.inactive || this.isPageHidden() ? 'paused_bg' : 'waiting_resume';
+      this.pausedSubtitlePlayback = { token, remainingMs: Math.max(120, Math.round(fallbackMs)) };
+      if (typeof window !== 'undefined') {
+        window.clearTimeout(this.subtitleClearTimer);
+      }
+      return;
+    }
+    this.voiceState = 'playing';
+    this.pausedSubtitlePlayback = null;
+    this.scheduleVoiceFinish(token, fallbackMs);
   }
 
   private startVoiceAudioPlayback(
@@ -1384,25 +2261,38 @@ export class AudioEngine {
     const fallbackMs = Math.max(2400, Math.min(8800, line.text.length * 145));
 
     if (this.settings.voiceVolume <= 0.01) {
-      this.voiceState = 'playing';
-      this.currentSubtitleUntil = Date.now() + fallbackMs;
-      this.scheduleVoiceFinish(token, fallbackMs);
+      this.enterSubtitleOnlyFallback(token, fallbackMs);
+      return;
+    }
+
+    // 后台或系统中断态下（含 onstatechange 尚未交付的 interrupted 状态）触发剧情语音：不创建或抢恢上下文，直接挂起等待回前台/手势恢复
+    const rawState = this.ctx ? (this.ctx.state as string) : null;
+    if (this.inactive || this.isPageHidden() || this.systemInterrupted || rawState === 'interrupted') {
+      if (rawState === 'interrupted') {
+        this.systemInterrupted = true;
+        this.nonGestureResumeAttempted = true;
+      }
+      this.voiceState = this.inactive || this.isPageHidden() ? 'paused_bg' : 'waiting_resume';
+      this.voiceSubtitleOnly = false;
+      this.pendingVoicePlayback = { lineId, tier, token, offsetSec };
+      if (typeof window !== 'undefined') {
+        window.clearTimeout(this.subtitleClearTimer);
+      }
       return;
     }
 
     const ctx = this.ensureContext(false);
     if (!ctx || !this.voiceBus) {
-      this.voiceState = 'playing';
-      this.currentSubtitleUntil = Date.now() + fallbackMs;
-      this.scheduleVoiceFinish(token, fallbackMs);
+      this.enterSubtitleOnlyFallback(token, fallbackMs);
       return;
     }
 
     const voiceKey = `voice_${lineId}`;
 
-    // 若上下文尚未完成异步 resume 或当前处于后台，先挂起等待恢复，同时提前预加载音频缓冲！
-    if (this.inactive || ctx.state !== 'running') {
-      this.voiceState = this.inactive ? 'paused_bg' : 'waiting_resume';
+    // 若上下文尚未完成异步 resume、扬声器输出未接通或当前处于后台，先挂起等待恢复，同时提前预加载音频缓冲！
+    if (this.inactive || this.isPageHidden() || this.systemInterrupted || !this.outputConnected || ctx.state !== 'running') {
+      this.voiceState = this.inactive || this.isPageHidden() ? 'paused_bg' : 'waiting_resume';
+      this.voiceSubtitleOnly = false;
       this.pendingVoicePlayback = { lineId, tier, token, offsetSec };
       if (typeof window !== 'undefined') {
         window.clearTimeout(this.subtitleClearTimer);
@@ -1411,7 +2301,10 @@ export class AudioEngine {
       return;
     }
 
+    const decodeCtx = ctx;
+    const decodeEpoch = this.lifecycleEpoch;
     this.voiceState = 'decoding';
+    this.voiceSubtitleOnly = false;
     // 正在异步解码时不提前按短兜底砍掉字幕；使用 15s 解码看门狗防网络永久挂死
     const decodeWatchdogMs = 15000;
     this.currentSubtitleUntil = Date.now() + decodeWatchdogMs;
@@ -1419,18 +2312,28 @@ export class AudioEngine {
 
     void this.loadBuffer(voiceKey).then((buf) => {
       if (this.disposed || token !== this.voicePlayToken) return;
-      if (!buf) {
-        this.voiceState = 'playing';
-        this.currentSubtitleUntil = Date.now() + fallbackMs;
-        this.scheduleVoiceFinish(token, fallbackMs);
-        return;
-      }
-      if (!this.ctx || !this.voiceBus || this.inactive || this.ctx.state !== 'running') {
-        this.voiceState = this.inactive ? 'paused_bg' : 'waiting_resume';
+      // 无论成功或空缓冲，先校验上下文身份与前后台生命周期，防止旧上下文解码返回 null 覆盖新上下文或后台提前跳过剧情
+      if (
+        !this.ctx ||
+        this.ctx !== decodeCtx ||
+        !this.voiceBus ||
+        this.inactive ||
+        this.isPageHidden() ||
+        this.systemInterrupted ||
+        !this.outputConnected ||
+        this.ctx.state !== 'running' ||
+        this.lifecycleEpoch !== decodeEpoch
+      ) {
+        this.voiceState = this.inactive || this.isPageHidden() ? 'paused_bg' : 'waiting_resume';
+        this.voiceSubtitleOnly = false;
         this.pendingVoicePlayback = { lineId, tier, token, offsetSec };
         if (typeof window !== 'undefined') {
           window.clearTimeout(this.subtitleClearTimer);
         }
+        return;
+      }
+      if (!buf) {
+        this.enterSubtitleOnlyFallback(token, fallbackMs);
         return;
       }
 
@@ -1442,11 +2345,14 @@ export class AudioEngine {
       const remainMs = Math.round(remainDur * 1000 + 260);
 
       this.voiceState = 'playing';
+      this.voiceSubtitleOnly = false;
       this.activeVoiceStartedAt = now;
       this.activeVoiceStartedWallMs = performance.now();
       this.activeVoiceOffsetSec = safeOffset;
       this.activeVoiceDurationSec = totalDur;
-      this.clockSample = { wall: this.activeVoiceStartedWallMs, audio: now };
+      if (!this.needsClockVerification || this.clockSample === null) {
+        this.clockSample = { wall: this.activeVoiceStartedWallMs, audio: now };
+      }
       this.currentSubtitleUntil = Date.now() + remainMs;
       this.scheduleVoiceFinish(token, remainMs + 80);
 
@@ -1456,21 +2362,37 @@ export class AudioEngine {
       const src = this.ctx.createBufferSource();
       src.buffer = buf;
       const g = this.ctx.createGain();
-      g.gain.value = 1.22;
+      // 所有语音统一零增益起音包络（首次 6ms 极短淡入防首帧阶跃杂音，断点续播 15ms 防爆音）
+      const attackSec = safeOffset > 0.01 ? 0.015 : 0.006;
+      g.gain.value = 0;
+      g.gain.setValueAtTime(0, now);
+      g.gain.linearRampToValueAtTime(1.22, now + attackSec);
       src.connect(g);
       g.connect(this.voiceBus);
       src.start(now, safeOffset);
       this.activeVoiceSource = src;
+      this.activeVoiceGain = g;
       src.onended = () => {
         if (this.activeVoiceSource === src && token === this.voicePlayToken) {
           this.activeVoiceSource = null;
+          this.activeVoiceGain = null;
+          try {
+            src.disconnect();
+          } catch {
+            // ignore
+          }
+          try {
+            g.disconnect();
+          } catch {
+            // ignore
+          }
           this.completedVoiceLog.push({ id: lineId, durationSec: Number(buf.duration.toFixed(2)) });
           if (this.completedVoiceLog.length > 128) this.completedVoiceLog.shift();
           this.finishActiveVoice(token);
         }
       };
 
-      if (playBeep) {
+      if (playBeep && !this.inactive && !this.isPageHidden() && !this.systemInterrupted && this.outputConnected) {
         const isAi =
           line.speaker === 'route01' ||
           line.speaker === 'omni' ||
@@ -1480,14 +2402,19 @@ export class AudioEngine {
         freqs.forEach((f, idx) => {
           const osc = this.ctx!.createOscillator();
           const bg = this.ctx!.createGain();
+          const toneAt = now + idx * 0.045;
           osc.type = isAi ? 'sine' : 'triangle';
-          osc.frequency.setValueAtTime(f, now + idx * 0.045);
-          bg.gain.setValueAtTime(0.06, now + idx * 0.045);
-          bg.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.045 + 0.055);
+          osc.frequency.setValueAtTime(f, toneAt);
+          bg.gain.value = 0;
+          bg.gain.setValueAtTime(0, now);
+          bg.gain.setValueAtTime(0.0001, toneAt);
+          bg.gain.linearRampToValueAtTime(0.06, toneAt + 0.005);
+          bg.gain.exponentialRampToValueAtTime(0.0001, toneAt + 0.055);
           osc.connect(bg);
           bg.connect(this.voiceBus!);
-          osc.start(now + idx * 0.045);
-          osc.stop(now + idx * 0.045 + 0.065);
+          this.registerOscillator(osc, bg, 'voice');
+          osc.start(toneAt);
+          osc.stop(toneAt + 0.065);
         });
       }
     });
@@ -1504,6 +2431,7 @@ export class AudioEngine {
     const nowMs = Date.now();
     const token = ++this.voicePlayToken;
     this.pendingVoicePlayback = null;
+    this.pausedSubtitlePlayback = null;
     this.stopActiveVoice();
     if (!baseId.startsWith('lobby_')) this.voiceCooldowns.set(baseId, nowMs);
     this.activeVoiceLineId = lineId;
@@ -1534,7 +2462,7 @@ export class AudioEngine {
   private playSynthesizedCue(
     kind: 'shield' | 'light' | 'heavy' | 'mech_down' | 'estop' | 'heartbeat' | 'impact' | 'gold' | 'mul' | 'relic',
   ): void {
-    if (this.disposed || this.inactive || this.settings.sfxVolume <= 0.01) return;
+    if (this.disposed || this.inactive || this.isPageHidden() || this.systemInterrupted || !this.outputConnected || this.settings.sfxVolume <= 0.01) return;
     if (!this.ctx || !this.sfxBus || this.ctx.state !== 'running') return;
     const ctx = this.ctx;
     const now = ctx.currentTime;
@@ -1547,19 +2475,36 @@ export class AudioEngine {
       dur: number,
       peak: number,
       delay = 0,
+      onEnded?: () => void,
     ) => {
       const osc = ctx.createOscillator();
       const g = ctx.createGain();
       osc.type = type;
       osc.frequency.setValueAtTime(f0, now + delay);
       osc.frequency.exponentialRampToValueAtTime(Math.max(24, f1), now + delay + dur);
+      g.gain.value = 0;
+      g.gain.setValueAtTime(0, now);
       g.gain.setValueAtTime(0.0001, now + delay);
       g.gain.linearRampToValueAtTime(peak, now + delay + Math.min(0.01, dur * 0.12));
       g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
       osc.connect(g);
       g.connect(bus);
-      osc.start(now + delay);
-      osc.stop(now + delay + dur + 0.02);
+      this.registerOscillator(osc, g, 'sfx', onEnded);
+      try {
+        osc.start(now + delay);
+        osc.stop(now + delay + dur + 0.02);
+      } catch {
+        for (const entry of this.activeOscillators) {
+          if (entry.osc === osc) {
+            this.activeOscillators.delete(entry);
+            break;
+          }
+        }
+        try { osc.disconnect(); } catch { /* ignore */ }
+        try { g.disconnect(); } catch { /* ignore */ }
+        onEnded?.();
+        return null;
+      }
       return osc;
     };
 
@@ -1572,10 +2517,9 @@ export class AudioEngine {
       const root = kind === 'gold' ? 784 : kind === 'mul' ? 523.25 : 659.25;
       triggerTone('triangle', root, root, 0.16, 0.19);
       triggerTone('sine', root * 1.25, root * 1.25, 0.19, 0.22, 0.052);
-      const top = triggerTone('triangle', root * 1.5, root * 1.5, 0.29, 0.22, 0.104);
-      top.onended = () => {
-        if (gen === this.ctxGeneration) this.activeSfxCount--;
-      };
+      triggerTone('triangle', root * 1.5, root * 1.5, 0.29, 0.22, 0.104, () => {
+        if (gen === this.ctxGeneration) this.activeSfxCount = Math.max(0, this.activeSfxCount - 1);
+      });
       return;
     }
     if (kind === 'heartbeat') {
@@ -1617,7 +2561,7 @@ export class AudioEngine {
       return;
     }
     const ctx = this.ctx;
-    if (!ctx || ctx.state !== 'running' || this.inactive || this.settings.sfxVolume <= 0.01) return;
+    if (!ctx || ctx.state !== 'running' || this.inactive || this.isPageHidden() || this.systemInterrupted || !this.outputConnected || this.settings.sfxVolume <= 0.01) return;
     if (ctx.currentTime - this.lastHeartbeat < 1.46 - level * 0.27) return;
     this.lastHeartbeat = ctx.currentTime;
     this.playSynthesizedCue('heartbeat');
@@ -1628,20 +2572,23 @@ export class AudioEngine {
     if (!this.ctx || !gain || this.inactive || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     const target = 10 ** (-4 / 20);
-    gain.cancelScheduledValues(now);
-    gain.setValueAtTime(gain.value, now);
+    this.holdAudioParam(gain, now);
     gain.linearRampToValueAtTime(target, now + 0.008);
     gain.setValueAtTime(target, now + 0.13);
     gain.linearRampToValueAtTime(1, now + 0.18);
   }
 
-  /** 首页试射只播放轻量枪声，避免触发战斗震动或奖励反馈。 */
+  /** 首页试射只播放轻量枪声，避免触发战斗震动或奖励反馈；冷启动异步 resume 或解码期间短窗补播首发枪声。 */
   playPracticeShot(weapon: WeaponId, x: number): void {
     const now = performance.now();
     const shot = WEAPON_SFX_MAP[weapon];
     if (now - this.lastShotMs < shot.cooldownMs) return;
     this.lastShotMs = now;
-    this.playBufferSfx(shot.key, { gain: shot.gain * 0.48, pan: x / 4.2 });
+    this.playBufferSfx(shot.key, {
+      gain: shot.gain * 0.48,
+      pan: x / 4.2,
+      replayOnDecode: true,
+    });
   }
 
   consumeEvents(events: SimEvent[]): void {
@@ -1844,17 +2791,25 @@ export class AudioEngine {
 
   dispose(): void {
     this.disposed = true;
-    window.clearTimeout(this.subtitleClearTimer);
+    this.pausedSubtitlePlayback = null;
+    this.clearHealthCheckTimer();
+    this.clearResumeDeadlineTimers();
+    if (typeof window !== 'undefined') {
+      window.clearTimeout(this.subtitleClearTimer);
+    }
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.onVisibilityChange);
     }
     if (typeof window !== 'undefined') {
-      window.removeEventListener('pageshow', this.onForeground);
+      window.removeEventListener('pageshow', this.onPageShow as EventListener);
       window.removeEventListener('focus', this.onForeground);
       window.removeEventListener('blur', this.onBackground);
       window.removeEventListener('pagehide', this.onBackground);
       window.removeEventListener('pointerdown', this.onUserGesture, true);
+      window.removeEventListener('pointerup', this.onUserGesture, true);
+      window.removeEventListener('touchstart', this.onUserGesture, true);
       window.removeEventListener('touchend', this.onUserGesture, true);
+      window.removeEventListener('click', this.onUserGesture, true);
       window.removeEventListener('keydown', this.onUserGesture, true);
     }
     if (this.ctx) {

@@ -3,22 +3,30 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AudioEngine } from '../AudioEngine';
 
 class FakeGainParam {
-  value = 1;
+  private _value = 1;
+  valueWrites: Array<{ v: number; beforeCalls: number }> = [];
   calls: Array<{ method: string; v?: number; t?: number }> = [];
+  get value(): number {
+    return this._value;
+  }
+  set value(v: number) {
+    this._value = v;
+    this.valueWrites.push({ v, beforeCalls: this.calls.length });
+  }
   setValueAtTime(v: number, t = 0) {
-    this.value = v;
+    this._value = v;
     this.calls.push({ method: 'setValueAtTime', v, t });
   }
   setTargetAtTime(v: number, t = 0) {
-    this.value = v;
+    this._value = v;
     this.calls.push({ method: 'setTargetAtTime', v, t });
   }
   linearRampToValueAtTime(v: number, t = 0) {
-    this.value = v;
+    this._value = v;
     this.calls.push({ method: 'linearRampToValueAtTime', v, t });
   }
   exponentialRampToValueAtTime(v: number, t = 0) {
-    this.value = v;
+    this._value = v;
     this.calls.push({ method: 'exponentialRampToValueAtTime', v, t });
   }
   cancelScheduledValues(t = 0) {
@@ -39,30 +47,62 @@ class FakeAudioBufferSourceNode {
   startedAt: number | null = null;
   startedOffset: number | null = null;
   stopped = false;
+  disconnected = false;
+
+  stopCalls: Array<number | undefined> = [];
+  stoppedImmediately = false;
 
   connect() {}
-  disconnect() {}
+  disconnect() {
+    this.disconnected = true;
+  }
   start(when = 0, offset = 0) {
     this.startedAt = when;
     this.startedOffset = offset;
   }
-  stop() {
+  stop(when?: number) {
     this.stopped = true;
+    this.stopCalls.push(when);
+    if (when === undefined) this.stoppedImmediately = true;
   }
+}
+
+interface FakeOscillatorNode {
+  onended: (() => void) | null;
+  type: string;
+  frequency: FakeGainParam;
+  detune: FakeGainParam;
+  stopped: boolean;
+  stoppedImmediately: boolean;
+  stopCalls: Array<number | undefined>;
+  disconnected: boolean;
+  connect: () => void;
+  disconnect: () => void;
+  start: (when?: number) => void;
+  stop: (when?: number) => void;
 }
 
 class FakeAudioContext {
   static instances: FakeAudioContext[] = [];
-  state: string = 'running';
+  static initialState = 'running';
+  state: string = FakeAudioContext.initialState;
   sampleRate = 48000;
   currentTime = 0;
-  destination = {};
+  destination = { kind: 'destination' };
   onstatechange: (() => void) | null = null;
   suspendCalled = 0;
   resumeCalled = 0;
   closeCalled = 0;
   failNextResume = false;
+  failResumeCount = 0;
+  hangResume = false;
+  deferredResumeQueue: Array<{ resolve: () => void; reject: (err: Error) => void }> = [];
+  deferNextResume = false;
+  createdBuffers: Array<{ channels: number; length: number; sampleRate: number }> = [];
   sources: FakeAudioBufferSourceNode[] = [];
+  oscillators: FakeOscillatorNode[] = [];
+  compressorConnections = 0;
+  compressorDisconnections = 0;
 
   constructor() {
     FakeAudioContext.instances.push(this);
@@ -72,16 +112,28 @@ class FakeAudioContext {
     return { gain: new FakeGainParam(), connect() {}, disconnect() {} };
   }
   createOscillator() {
-    return {
-      onended: null as (() => void) | null,
+    const osc: FakeOscillatorNode = {
+      onended: null,
       type: 'sine',
       frequency: new FakeGainParam(),
       detune: new FakeGainParam(),
+      stopped: false,
+      stoppedImmediately: false,
+      stopCalls: [],
+      disconnected: false,
       connect() {},
-      disconnect() {},
+      disconnect() {
+        this.disconnected = true;
+      },
       start() {},
-      stop() {},
+      stop(when?: number) {
+        this.stopped = true;
+        this.stopCalls.push(when);
+        if (when === undefined) this.stoppedImmediately = true;
+      },
     };
+    this.oscillators.push(osc);
+    return osc;
   }
   createBiquadFilter() {
     return {
@@ -94,18 +146,24 @@ class FakeAudioContext {
     };
   }
   createDynamicsCompressor() {
+    const ctx = this;
     return {
       threshold: new FakeGainParam(),
       knee: new FakeGainParam(),
       ratio: new FakeGainParam(),
       attack: new FakeGainParam(),
       release: new FakeGainParam(),
-      connect() {},
-      disconnect() {},
+      connect(target?: unknown) {
+        if (target === ctx.destination) ctx.compressorConnections += 1;
+      },
+      disconnect(target?: unknown) {
+        if (target === undefined || target === ctx.destination) ctx.compressorDisconnections += 1;
+      },
     };
   }
-  createBuffer(_ch: number, len: number, sr: number) {
-    return { duration: len / sr } as unknown as AudioBuffer;
+  createBuffer(ch: number, len: number, sr: number) {
+    this.createdBuffers.push({ channels: ch, length: len, sampleRate: sr });
+    return { duration: len / sr, length: len, sampleRate: sr, numberOfChannels: ch } as unknown as AudioBuffer;
   }
   createBufferSource() {
     const src = new FakeAudioBufferSourceNode();
@@ -122,6 +180,25 @@ class FakeAudioContext {
   }
   resume() {
     this.resumeCalled += 1;
+    if (this.deferNextResume) {
+      this.deferNextResume = false;
+      return new Promise<void>((resolve, reject) => {
+        this.deferredResumeQueue.push({
+          resolve: () => {
+            this.state = 'running';
+            resolve();
+          },
+          reject,
+        });
+      });
+    }
+    if (this.hangResume) {
+      return new Promise<void>(() => {});
+    }
+    if (this.failResumeCount > 0) {
+      this.failResumeCount -= 1;
+      return Promise.reject(new Error('NotAllowedError'));
+    }
     if (this.failNextResume) {
       this.failNextResume = false;
       return Promise.reject(new Error('NotAllowedError'));
@@ -172,10 +249,14 @@ describe('iOS Safari / PWA 后台切换与 WebKit interrupted 音频恢复回归
     });
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => ({
-        ok: true,
-        arrayBuffer: async () => new ArrayBuffer(16),
-      })),
+      vi.fn(async (url?: unknown) => {
+        const key = typeof url === 'string' ? (url.match(/\/audio\/([^.?]+)\.m4a/)?.[1] ?? '') : '';
+        const buf = new TextEncoder().encode(key).buffer;
+        return {
+          ok: true,
+          arrayBuffer: async () => buf,
+        };
+      }),
     );
   });
 
@@ -1349,5 +1430,1291 @@ describe('iOS Safari / PWA 后台切换与 WebKit interrupted 音频恢复回归
     expect(audio.getDebugState().activeVoiceLineId).toBe('omni99_epilogue');
 
     audio.dispose();
+  });
+
+  const waitForMicro = async (pred: () => boolean, maxTicks = 48) => {
+    for (let i = 0; i < maxTicks && !pred(); i += 1) {
+      await Promise.resolve();
+    }
+    if (!pred()) throw new Error('Timed out waiting for async audio condition');
+  };
+
+  it('退后台同步归零主总线、断开扬声器输出并立刻无参 stop 全部 SFX/振荡器/淡出配乐，且后台 closed 绝不新建上下文', async () => {
+    vi.useFakeTimers();
+    (window as unknown as { setTimeout: typeof globalThis.setTimeout; clearTimeout: typeof globalThis.clearTimeout }).setTimeout =
+      globalThis.setTimeout;
+    (window as unknown as { setTimeout: typeof globalThis.setTimeout; clearTimeout: typeof globalThis.clearTimeout }).clearTimeout =
+      globalThis.clearTimeout;
+    try {
+      const audio = new AudioEngine(mixSettings);
+      audio.unlock();
+      audio.setIntensity('run');
+      await waitForMicro(() => audio.getDebugState().activeBgmKey === 'bgm_run');
+      // 触发一次配乐交叉淡出，同时触发语音提示音、战损重击与危急心跳振荡器及战斗 SFX
+      audio.setIntensity('boss2');
+      await waitForMicro(() => audio.getDebugState().activeBgmKey === 'bgm_boss');
+      audio.triggerVoice('eng_start');
+      await waitForMicro(() => audio.getDebugState().voiceState === 'playing');
+      audio.playUiClick(true);
+      audio.consumeEvents([
+        { type: 'squad_damaged', x: 0, z: 1, lost: 5, shielded: false },
+        { type: 'relic_granted', x: 1, z: 2, name: '扳手', relicId: 'wrench_14', level: 1, shortEffect: '翻门' },
+      ]);
+      const ctx = FakeAudioContext.instances[0]!;
+      ctx.currentTime = 3.2;
+      audio.updateCriticalLevel(3);
+
+      expect(ctx.oscillators.length).toBeGreaterThanOrEqual(7);
+      // 退后台前振荡器只安排了未来 stop(t)，尚未被立即无参 stop()
+      for (const osc of ctx.oscillators) {
+        expect(osc.stoppedImmediately).toBe(false);
+      }
+      expect(audio.getDebugState().activeOscillatorCount).toBeGreaterThanOrEqual(7);
+      expect(audio.getDebugState().outputConnected).toBe(true);
+
+      // 切后台：绝不调用 suspend，同步归零主增益、断开扬声器输出、对全部活跃节点执行立即无参 stop()
+      hidden = true;
+      emit('visibilitychange');
+
+      const masterGain = (audio as unknown as { masterGain: { gain: FakeGainParam } }).masterGain.gain;
+      expect(ctx.suspendCalled).toBe(0);
+      expect(masterGain.value).toBe(0);
+      expect(masterGain.calls.at(-1)).toEqual({ method: 'setValueAtTime', v: 0, t: 3.2 });
+      expect(audio.getDebugState().outputConnected).toBe(false);
+      expect(ctx.compressorDisconnections).toBeGreaterThanOrEqual(1);
+      expect(audio.getDebugState().activeOscillatorCount).toBe(0);
+      expect(audio.getDebugState().activeAudioNodes).toBe(0);
+      for (const osc of ctx.oscillators) {
+        expect(osc.stoppedImmediately).toBe(true);
+        expect(osc.disconnected).toBe(true);
+      }
+      for (const src of ctx.sources) {
+        if ((src.buffer?.duration ?? 0) > 0.1) {
+          expect(src.stoppedImmediately).toBe(true);
+          expect(src.disconnected).toBe(true);
+        }
+      }
+
+      // 后台期间即便原上下文进入 closed，收到战斗音效或语音请求也绝不新建上下文接通扬声器
+      ctx.state = 'closed';
+      ctx.onstatechange?.();
+      audio.playUiClick(false);
+      audio.consumeEvents([{ type: 'squad_damaged', x: 0, z: 1, lost: 5, shielded: false }]);
+      expect(FakeAudioContext.instances.length).toBe(1);
+      expect(audio.getDebugState().outputConnected).toBe(false);
+
+      // 切回前台并触屏：建立新上下文，重连输出并锚定各总线目标增益，BGM/SFX 正常恢复发声
+      hidden = false;
+      emit('visibilitychange');
+      emit('touchstart');
+      await waitForMicro(() => audio.getDebugState().activeBgmKey === 'bgm_boss' && audio.getCachedBufferKeys().includes('sfx_ui_switch'));
+      const ctx2 = FakeAudioContext.instances[1]!;
+      expect(audio.getDebugState().outputConnected).toBe(true);
+      expect(ctx2.compressorConnections).toBeGreaterThanOrEqual(1);
+      expect((audio as unknown as { masterGain: { gain: FakeGainParam } }).masterGain.gain.value).toBeCloseTo(0.94, 4);
+      expect((audio as unknown as { bgmBus: { gain: FakeGainParam } }).bgmBus.gain.value).toBeCloseTo(mixSettings.bgmVolume * 0.54, 4);
+      expect((audio as unknown as { sfxBus: { gain: FakeGainParam } }).sfxBus.gain.value).toBeCloseTo(mixSettings.sfxVolume * 0.9, 4);
+      expect((audio as unknown as { voiceBus: { gain: FakeGainParam } }).voiceBus.gain.value).toBeCloseTo(mixSettings.voiceVolume * 0.88, 4);
+      expect(audio.getDebugState().activeBgmKey).toBe('bgm_boss');
+      const beforeSfx = ctx2.sources.length;
+      audio.playUiClick(false);
+      expect(ctx2.sources.length).toBeGreaterThan(beforeSfx);
+
+      audio.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('iOS interrupted 早于 visibilitychange 到达时立刻断输出停全源，后续战斗事件与语音不得重新接通扬声器，仅手势/前台恢复', async () => {
+    vi.useFakeTimers();
+    (window as unknown as { setTimeout: typeof globalThis.setTimeout; clearTimeout: typeof globalThis.clearTimeout }).setTimeout =
+      globalThis.setTimeout;
+    (window as unknown as { setTimeout: typeof globalThis.setTimeout; clearTimeout: typeof globalThis.clearTimeout }).clearTimeout =
+      globalThis.clearTimeout;
+    try {
+      const audio = new AudioEngine(mixSettings);
+      audio.unlock();
+      audio.setIntensity('run');
+      await waitForMicro(() => audio.getDebugState().activeBgmKey === 'bgm_run');
+      const ctx = FakeAudioContext.instances[0]!;
+      audio.consumeEvents([{ type: 'squad_damaged', x: 0, z: 1, lost: 4, shielded: false }]);
+      const oscCountBefore = ctx.oscillators.length;
+      const resumeCountBefore = ctx.resumeCalled;
+
+      // 模拟上滑切应用瞬间系统先派发 interrupted（此时 document.hidden 仍为 false）
+      ctx.state = 'interrupted';
+      ctx.onstatechange?.();
+
+      expect(ctx.resumeCalled).toBe(resumeCountBefore);
+      expect(audio.getDebugState().outputConnected).toBe(false);
+      expect(audio.getDebugState().pendingResume).toBe(true);
+      expect(audio.getDebugState().activeOscillatorCount).toBe(0);
+      for (const osc of ctx.oscillators) {
+        expect(osc.stoppedImmediately).toBe(true);
+      }
+
+      // 关键验证：中断期间游戏帧继续产生重伤事件、UI 点击与剧情语音，绝不可调用 resume() 或重新接通扬声器！
+      audio.consumeEvents([{ type: 'squad_damaged', x: 0, z: 1, lost: 6, shielded: false }]);
+      audio.playUiClick(true);
+      audio.triggerVoice('eng_start');
+      await waitForMicro(() => audio.getDebugState().voiceState === 'waiting_resume');
+
+      const masterGain = (audio as unknown as { masterGain: { gain: FakeGainParam } }).masterGain.gain;
+      expect(ctx.resumeCalled).toBe(resumeCountBefore);
+      expect(masterGain.value).toBe(0);
+      expect(audio.getDebugState().outputConnected).toBe(false);
+      expect(audio.getDebugState().activeOscillatorCount).toBe(0);
+      expect(ctx.oscillators.length).toBe(oscCountBefore);
+
+      // 返回后通过移动端 touchstart 解锁恢复，输出、配乐与挂起语音全部正常恢复
+      emit('touchstart');
+      await waitForMicro(() => audio.getDebugState().activeBgmKey === 'bgm_run' && audio.getDebugState().voiceState === 'playing');
+      expect(ctx.state).toBe('running');
+      expect(audio.getDebugState().outputConnected).toBe(true);
+      expect(audio.getDebugState().pendingResume).toBe(false);
+      expect(audio.getDebugState().activeBgmKey).toBe('bgm_run');
+      expect(audio.getDebugState().activeVoiceLineId).toBe('eng_start');
+      audio.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('回前台 running 但硬件时钟停走时，短窗手势与 350ms 探针检出并重建；慢启动自行恢复与健康时钟绝不误重建', async () => {
+    vi.useFakeTimers();
+    (window as unknown as { setTimeout: typeof globalThis.setTimeout; clearTimeout: typeof globalThis.clearTimeout }).setTimeout =
+      globalThis.setTimeout;
+    (window as unknown as { setTimeout: typeof globalThis.setTimeout; clearTimeout: typeof globalThis.clearTimeout }).clearTimeout =
+      globalThis.clearTimeout;
+    try {
+      // 场景 A：回前台仅 220ms（短于旧 500ms 盲区、早于 350ms 探针）玩家即触屏，时钟纹丝不动 -> 立刻重建；重建后再停钟 900ms 仍能再次重建
+      const audioA = new AudioEngine(mixSettings);
+      audioA.unlock();
+      audioA.setIntensity('run');
+      await waitForMicro(() => audioA.getDebugState().activeBgmKey === 'bgm_run');
+      const ctxA1 = FakeAudioContext.instances[0]!;
+      ctxA1.currentTime = 4.2;
+
+      hidden = true;
+      emit('visibilitychange');
+      hidden = false;
+      emit('visibilitychange');
+      await waitForMicro(() => audioA.getDebugState().activeBgmKey === 'bgm_run');
+
+      await vi.advanceTimersByTimeAsync(220);
+      emit('touchstart');
+      await waitForMicro(
+        () =>
+          FakeAudioContext.instances.length === 2 &&
+          audioA.getDebugState().activeBgmKey === 'bgm_run' &&
+          audioA.getCachedBufferKeys().includes('sfx_ui_switch'),
+      );
+
+      expect(FakeAudioContext.instances.length).toBe(2);
+      expect(ctxA1.closeCalled).toBe(1);
+      expect(audioA.getDebugState().outputConnected).toBe(true);
+      expect(audioA.getDebugState().activeBgmKey).toBe('bgm_run');
+      const ctxA2 = FakeAudioContext.instances[1]!;
+      const beforeSfx = ctxA2.sources.length;
+      audioA.playUiClick(false);
+      expect(ctxA2.sources.length).toBeGreaterThan(beforeSfx);
+
+      // 重建后的 ctxA2 再次停钟 900ms -> 触屏能继续检测并重建 ctxA3
+      await vi.advanceTimersByTimeAsync(900);
+      emit('touchstart');
+      await waitForMicro(() => FakeAudioContext.instances.length === 3 && audioA.getDebugState().activeBgmKey === 'bgm_run');
+      expect(FakeAudioContext.instances.length).toBe(3);
+      expect(ctxA2.closeCalled).toBe(1);
+      audioA.dispose();
+
+      // 场景 B：回前台 360ms 未触屏，350ms 探针主动检出停钟，随后首次 click 即重建上下文并保留配乐进度
+      FakeAudioContext.instances = [];
+      const audioB = new AudioEngine(mixSettings);
+      audioB.unlock();
+      audioB.setIntensity('run');
+      await waitForMicro(() => audioB.getDebugState().activeBgmKey === 'bgm_run');
+      const ctxB1 = FakeAudioContext.instances[0]!;
+      ctxB1.currentTime = 5.4;
+
+      hidden = true;
+      emit('visibilitychange');
+      hidden = false;
+      emit('visibilitychange');
+      await waitForMicro(() => audioB.getDebugState().activeBgmKey === 'bgm_run');
+
+      await vi.advanceTimersByTimeAsync(360);
+      expect(audioB.getDebugState().clockStallDetected).toBe(true);
+      expect(audioB.getDebugState().pendingResume).toBe(true);
+
+      emit('click');
+      await waitForMicro(() => FakeAudioContext.instances.length === 2 && audioB.getDebugState().activeBgmKey === 'bgm_run');
+      expect(FakeAudioContext.instances.length).toBe(2);
+      expect(ctxB1.closeCalled).toBe(1);
+      expect(audioB.getDebugState().clockStallDetected).toBe(false);
+      expect(audioB.getDebugState().activeBgmKey).toBe('bgm_run');
+      const restartedBgm = FakeAudioContext.instances[1]!.sources.filter((s) => s.loop).at(-1)!;
+      expect(restartedBgm.startedOffset ?? 0).toBeGreaterThan(4.5);
+      audioB.dispose();
+
+      // 场景 C：慢唤醒设备——350ms 探针先标记停钟，但 500ms 后硬件时钟实际恢复推进（4.2 -> 4.7）-> 触屏更新采样基准不误重建
+      FakeAudioContext.instances = [];
+      const audioC = new AudioEngine(mixSettings);
+      audioC.unlock();
+      audioC.setIntensity('run');
+      await waitForMicro(() => audioC.getDebugState().activeBgmKey === 'bgm_run');
+      const ctxC1 = FakeAudioContext.instances[0]!;
+      ctxC1.currentTime = 4.2;
+
+      hidden = true;
+      emit('visibilitychange');
+      hidden = false;
+      emit('visibilitychange');
+      await waitForMicro(() => audioC.getDebugState().activeBgmKey === 'bgm_run');
+
+      await vi.advanceTimersByTimeAsync(360);
+      expect(audioC.getDebugState().clockStallDetected).toBe(true);
+      // 随后硬件时钟自行恢复走动 500ms（尽管累计墙钟漂移 > 0.4s，但已确认恢复推进不应再误关健康上下文）
+      await vi.advanceTimersByTimeAsync(500);
+      ctxC1.currentTime = 4.7;
+      emit('pointerdown');
+      await waitForMicro(() => !audioC.getDebugState().clockStallDetected && audioC.getDebugState().activeBgmKey === 'bgm_run');
+      expect(FakeAudioContext.instances.length).toBe(1);
+      expect(ctxC1.closeCalled).toBe(0);
+      expect(audioC.getDebugState().clockStallDetected).toBe(false);
+      expect(audioC.getDebugState().activeBgmKey).toBe('bgm_run');
+      audioC.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('resume() 永久 pending 时，连续每 200ms 触屏与 interrupted->suspended 切换均不得推迟截止时间，且无手势挂死超时后首次触屏即重建', async () => {
+    vi.useFakeTimers();
+    (window as unknown as { setTimeout: typeof globalThis.setTimeout; clearTimeout: typeof globalThis.clearTimeout }).setTimeout =
+      globalThis.setTimeout;
+    (window as unknown as { setTimeout: typeof globalThis.setTimeout; clearTimeout: typeof globalThis.clearTimeout }).clearTimeout =
+      globalThis.clearTimeout;
+    try {
+      // 场景 1：连续每 200ms 触屏 + 中途 interrupted -> suspended，固定 350ms 截止时间绝不被推迟，400ms 触屏立刻重建
+      const audio1 = new AudioEngine(mixSettings);
+      audio1.unlock();
+      audio1.setIntensity('boss2');
+      await waitForMicro(() => audio1.getDebugState().activeBgmKey === 'bgm_boss');
+      const ctx1 = FakeAudioContext.instances[0]!;
+      ctx1.currentTime = 6.0;
+
+      hidden = true;
+      emit('pagehide');
+      ctx1.state = 'interrupted';
+      ctx1.onstatechange?.();
+      ctx1.hangResume = true;
+
+      hidden = false;
+      emit('visibilitychange');
+      expect(audio1.getDebugState().pendingResume).toBe(true);
+
+      // t=0ms 首次触摸启动固定 350ms 截止；t=100ms 状态变为 suspended 不得清空截止；t=200ms 连续触摸不得推迟截止；t=400ms 重建成功
+      emit('touchstart');
+      await vi.advanceTimersByTimeAsync(100);
+      ctx1.state = 'suspended';
+      ctx1.onstatechange?.();
+      await vi.advanceTimersByTimeAsync(100);
+      emit('touchstart');
+      expect(FakeAudioContext.instances.length).toBe(1);
+      await vi.advanceTimersByTimeAsync(200);
+      emit('touchstart');
+      await waitForMicro(() => FakeAudioContext.instances.length === 2 && audio1.getDebugState().activeBgmKey === 'bgm_boss');
+
+      expect(FakeAudioContext.instances.length).toBe(2);
+      expect(ctx1.closeCalled).toBe(1);
+      expect(audio1.getDebugState().outputConnected).toBe(true);
+      expect(audio1.getDebugState().activeBgmKey).toBe('bgm_boss');
+      audio1.dispose();
+
+      // 场景 2：无手势 resume() 永久 pending 且用户等待 1.5s 后才首次触屏 -> 900ms 探测已标定异常，首次触屏立刻重建
+      FakeAudioContext.instances = [];
+      const audio2 = new AudioEngine(mixSettings);
+      audio2.unlock();
+      audio2.setIntensity('run');
+      await waitForMicro(() => audio2.getDebugState().activeBgmKey === 'bgm_run');
+      const ctx2 = FakeAudioContext.instances[0]!;
+      ctx2.state = 'interrupted';
+      ctx2.onstatechange?.();
+      ctx2.hangResume = true;
+
+      emit('focus');
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(audio2.getDebugState().clockStallDetected).toBe(true);
+
+      emit('pointerdown');
+      await waitForMicro(() => FakeAudioContext.instances.length === 2 && audio2.getDebugState().activeBgmKey === 'bgm_run');
+      expect(FakeAudioContext.instances.length).toBe(2);
+      expect(ctx2.closeCalled).toBe(1);
+      expect(audio2.getDebugState().outputConnected).toBe(true);
+      expect(audio2.getDebugState().activeBgmKey).toBe('bgm_run');
+      audio2.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('手势 resume 被 WebKit 拒接卡死在 interrupted 时，同次抬手 touchend 立即重建新上下文恢复发声', async () => {
+    vi.useFakeTimers();
+    (window as unknown as { setTimeout: typeof globalThis.setTimeout; clearTimeout: typeof globalThis.clearTimeout }).setTimeout =
+      globalThis.setTimeout;
+    (window as unknown as { setTimeout: typeof globalThis.setTimeout; clearTimeout: typeof globalThis.clearTimeout }).clearTimeout =
+      globalThis.clearTimeout;
+    try {
+      const audio = new AudioEngine(mixSettings);
+      audio.unlock();
+      audio.setIntensity('boss2');
+      await waitForMicro(() => audio.getDebugState().activeBgmKey === 'bgm_boss');
+      const ctx1 = FakeAudioContext.instances[0]!;
+      ctx1.currentTime = 7.0;
+
+      hidden = true;
+      emit('pagehide');
+      ctx1.state = 'interrupted';
+      ctx1.onstatechange?.();
+      ctx1.failResumeCount = 2;
+
+      hidden = false;
+      emit('visibilitychange');
+      await waitForMicro(() => audio.getDebugState().pendingResume);
+
+      emit('touchstart');
+      await waitForMicro(() => audio.getDebugState().clockStallDetected);
+      expect(FakeAudioContext.instances.length).toBe(1);
+
+      emit('touchend');
+      await waitForMicro(() => FakeAudioContext.instances.length === 2 && audio.getDebugState().activeBgmKey === 'bgm_boss');
+      expect(FakeAudioContext.instances.length).toBe(2);
+      expect(ctx1.closeCalled).toBe(1);
+      expect(audio.getDebugState().contextState).toBe('running');
+      expect(audio.getDebugState().outputConnected).toBe(true);
+      expect(audio.getDebugState().activeBgmKey).toBe('bgm_boss');
+      audio.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('纯 SFX（关闭 BGM 与语音）冷启动与重建后均建立时钟采样并触发解锁回调；未配对 blur 与独立 BFCache 均可恢复', async () => {
+    vi.useFakeTimers();
+    (window as unknown as { setTimeout: typeof globalThis.setTimeout; clearTimeout: typeof globalThis.clearTimeout }).setTimeout =
+      globalThis.setTimeout;
+    (window as unknown as { setTimeout: typeof globalThis.setTimeout; clearTimeout: typeof globalThis.clearTimeout }).clearTimeout =
+      globalThis.clearTimeout;
+    try {
+      // 1) 纯 SFX 模式（bgmVolume=0, voiceVolume=0）：冷启动与多次停钟重建均不失察
+      let unlockedCount = 0;
+      const sfxOnly = new AudioEngine(
+        { bgmVolume: 0, sfxVolume: 0.9, voiceVolume: 0, hapticsEnabled: false, ecoMode: false },
+        undefined,
+        (u) => {
+          if (u) unlockedCount += 1;
+        },
+      );
+      sfxOnly.unlock();
+      await waitForMicro(() => unlockedCount === 1 && sfxOnly.getCachedBufferKeys().includes('sfx_ui_switch'));
+      const ctx1 = FakeAudioContext.instances[0]!;
+      const beforeSfx1 = ctx1.sources.length;
+      sfxOnly.playUiClick(false);
+      expect(ctx1.sources.length).toBeGreaterThan(beforeSfx1);
+
+      // 首次停钟 950ms -> 触屏重建 ctx2
+      await vi.advanceTimersByTimeAsync(950);
+      emit('pointerdown');
+      await waitForMicro(() => FakeAudioContext.instances.length === 2 && sfxOnly.getCachedBufferKeys().includes('sfx_ui_deploy'));
+      const ctx2 = FakeAudioContext.instances[1]!;
+      const beforeSfx2 = ctx2.sources.length;
+      sfxOnly.playUiClick(true);
+      expect(ctx2.sources.length).toBeGreaterThan(beforeSfx2);
+
+      // ctx2 再次停钟 1100ms -> 触屏重建 ctx3（验证重建后也建立了 clockSample）
+      await vi.advanceTimersByTimeAsync(1100);
+      emit('touchstart');
+      await waitForMicro(() => FakeAudioContext.instances.length === 3);
+      sfxOnly.dispose();
+
+      // 2) 未配对 blur（无 visibilitychange、无 focus）：立刻静音停振荡器，随后触屏直接恢复
+      FakeAudioContext.instances = [];
+      const blurAudio = new AudioEngine(mixSettings);
+      blurAudio.unlock();
+      blurAudio.setIntensity('run');
+      await waitForMicro(() => blurAudio.getDebugState().activeBgmKey === 'bgm_run');
+      const bCtx = FakeAudioContext.instances[0]!;
+      blurAudio.consumeEvents([{ type: 'squad_damaged', x: 0, z: 1, lost: 3, shielded: false }]);
+      emit('blur');
+      expect(blurAudio.getDebugState().outputConnected).toBe(false);
+      expect(blurAudio.getDebugState().activeOscillatorCount).toBe(0);
+      for (const osc of bCtx.oscillators) expect(osc.stoppedImmediately).toBe(true);
+
+      emit('pointerdown');
+      await waitForMicro(() => blurAudio.getDebugState().outputConnected && blurAudio.getDebugState().activeBgmKey === 'bgm_run');
+      blurAudio.dispose();
+
+      // 3) 独立 BFCache pageshow(persisted=true)（不经过 visibilitychange）：启动时钟探针，停钟后触屏重建
+      FakeAudioContext.instances = [];
+      const bfAudio = new AudioEngine(mixSettings);
+      bfAudio.unlock();
+      bfAudio.setIntensity('run');
+      await waitForMicro(() => bfAudio.getDebugState().activeBgmKey === 'bgm_run');
+      const bfCtx = FakeAudioContext.instances[0]!;
+      bfCtx.currentTime = 3.0;
+      const persistedEv = new Event('pageshow') as Event & { persisted?: boolean };
+      persistedEv.persisted = true;
+      listeners.get('pageshow')?.forEach((fn) => fn(persistedEv));
+      await vi.advanceTimersByTimeAsync(360);
+      expect(bfAudio.getDebugState().clockStallDetected).toBe(true);
+      emit('click');
+      await waitForMicro(() => FakeAudioContext.instances.length === 2 && bfAudio.getDebugState().activeBgmKey === 'bgm_run');
+      bfAudio.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('语音延迟解码跨后台/重建不产生重复声源或提前跳句，BFCache 重复恢复不抬高 Ducking，关键音效跨后台不晚播', async () => {
+    vi.useFakeTimers();
+    (window as unknown as { setTimeout: typeof globalThis.setTimeout; clearTimeout: typeof globalThis.clearTimeout }).setTimeout =
+      globalThis.setTimeout;
+    (window as unknown as { setTimeout: typeof globalThis.setTimeout; clearTimeout: typeof globalThis.clearTimeout }).clearTimeout =
+      globalThis.clearTimeout;
+    const waitForCondition = async (pred: () => boolean, maxTicks = 24) => {
+      for (let i = 0; i < maxTicks && !pred(); i += 1) {
+        await Promise.resolve();
+      }
+      if (!pred()) throw new Error('Timed out waiting for async audio condition');
+    };
+    const origDecode = FakeAudioContext.prototype.decodeAudioData;
+    const pendingDecodes: Array<{ resolve: (b: AudioBuffer) => void; reject: (e: Error) => void }> = [];
+    let holdDecode = false;
+    FakeAudioContext.prototype.decodeAudioData = function () {
+      if (!holdDecode) {
+        return Promise.resolve({ duration: 5.5, sampleRate: 48000, length: 264000, numberOfChannels: 1 } as AudioBuffer);
+      }
+      return new Promise<AudioBuffer>((resolve, reject) => {
+        pendingDecodes.push({ resolve, reject });
+      });
+    };
+    try {
+      // 1) 解码跨越退后台/回前台：旧解码回调被新令牌作废，只创建一个语音源且不产生重复提示音
+      const audio1 = new AudioEngine(mixSettings);
+      audio1.unlock();
+      await waitForCondition(() => audio1.getDebugState().activeBgmKey === 'bgm_map');
+      const ctx1 = FakeAudioContext.instances[0]!;
+      holdDecode = true;
+      audio1.triggerVoice('eng_start');
+      await waitForCondition(() => pendingDecodes.length === 1);
+
+      hidden = true;
+      emit('visibilitychange');
+      hidden = false;
+      emit('visibilitychange');
+      await waitForCondition(() => audio1.getDebugState().voiceState === 'decoding');
+      // 释放全部挂起解码（复现旧回调与新回调复用同一 loadingPromises 并发完成）
+      const buf = { duration: 5.5, sampleRate: 48000, length: 264000, numberOfChannels: 1 } as AudioBuffer;
+      while (pendingDecodes.length > 0) pendingDecodes.shift()!.resolve(buf);
+      await waitForCondition(() => audio1.getDebugState().voiceState === 'playing');
+
+      const voiceSources1 = ctx1.sources.filter((s) => !s.loop && !s.stopped && (s.buffer?.duration ?? 0) > 4);
+      expect(voiceSources1).toHaveLength(1);
+      expect(ctx1.oscillators).toHaveLength(0);
+      audio1.dispose();
+
+      // 2) 后台期间解码失败（reject）：绝不启动字幕兜底计时器跳过 eng_start 到 courier_sos
+      FakeAudioContext.instances = [];
+      holdDecode = false;
+      const audio2 = new AudioEngine(mixSettings);
+      audio2.unlock();
+      await waitForCondition(() => audio2.getDebugState().activeBgmKey === 'bgm_map');
+      holdDecode = true;
+      audio2.triggerVoice('eng_start');
+      audio2.triggerVoice('courier_sos');
+      await waitForCondition(() => pendingDecodes.length === 1);
+
+      hidden = true;
+      emit('visibilitychange');
+      pendingDecodes.shift()!.reject(new Error('decode failed in bg'));
+      await waitForCondition(() => audio2.getDebugState().voiceState === 'paused_bg');
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(audio2.getDebugState().activeVoiceLineId).toBe('eng_start');
+      expect(audio2.getDebugState().voiceState).toBe('paused_bg');
+      audio2.dispose();
+
+      // 3) 连续剧情第二句延迟解码时收到 visibilitychange + pageshow(persisted)：Ducking 始终维持 0.42 无 1.0 突升
+      hidden = false;
+      FakeAudioContext.instances = [];
+      holdDecode = false;
+      const audio3 = new AudioEngine(mixSettings);
+      audio3.unlock();
+      await waitForCondition(() => audio3.getDebugState().activeBgmKey === 'bgm_map');
+      audio3.triggerVoice('route01_boss_defeat');
+      audio3.triggerVoice('squad_victory');
+      await waitForCondition(() => audio3.getDebugState().voiceState === 'playing');
+      const ctx3 = FakeAudioContext.instances[0]!;
+      const duckGain = (audio3 as unknown as { duckGain: { gain: FakeGainParam } }).duckGain.gain;
+      const firstSrc = ctx3.sources.find((s) => !s.loop && !s.stopped && (s.buffer?.duration ?? 0) > 4)!;
+
+      holdDecode = true;
+      const idxBefore = duckGain.calls.length;
+      firstSrc.onended?.();
+      await waitForCondition(() => audio3.getDebugState().voiceState === 'decoding' && pendingDecodes.length === 1);
+
+      const persistedEv = new Event('pageshow') as Event & { persisted?: boolean };
+      persistedEv.persisted = true;
+      listeners.get('pageshow')?.forEach((fn) => fn(persistedEv));
+      const targets = duckGain.calls.slice(idxBefore).filter((c) => c.method === 'setTargetAtTime');
+      expect(targets.some((c) => c.v === 1.0)).toBe(false);
+      while (pendingDecodes.length > 0) pendingDecodes.shift()!.resolve(buf);
+      await waitForCondition(() => audio3.getDebugState().voiceState === 'playing');
+      audio3.dispose();
+
+      // 4) 关键音效（sfx_paper_rip）延迟解码跨 10s 后台返回：因生命周期/真实时间过期绝不晚播
+      FakeAudioContext.instances = [];
+      holdDecode = false;
+      const audio4 = new AudioEngine(mixSettings);
+      audio4.unlock();
+      await waitForCondition(() => audio4.getDebugState().activeBgmKey === 'bgm_map');
+      const ctx4 = FakeAudioContext.instances[0]!;
+      // 清掉预加载缓存以触发异步解码补播路径
+      (audio4 as unknown as { buffers: Map<string, AudioBuffer> }).buffers.delete('sfx_paper_rip');
+      holdDecode = true;
+      audio4.playPaperRip();
+      await waitForCondition(() => pendingDecodes.length === 1);
+      const sourcesBeforeBg = ctx4.sources.length;
+      hidden = true;
+      emit('visibilitychange');
+      await vi.advanceTimersByTimeAsync(10000);
+      hidden = false;
+      emit('visibilitychange');
+      const ripLoadPromise = (audio4 as unknown as { loadingPromises: Map<string, Promise<AudioBuffer | null>> }).loadingPromises.get('sfx_paper_rip');
+      expect(ripLoadPromise).toBeDefined();
+      let ripCallbackSettled = false;
+      void ripLoadPromise!.finally(() => {
+        ripCallbackSettled = true;
+      });
+      while (pendingDecodes.length > 0) pendingDecodes.shift()!.resolve({ duration: 0.4 } as AudioBuffer);
+      await waitForCondition(() => ripCallbackSettled && audio4.getCachedBufferKeys().includes('sfx_paper_rip'));
+      // 再推进一拍微任务确保 playBufferSfx 补播回调本身已完整执行完毕
+      await Promise.resolve();
+      const ripSources = ctx4.sources.slice(sourcesBeforeBg).filter((s) => !s.loop && (s.buffer?.duration ?? 0) === 0.4);
+      expect(ripSources).toHaveLength(0);
+      audio4.dispose();
+
+      // 5) 首页冷启动首次滑动（touchstart）即刻解锁 iOS 初始 suspended 上下文并起播 bgm_map，
+      //    严格验证：128 采样静音解锁块 + 新源增益先归零 + 跳过 AAC 引导帧（0.048s）+ 15ms 前瞻平滑淡入
+      hidden = false;
+      FakeAudioContext.instances = [];
+      FakeAudioContext.initialState = 'suspended';
+      holdDecode = false;
+      FakeAudioContext.prototype.decodeAudioData = function () {
+        // 真实 bgm_map.m4a 时长为 20.575533s（> BGM_LOOP_SEC.bgm_map + 0.06），必须命中 safeStart = 0.048
+        return Promise.resolve({ duration: 20.575533, sampleRate: 44100, length: 907381, numberOfChannels: 2 } as AudioBuffer);
+      };
+      const coldAudio = new AudioEngine(mixSettings);
+      emit('touchstart');
+      await waitForCondition(() => coldAudio.getDebugState().activeBgmKey === 'bgm_map');
+      expect(FakeAudioContext.instances.length).toBe(1);
+      const coldCtx = FakeAudioContext.instances[0]!;
+      expect(coldAudio.isUnlocked()).toBe(true);
+      expect(coldAudio.getDebugState().activeBgmKey).toBe('bgm_map');
+      expect(coldCtx.createdBuffers.some((b) => b.length === 128)).toBe(true);
+      const coldBgm = coldCtx.sources.find((s) => s.loop)!;
+      expect(coldBgm.startedAt).toBeCloseTo(0.015, 4);
+      expect(coldBgm.startedOffset).toBeCloseTo(0.048, 4);
+      expect(coldBgm.loopStart).toBeCloseTo(0.048, 4);
+      expect(coldBgm.loopEnd).toBeCloseTo(0.048 + 20.425533, 4);
+      const bgmGain = (coldAudio as unknown as { activeBgmGain: { gain: FakeGainParam } }).activeBgmGain.gain;
+      expect(bgmGain.valueWrites[0]).toEqual({ v: 0, beforeCalls: 0 });
+      expect(bgmGain.calls[0]).toEqual({ method: 'setValueAtTime', v: 0, t: 0 });
+      expect(bgmGain.calls[1]).toEqual({ method: 'setValueAtTime', v: 0, t: 0.015 });
+      expect(bgmGain.calls[2]?.method).toBe('linearRampToValueAtTime');
+      expect(bgmGain.calls[2]?.v).toBe(1);
+      coldAudio.dispose();
+    } finally {
+      FakeAudioContext.initialState = 'running';
+      FakeAudioContext.prototype.decodeAudioData = origDecode;
+      vi.useRealTimers();
+    }
+  });
+
+  it('系统 interrupted 期间教学语音收口绝不抢调 resume/拉起排队剧情；onstatechange 之前进入 interrupted 也直接拦截音效与语音', async () => {
+    const audio = new AudioEngine(mixSettings);
+    audio.unlock();
+    audio.setIntensity('run');
+    await flushPromises();
+    const ctx = FakeAudioContext.instances[0]!;
+    expect(audio.getDebugState().activeBgmKey).toBe('bgm_run');
+
+    // 复现 1-1 真实顺序：开场剧情播报中 -> 金门教学入队待播 -> 下一句剧情入队 -> 开场播完进入金门教学 -> 系统触发 interrupted
+    expect(audio.triggerVoice('eng_start')).toBe(true);
+    expect(audio.triggerVoice('route01_intro_1_1')).toBe(true);
+    expect(audio.triggerVoice('combat_golden_overclock', true)).toBe(true);
+    await flushPromises();
+    const introSrc = ctx.sources.find((s) => !s.loop && !s.stopped && (s.buffer?.duration ?? 0) > 10)!;
+    introSrc.onended?.();
+    await flushPromises();
+    expect(audio.getDebugState().activeVoiceLineId).toBe('combat_golden_overclock');
+
+    const resumeBefore = ctx.resumeCalled;
+    const oscBefore = ctx.oscillators.length;
+    ctx.state = 'interrupted';
+    ctx.onstatechange?.();
+    await flushPromises();
+
+    // 中断清理过程绝不得调用 resume、不得重连扬声器、不得拉起 BGM 或创建提示音振荡器
+    expect(ctx.resumeCalled).toBe(resumeBefore);
+    expect(audio.getDebugState().outputConnected).toBe(false);
+    expect(audio.getDebugState().activeBgmKey).toBeNull();
+    expect(ctx.oscillators.length).toBe(oscBefore);
+    const masterGain = (audio as unknown as { masterGain: { gain: FakeGainParam } }).masterGain.gain;
+    expect(masterGain.value).toBe(0);
+
+    // 恢复手势到达后，排队中的 route01_intro_1_1 自动续播
+    emit('touchstart');
+    await flushPromises();
+    expect(audio.getDebugState().outputConnected).toBe(true);
+    expect(audio.getDebugState().activeVoiceLineId).toBe('route01_intro_1_1');
+
+    // 2) 先让 route01_intro_1_1 自然播完回到空闲态，再模拟 onstatechange 尚未交付前 ctx.state 已变成 interrupted：
+    //    确保 courier_sos 真正进入 startVoiceAudioPlayback() 且普通战斗 SFX 与新语音均不调用 resume()
+    const resumedStorySrc = ctx.sources.filter((s) => !s.loop && !s.stopped && (s.buffer?.duration ?? 0) > 10).at(-1)!;
+    resumedStorySrc.onended?.();
+    await flushPromises();
+    expect(audio.getDebugState().voiceState).toBe('idle');
+
+    const resumeBeforePreState = ctx.resumeCalled;
+    ctx.state = 'interrupted';
+    audio.playUiClick(false);
+    expect(audio.triggerVoice('courier_sos')).toBe(true);
+    await flushPromises();
+    expect(ctx.resumeCalled).toBe(resumeBeforePreState);
+    expect(audio.getDebugState().contextState).toBe('interrupted');
+    expect(audio.getDebugState().voiceState).toBe('waiting_resume');
+    expect(audio.getDebugState().pendingVoiceLineId).toBe('courier_sos');
+
+    audio.dispose();
+  });
+
+  it('旧恢复周期迟到 reject 的 resume() 绝不取消新一轮 900ms 挂死探测；BGM 未加载完时每 100ms 触摸绝不推迟停钟检测', async () => {
+    vi.useFakeTimers();
+    (window as unknown as { setTimeout: typeof globalThis.setTimeout; clearTimeout: typeof globalThis.clearTimeout }).setTimeout =
+      globalThis.setTimeout;
+    (window as unknown as { setTimeout: typeof globalThis.setTimeout; clearTimeout: typeof globalThis.clearTimeout }).clearTimeout =
+      globalThis.clearTimeout;
+    const drainMicro = async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+    const origDecode = FakeAudioContext.prototype.decodeAudioData;
+    try {
+      // 场景 A（Codex P1-3）：周期 1 resume() 迟到拒绝，绝不得清空周期 2 的 900ms nonGesturePendingTimer
+      const audioA = new AudioEngine(mixSettings);
+      audioA.unlock();
+      audioA.setIntensity('run');
+      await drainMicro();
+      const ctxA = FakeAudioContext.instances[0]!;
+
+      hidden = true;
+      emit('pagehide');
+      ctxA.state = 'interrupted';
+      ctxA.onstatechange?.();
+      ctxA.deferNextResume = true;
+
+      hidden = false;
+      emit('visibilitychange');
+      expect(ctxA.deferredResumeQueue).toHaveLength(1);
+      const firstAttempt = ctxA.deferredResumeQueue.shift()!;
+
+      // 再次切后台并返回，周期 2 的 resume() 永久 pending
+      hidden = true;
+      emit('pagehide');
+      ctxA.hangResume = true;
+      hidden = false;
+      emit('visibilitychange');
+
+      // 周期 1 的旧 resume() 在此刻迟到拒绝
+      firstAttempt.reject(new Error('stale NotAllowedError'));
+      await drainMicro();
+
+      // 等待 1.2s：周期 2 的 900ms 定时器必须完整触发并标定停钟
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(audioA.getDebugState().clockStallDetected).toBe(true);
+
+      emit('pointerdown');
+      await drainMicro();
+      expect(FakeAudioContext.instances.length).toBe(2);
+      expect(ctxA.closeCalled).toBe(1);
+      expect(audioA.getDebugState().outputConnected).toBe(true);
+      audioA.dispose();
+
+      // 场景 B（Codex P1-4）：战斗 BGM 尚未解码完成 + 回前台 running 但时钟完全停走 + 每 100ms 连续触摸
+      FakeAudioContext.instances = [];
+      const bgmRunDecodes: Array<(b: AudioBuffer) => void> = [];
+      let blockNextBgmDecode = false;
+      FakeAudioContext.prototype.decodeAudioData = function () {
+        if (blockNextBgmDecode) {
+          return new Promise<AudioBuffer>((resolve) => {
+            bgmRunDecodes.push(resolve);
+          });
+        }
+        return Promise.resolve({ duration: 40.0 } as AudioBuffer);
+      };
+
+      const audioB = new AudioEngine(mixSettings);
+      audioB.unlock();
+      await drainMicro();
+      const ctxB = FakeAudioContext.instances[0]!;
+      ctxB.currentTime = 4.0;
+
+      // 切到未加载的 bgm_run，阻塞其解码；随后切后台再回前台时 activeBgmKey 为 null（持续处于 needsBgm=true 状态）
+      blockNextBgmDecode = true;
+      audioB.setIntensity('run');
+      await drainMicro();
+
+      hidden = true;
+      emit('visibilitychange');
+      expect(audioB.getDebugState().activeBgmKey).toBeNull();
+      hidden = false;
+      emit('visibilitychange');
+      expect(audioB.getDebugState().activeBgmKey).toBeNull();
+
+      // 每 100ms 持续触屏，同时 ctxB.currentTime 纹丝不动；绝不得无限推迟停钟检测
+      for (let i = 0; i < 6; i += 1) {
+        await vi.advanceTimersByTimeAsync(100);
+        emit('touchstart');
+        await drainMicro();
+        if (FakeAudioContext.instances.length >= 2) break;
+      }
+      expect(FakeAudioContext.instances.length).toBe(2);
+      expect(ctxB.closeCalled).toBe(1);
+
+      // 放行旧解码不应报错
+      while (bgmRunDecodes.length > 0) bgmRunDecodes.shift()!({ duration: 40.0 } as AudioBuffer);
+      audioB.dispose();
+    } finally {
+      FakeAudioContext.prototype.decodeAudioData = origDecode;
+      vi.useRealTimers();
+    }
+  });
+
+  it('冷启动纯 SFX 首页短滑补播首发枪声、首次语音 6ms 零起音包络、BGM 切歌无缝淡出、静音立刻停振且后台不震动', async () => {
+    const origDecode = FakeAudioContext.prototype.decodeAudioData;
+    const vibrateSpy = vi.fn();
+    vi.stubGlobal('navigator', { vibrate: vibrateSpy });
+    try {
+      // 1) 纯 SFX 冷启动首页短滑：试射资源解码中不丢首发枪声，且连滑不重复排队
+      let resolveShot: ((b: AudioBuffer) => void) | null = null;
+      let holdNextShot = false;
+      FakeAudioContext.prototype.decodeAudioData = function () {
+        if (holdNextShot) {
+          holdNextShot = false;
+          return new Promise<AudioBuffer>((resolve) => {
+            resolveShot = resolve;
+          });
+        }
+        return Promise.resolve({ duration: 40.0 } as AudioBuffer);
+      };
+      const sfxOnly = new AudioEngine({ bgmVolume: 0, sfxVolume: 0.9, voiceVolume: 0, hapticsEnabled: true, ecoMode: false });
+      sfxOnly.unlock();
+      await flushPromises();
+      const ctx1 = FakeAudioContext.instances[0]!;
+      (sfxOnly as unknown as { buffers: Map<string, AudioBuffer> }).buffers.delete('sfx_shot_rivet');
+      holdNextShot = true;
+      nowMs = 2000;
+      sfxOnly.playPracticeShot('rivet_rifle', 0.2);
+      nowMs = 2120;
+      sfxOnly.playPracticeShot('rivet_rifle', 0.3);
+      for (let i = 0; i < 16 && !resolveShot; i += 1) await Promise.resolve();
+      expect(resolveShot).not.toBeNull();
+      const beforeShotCount = ctx1.sources.length;
+      nowMs = 2200;
+      resolveShot!({ duration: 0.18 } as AudioBuffer);
+      await flushPromises();
+      const replayedShots = ctx1.sources.slice(beforeShotCount).filter((s) => s.buffer?.duration === 0.18);
+      expect(replayedShots).toHaveLength(1);
+
+      // 2) 切后台后触发事件绝不调用 navigator.vibrate
+      vibrateSpy.mockClear();
+      hidden = true;
+      emit('visibilitychange');
+      sfxOnly.playUiClick(true);
+      expect(vibrateSpy).not.toHaveBeenCalled();
+      sfxOnly.dispose();
+
+      // 3) 首次语音零增益 6ms 淡入 + BGM 切歌使用 cancelAndHoldAtTime/linearRamp(0) + sfxVolume=0 立即停掉活跃振荡器与 SFX
+      hidden = false;
+      FakeAudioContext.instances = [];
+      FakeAudioContext.prototype.decodeAudioData = origDecode;
+      const audio = new AudioEngine(mixSettings);
+      audio.unlock();
+      await flushPromises();
+      const ctx2 = FakeAudioContext.instances[0]!;
+      ctx2.currentTime = 2.0;
+
+      // 切歌：bgm_map -> bgm_run，旧源必须通过 cancelAndHoldAtTime + linearRampToValueAtTime(0) 淡出
+      const oldBgmGain = (audio as unknown as { activeBgmGain: { gain: FakeGainParam } }).activeBgmGain.gain;
+      audio.setIntensity('run');
+      await flushPromises();
+      expect(oldBgmGain.calls.some((c) => c.method === 'cancelAndHoldAtTime')).toBe(true);
+      expect(oldBgmGain.calls.some((c) => c.method === 'linearRampToValueAtTime' && c.v === 0)).toBe(true);
+
+      // 首次语音（safeOffset === 0）必须先置 gain.value = 0 再 6ms 线性淡入至 1.22
+      audio.triggerVoice('eng_start');
+      await flushPromises();
+      const voiceGain = (audio as unknown as { activeVoiceGain: { gain: FakeGainParam } }).activeVoiceGain.gain;
+      expect(voiceGain.valueWrites[0]).toEqual({ v: 0, beforeCalls: 0 });
+      expect(voiceGain.calls[0]).toEqual({ method: 'setValueAtTime', v: 0, t: 2.0 });
+      expect(voiceGain.calls[1]).toEqual({ method: 'linearRampToValueAtTime', v: 1.22, t: 2.006 });
+
+      // 静音 SFX 时立刻停掉正在发声的 SFX 与 SFX 合成振荡器（保留 voiceBus 上的 2 个语音提示音振荡器）
+      const voiceOscCount = audio.getDebugState().activeOscillatorCount;
+      expect(voiceOscCount).toBe(2);
+      audio.consumeEvents([{ type: 'squad_damaged', x: 0, z: 0, lost: 4, shielded: false }]);
+      expect(audio.getDebugState().activeOscillatorCount).toBeGreaterThan(voiceOscCount);
+      audio.updateSettings({ ...mixSettings, sfxVolume: 0 });
+      expect(audio.getDebugState().activeOscillatorCount).toBe(voiceOscCount);
+      expect(audio.getDebugState().activeAudioNodes).toBe(2); // 仅保留 BGM + 活跃语音，活跃 SFX 归零
+
+      // src.start() 抛异常时不泄漏 activeSfxCount 槽位
+      audio.updateSettings(mixSettings);
+      const nextSrcOrig = ctx2.createBufferSource.bind(ctx2);
+      ctx2.createBufferSource = () => {
+        const s = nextSrcOrig();
+        s.start = () => { throw new Error('InvalidStateError'); };
+        return s;
+      };
+      const nodesBeforeThrow = audio.getDebugState().activeAudioNodes;
+      audio.playUiClick(false);
+      expect(audio.getDebugState().activeAudioNodes).toBe(nodesBeforeThrow);
+      audio.dispose();
+    } finally {
+      FakeAudioContext.prototype.decodeAudioData = origDecode;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('Round 3 专项闭环：异步自动开局不绕过后台/中断静音、BFCache 双恢复保留 900ms 探测、180ms 提前重建保 Ducking 0.42、纯 SFX 异步 resume 补播且静音不伤语音提示音', async () => {
+    vi.useFakeTimers();
+    (window as unknown as { setTimeout: typeof globalThis.setTimeout; clearTimeout: typeof globalThis.clearTimeout }).setTimeout =
+      globalThis.setTimeout;
+    (window as unknown as { setTimeout: typeof globalThis.setTimeout; clearTimeout: typeof globalThis.clearTimeout }).clearTimeout =
+      globalThis.clearTimeout;
+    const origDecode = FakeAudioContext.prototype.decodeAudioData;
+    try {
+      // 1) P1-1：非手势 unlock(false)（模拟撕单 380ms 定时器 / 章节承接自动倒计时）在 blur 或 interrupted（document.hidden=false）下绝不得恢复扬声器或起播 BGM
+      const audio1 = new AudioEngine(mixSettings);
+      audio1.unlock(true);
+      await waitForMicro(() => audio1.getDebugState().activeBgmKey === 'bgm_map');
+      const ctx1 = FakeAudioContext.instances[0]!;
+      emit('blur');
+      expect(audio1.getDebugState().outputConnected).toBe(false);
+      audio1.unlock(false);
+      audio1.setIntensity('run');
+      audio1.playUiClick(true);
+      expect(audio1.getDebugState().outputConnected).toBe(false);
+      expect(audio1.getDebugState().activeBgmKey).toBeNull();
+      expect((audio1 as unknown as { masterGain: { gain: FakeGainParam } }).masterGain.gain.value).toBe(0);
+
+      // 手势回到前台后进入 interrupted（hidden 仍为 false），非手势 unlock(false) 同样被阻断
+      emit('pointerdown');
+      await waitForMicro(() => audio1.getDebugState().activeBgmKey === 'bgm_run');
+      const resBeforeInt = ctx1.resumeCalled;
+      ctx1.state = 'interrupted';
+      ctx1.onstatechange?.();
+      audio1.unlock(false);
+      audio1.setIntensity('boss2');
+      expect(ctx1.resumeCalled).toBe(resBeforeInt);
+      expect(audio1.getDebugState().outputConnected).toBe(false);
+      expect(audio1.getDebugState().activeBgmKey).toBeNull();
+      audio1.dispose();
+
+      // 2) P1-2：visibilitychange 发起 resume #1 -> pageshow(persisted=true) 发起永久 pending 的 resume #2 -> #1 迟到拒绝不得取消 900ms 探针
+      FakeAudioContext.instances = [];
+      const audio2 = new AudioEngine(mixSettings);
+      audio2.unlock(true);
+      audio2.setIntensity('run');
+      await waitForMicro(() => audio2.getDebugState().activeBgmKey === 'bgm_run');
+      const ctx2 = FakeAudioContext.instances[0]!;
+      hidden = true;
+      emit('pagehide');
+      ctx2.state = 'interrupted';
+      ctx2.onstatechange?.();
+      ctx2.deferNextResume = true;
+
+      hidden = false;
+      emit('visibilitychange');
+      expect(ctx2.deferredResumeQueue).toHaveLength(1);
+      const firstResume = ctx2.deferredResumeQueue.shift()!;
+
+      ctx2.hangResume = true;
+      const persistedEv = new Event('pageshow') as Event & { persisted?: boolean };
+      persistedEv.persisted = true;
+      listeners.get('pageshow')?.forEach((fn) => fn(persistedEv));
+
+      // 第一次 resume 迟到拒绝，此时第二次仍挂起，绝不得取消 900ms 计时器
+      let firstSettled = false;
+      firstResume.reject(new Error('first NotAllowedError'));
+      queueMicrotask(() => {
+        firstSettled = true;
+      });
+      await waitForMicro(() => firstSettled);
+
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(audio2.getDebugState().clockStallDetected).toBe(true);
+      emit('click');
+      await waitForMicro(() => FakeAudioContext.instances.length === 2 && audio2.getDebugState().outputConnected);
+      expect(ctx2.closeCalled).toBe(1);
+      audio2.dispose();
+
+      // 3) P1-3：连续剧情第二句解码中切后台回前台停钟，205ms（180ms 短窗先于 350ms 探针）触屏重建 -> 新上下文 duckGain 初始即保持 0.42，播完才回 1.0
+      FakeAudioContext.instances = [];
+      const pendingStoryDecodes: Array<(b: AudioBuffer) => void> = [];
+      let holdStory2 = false;
+      FakeAudioContext.prototype.decodeAudioData = function () {
+        if (holdStory2) {
+          return new Promise<AudioBuffer>((resolve) => {
+            pendingStoryDecodes.push(resolve);
+          });
+        }
+        return Promise.resolve({ duration: 40.0 } as AudioBuffer);
+      };
+      const audio3 = new AudioEngine(mixSettings);
+      audio3.unlock(true);
+      await waitForMicro(() => audio3.getDebugState().activeBgmKey === 'bgm_map');
+      audio3.triggerVoice('route01_boss_defeat');
+      audio3.triggerVoice('squad_victory');
+      await waitForMicro(() => audio3.getDebugState().voiceState === 'playing');
+      const ctx3 = FakeAudioContext.instances[0]!;
+      ctx3.currentTime = 3.0;
+      const story1Src = ctx3.sources.find((s) => !s.loop && !s.stopped && (s.buffer?.duration ?? 0) > 10)!;
+      holdStory2 = true;
+      story1Src.onended?.();
+      await waitForMicro(() => audio3.getDebugState().voiceState === 'decoding' && pendingStoryDecodes.length === 1);
+
+      hidden = true;
+      emit('visibilitychange');
+      hidden = false;
+      emit('visibilitychange');
+      // 推进 205ms（命中 180ms 短窗，早于 350ms 探针）且 ctx3.currentTime 停走 -> 触屏立刻重建新上下文
+      await vi.advanceTimersByTimeAsync(205);
+      emit('touchstart');
+      await waitForMicro(() => FakeAudioContext.instances.length === 2);
+      const duckGainNew = (audio3 as unknown as { duckGain: { gain: FakeGainParam } }).duckGain.gain;
+      expect(duckGainNew.value).toBeCloseTo(0.42, 4);
+      // 放行第二句在旧上下文及新上下文的解码，播完后才恢复 1.0
+      holdStory2 = false;
+      while (pendingStoryDecodes.length > 0) pendingStoryDecodes.shift()!({ duration: 4.5 } as AudioBuffer);
+      await waitForMicro(() => audio3.getDebugState().voiceState === 'playing');
+      expect(duckGainNew.value).toBeCloseTo(0.42, 4);
+      const ctx3New = FakeAudioContext.instances[1]!;
+      const story2Src = ctx3New.sources.find((s) => !s.loop && !s.stopped && (s.buffer?.duration ?? 0) > 4)!;
+      story2Src.onended?.();
+      expect(duckGainNew.calls.at(-1)?.v).toBe(1.0);
+      audio3.dispose();
+
+      // 4) P2-1：纯 SFX 冷启动两种竞态均完整补播首发枪声：
+      //    4a) 异步 resume() 未完成且资源仍在解码；4b) 枪声在 10ms 提前解码完毕、20ms 试射、60ms resume 才完成
+      FakeAudioContext.instances = [];
+      FakeAudioContext.initialState = 'suspended';
+      const shotResolvers = new Map<string, Array<(b: AudioBuffer) => void>>();
+      let holdKeys = new Set<string>(['sfx_shot_rivet']);
+      const decodeKeyOf = (arr?: ArrayBuffer) => (arr ? new TextDecoder().decode(new Uint8Array(arr)) : '');
+      FakeAudioContext.prototype.decodeAudioData = function (arr?: ArrayBuffer) {
+        const key = decodeKeyOf(arr);
+        if (holdKeys.has(key)) {
+          return new Promise<AudioBuffer>((resolve) => {
+            const list = shotResolvers.get(key) ?? [];
+            list.push(resolve);
+            shotResolvers.set(key, list);
+          });
+        }
+        return Promise.resolve({ duration: key === 'sfx_shot_rivet' ? 0.22 : 0.35 } as AudioBuffer);
+      };
+      const audio4 = new AudioEngine({ bgmVolume: 0, sfxVolume: 0.9, voiceVolume: 0, hapticsEnabled: false, ecoMode: false });
+      const origResume = FakeAudioContext.prototype.resume;
+      let coldResumeResolve: (() => void) | null = null;
+      FakeAudioContext.prototype.resume = function () {
+        this.resumeCalled += 1;
+        return new Promise<void>((resolve) => {
+          coldResumeResolve = () => {
+            this.state = 'running';
+            resolve();
+          };
+        });
+      };
+      try {
+        // 4a) 试射时 resume 与解码均未完成
+        emit('touchstart');
+        const ctx4 = FakeAudioContext.instances[0]!;
+        expect(ctx4.state).toBe('suspended');
+        audio4.playPracticeShot('rivet_rifle', 0.15);
+        await vi.advanceTimersByTimeAsync(60);
+        coldResumeResolve!();
+        await waitForMicro(() => audio4.isUnlocked() && (shotResolvers.get('sfx_shot_rivet')?.length ?? 0) > 0);
+        const beforeShots = ctx4.sources.length;
+        holdKeys.clear();
+        const rivetList = shotResolvers.get('sfx_shot_rivet') ?? [];
+        while (rivetList.length > 0) rivetList.shift()!({ duration: 0.22 } as AudioBuffer);
+        await waitForMicro(() => ctx4.sources.slice(beforeShots).some((s) => s.buffer?.duration === 0.22));
+        expect(ctx4.sources.slice(beforeShots).filter((s) => s.buffer?.duration === 0.22)).toHaveLength(1);
+        audio4.dispose();
+
+        // 4b) 枪声在 10ms 提前解码完毕，20ms 试射时 ctx 仍在 suspended，60ms resume 完成后照样补播一次
+        FakeAudioContext.instances = [];
+        holdKeys.clear();
+        coldResumeResolve = null;
+        const audio4b = new AudioEngine({ bgmVolume: 0, sfxVolume: 0.9, voiceVolume: 0, hapticsEnabled: false, ecoMode: false });
+        emit('touchstart');
+        const ctx4b = FakeAudioContext.instances[0]!;
+        await vi.advanceTimersByTimeAsync(10);
+        await waitForMicro(() => audio4b.getCachedBufferKeys().includes('sfx_shot_rivet'));
+        expect(ctx4b.state).toBe('suspended');
+        await vi.advanceTimersByTimeAsync(10);
+        audio4b.playPracticeShot('rivet_rifle', -0.2);
+        await vi.advanceTimersByTimeAsync(40);
+        const beforeShots4b = ctx4b.sources.length;
+        coldResumeResolve!();
+        await waitForMicro(() => audio4b.isUnlocked() && ctx4b.sources.slice(beforeShots4b).some((s) => s.buffer?.duration === 0.22));
+        expect(ctx4b.sources.slice(beforeShots4b).filter((s) => s.buffer?.duration === 0.22)).toHaveLength(1);
+        audio4b.dispose();
+      } finally {
+        FakeAudioContext.prototype.resume = origResume;
+        FakeAudioContext.initialState = 'running';
+      }
+
+      // 5) P2-4（按资源键精确控制解码）：静音再快速取消静音作废精确 sfx_shot_rivet 旧补播，并验证目标回调真实执行完毕
+      FakeAudioContext.instances = [];
+      shotResolvers.clear();
+      holdKeys = new Set<string>(['sfx_shot_rivet']);
+      const audio5 = new AudioEngine({ bgmVolume: 0, sfxVolume: 0.9, voiceVolume: 0.85, hapticsEnabled: false, ecoMode: false });
+      audio5.unlock(true);
+      await waitForMicro(() => audio5.isUnlocked() && (shotResolvers.get('sfx_shot_rivet')?.length ?? 0) === 1);
+      const ctx5 = FakeAudioContext.instances[0]!;
+      const beforeMutedShot = ctx5.sources.length;
+      audio5.playPracticeShot('rivet_rifle', 0);
+      const rivetPromise = (audio5 as unknown as { loadingPromises: Map<string, Promise<AudioBuffer | null>> }).loadingPromises.get('sfx_shot_rivet');
+      expect(rivetPromise).toBeDefined();
+      let rivetSettled = false;
+      void rivetPromise!.finally(() => {
+        rivetSettled = true;
+      });
+      audio5.updateSettings({ bgmVolume: 0, sfxVolume: 0, voiceVolume: 0.85, hapticsEnabled: false, ecoMode: false });
+      audio5.updateSettings({ bgmVolume: 0, sfxVolume: 0.9, voiceVolume: 0.85, hapticsEnabled: false, ecoMode: false });
+      shotResolvers.get('sfx_shot_rivet')!.shift()!({ duration: 0.25 } as AudioBuffer);
+      await waitForMicro(() => rivetSettled && audio5.getCachedBufferKeys().includes('sfx_shot_rivet'));
+      await Promise.resolve();
+      expect(ctx5.sources.slice(beforeMutedShot).filter((s) => s.buffer?.duration === 0.25)).toHaveLength(0);
+
+      // P2-3b：静音 SFX 仅停止 sfx 通道振荡器，保留正在发声的 voiceBus 语音提示音振荡器
+      FakeAudioContext.prototype.decodeAudioData = origDecode;
+      audio5.triggerVoice('eng_start');
+      await waitForMicro(() => audio5.getDebugState().voiceState === 'playing');
+      const voiceOscs = ctx5.oscillators.slice();
+      expect(voiceOscs.length).toBe(2);
+      audio5.consumeEvents([{ type: 'squad_damaged', x: 0, z: 0, lost: 4, shielded: false }]);
+      const sfxOscs = ctx5.oscillators.slice(voiceOscs.length);
+      expect(sfxOscs.length).toBeGreaterThan(0);
+      audio5.updateSettings({ bgmVolume: 0, sfxVolume: 0, voiceVolume: 0.85, hapticsEnabled: false, ecoMode: false });
+      for (const osc of sfxOscs) expect(osc.stoppedImmediately).toBe(true);
+      for (const osc of voiceOscs) expect(osc.stoppedImmediately).toBe(false);
+      expect(audio5.getDebugState().activeOscillatorCount).toBe(voiceOscs.length);
+      audio5.dispose();
+
+      // 6) P2-2：旧上下文的迟到解码回调绝不得删除新上下文的同名 pendingSfxReplays 标记，防止同帧重复补播
+      FakeAudioContext.instances = [];
+      shotResolvers.clear();
+      holdKeys = new Set<string>(['sfx_paper_rip']);
+      FakeAudioContext.prototype.decodeAudioData = function (arr?: ArrayBuffer) {
+        const key = decodeKeyOf(arr);
+        if (holdKeys.has(key)) {
+          return new Promise<AudioBuffer>((resolve) => {
+            const list = shotResolvers.get(key) ?? [];
+            list.push(resolve);
+            shotResolvers.set(key, list);
+          });
+        }
+        return Promise.resolve({ duration: 40.0 } as AudioBuffer);
+      };
+      const audio6 = new AudioEngine(mixSettings);
+      audio6.unlock(true);
+      await waitForMicro(() => audio6.isUnlocked() && (shotResolvers.get('sfx_paper_rip')?.length ?? 0) === 1);
+      audio6.playPaperRip();
+      const oldRipPromise = (audio6 as unknown as { loadingPromises: Map<string, Promise<AudioBuffer | null>> }).loadingPromises.get('sfx_paper_rip')!;
+      let oldRipSettled = false;
+      void oldRipPromise.finally(() => {
+        oldRipSettled = true;
+      });
+      const oldRipResolve = shotResolvers.get('sfx_paper_rip')!.shift()!;
+      // 触发停钟重建出 ctx6New，并在新上下文发起新的 sfx_paper_rip 补播
+      await vi.advanceTimersByTimeAsync(950);
+      emit('pointerdown');
+      await waitForMicro(() => FakeAudioContext.instances.length === 2 && (shotResolvers.get('sfx_paper_rip')?.length ?? 0) === 1);
+      const ctx6New = FakeAudioContext.instances[1]!;
+      audio6.playPaperRip();
+      const pendingMap = (audio6 as unknown as { pendingSfxReplays: Map<string, number> }).pendingSfxReplays;
+      const newRipToken = pendingMap.get('sfx_paper_rip');
+      expect(newRipToken).toBeDefined();
+      // 显式等待旧解码回调完整执行完毕，并直接断言新令牌未被旧回调删除
+      oldRipResolve({ duration: 0.31 } as AudioBuffer);
+      await waitForMicro(() => oldRipSettled);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(pendingMap.get('sfx_paper_rip')).toBe(newRipToken);
+      // 再次发起 playPaperRip() 必须被尚存的新令牌去重，最终仅播放 1 次
+      audio6.playPaperRip();
+      const beforeNewRip = ctx6New.sources.length;
+      shotResolvers.get('sfx_paper_rip')!.shift()!({ duration: 0.31 } as AudioBuffer);
+      await waitForMicro(() => ctx6New.sources.slice(beforeNewRip).some((s) => s.buffer?.duration === 0.31));
+      await Promise.resolve();
+      expect(ctx6New.sources.slice(beforeNewRip).filter((s) => s.buffer?.duration === 0.31)).toHaveLength(1);
+      audio6.dispose();
+
+      // 7) P2-3 + Round 5 P2-1（纯字幕兜底与加载失败均不错误压低 BGM Ducking）
+      FakeAudioContext.instances = [];
+      FakeAudioContext.prototype.decodeAudioData = origDecode;
+      const audio7 = new AudioEngine({ bgmVolume: 0.8, sfxVolume: 0.9, voiceVolume: 0, hapticsEnabled: false, ecoMode: false });
+      audio7.unlock(true);
+      await waitForMicro(() => audio7.getDebugState().activeBgmKey === 'bgm_map');
+      audio7.triggerVoice('eng_start');
+      expect(audio7.getDebugState().voiceState).toBe('playing');
+      await vi.advanceTimersByTimeAsync(950);
+      emit('touchstart');
+      await waitForMicro(() => FakeAudioContext.instances.length === 2 && audio7.getDebugState().activeBgmKey === 'bgm_map');
+      expect((audio7 as unknown as { duckGain: { gain: FakeGainParam } }).duckGain.gain.value).toBe(1);
+      audio7.dispose();
+
+      // 7b) 连续剧情第二句解码失败进入纯字幕兜底 -> 立刻恢复 Duck=1.0；
+      // 切后台停留 10s + 重复 blur/pagehide 不消耗字幕也不覆盖剩余时长，pendingVoicePlayback 保持 null，回前台按剩余时长完整展示
+      FakeAudioContext.instances = [];
+      FakeAudioContext.prototype.decodeAudioData = function (arr?: ArrayBuffer) {
+        const key = decodeKeyOf(arr);
+        if (key === 'voice_squad_victory') return Promise.reject(new Error('decode error'));
+        return Promise.resolve({ duration: 40.0 } as AudioBuffer);
+      };
+      const subtitles7b: Array<string | null> = [];
+      const audio7b = new AudioEngine(mixSettings, (sub) => subtitles7b.push(sub?.id ?? null));
+      audio7b.unlock(true);
+      await waitForMicro(() => audio7b.getDebugState().activeBgmKey === 'bgm_map');
+      audio7b.triggerVoice('route01_boss_defeat');
+      audio7b.triggerVoice('squad_victory');
+      await waitForMicro(() => audio7b.getDebugState().voiceState === 'playing');
+      const ctx7b = FakeAudioContext.instances[0]!;
+      const duck7b = (audio7b as unknown as { duckGain: { gain: FakeGainParam } }).duckGain.gain;
+      expect(duck7b.value).toBeCloseTo(0.42, 4);
+      const firstStory7b = ctx7b.sources.find((s) => !s.loop && !s.stopped && (s.buffer?.duration ?? 0) > 10)!;
+      firstStory7b.onended?.();
+      await waitForMicro(() => audio7b.getDebugState().activeVoiceLineId === 'squad_victory' && audio7b.getDebugState().voiceState === 'playing');
+      expect(duck7b.calls.at(-1)?.v).toBe(1.0);
+      // 展示 500ms 后切后台停留 10s，期间叠加重复 blur/pagehide，不得消耗字幕或覆盖已存剩余时长
+      await vi.advanceTimersByTimeAsync(500);
+      hidden = true;
+      emit('visibilitychange');
+      expect(audio7b.getDebugState().pendingVoiceLineId).toBeNull();
+      expect(audio7b.getDebugState().voiceState).toBe('paused_bg');
+      await vi.advanceTimersByTimeAsync(5000);
+      emit('blur');
+      emit('pagehide');
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(audio7b.getDebugState().activeVoiceLineId).toBe('squad_victory');
+      expect(audio7b.getDebugState().pendingVoiceLineId).toBeNull();
+      // 返回前台后恢复剩余约 3.55s 倒计时，Duck 保持 1.0；停钟重建与 BFCache pageshow 同样保持 1.0、不丢字幕且不重复派发 onSubtitle（避免重复写入暂停页无线电记录）
+      hidden = false;
+      emit('visibilitychange');
+      expect(audio7b.getDebugState().voiceState).toBe('playing');
+      expect(audio7b.getDebugState().activeVoiceLineId).toBe('squad_victory');
+      expect(duck7b.calls.at(-1)?.v).toBe(1.0);
+      emit('blur');
+      emit('focus');
+      emit('pagehide');
+      const persistedShow = new Event('pageshow') as Event & { persisted?: boolean };
+      persistedShow.persisted = true;
+      listeners.get('pageshow')?.forEach((fn) => fn(persistedShow));
+      expect(subtitles7b.filter((id) => id === 'squad_victory')).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(950);
+      emit('touchstart');
+      await waitForMicro(() => FakeAudioContext.instances.length === 2);
+      expect((audio7b as unknown as { duckGain: { gain: FakeGainParam } }).duckGain.gain.value).toBe(1);
+      expect(audio7b.getDebugState().activeVoiceLineId).toBe('squad_victory');
+      expect(subtitles7b.filter((id) => id === 'squad_victory')).toHaveLength(1);
+      // 剩余约 2.6s 尚未超时，再经过 1500ms 仍在展示，再经过 1500ms 才自然结束
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(audio7b.getDebugState().activeVoiceLineId).toBe('squad_victory');
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(audio7b.getDebugState().voiceState).toBe('idle');
+      expect(subtitles7b.filter((id) => id === 'squad_victory')).toHaveLength(1);
+      expect(subtitles7b.at(-1)).toBeNull();
+      audio7b.dispose();
+
+      // 7c) Round 6 P2-1 场景 1 & 2：
+      //  (a) 关闭语音（voiceVolume=0，无 AudioContext）两句连续剧情后台停留 20s，两句均不消耗，回前台逐句完整播完；
+      //  (b) 第一句加载失败进入纯字幕 + 第二句排队，期间发生 interrupted 停留 15s，不提前推进至第二句，恢复后顺序衔接。
+      FakeAudioContext.instances = [];
+      FakeAudioContext.prototype.decodeAudioData = origDecode;
+      const audio7cMute = new AudioEngine({ bgmVolume: 0, sfxVolume: 0, voiceVolume: 0, hapticsEnabled: false, ecoMode: false });
+      audio7cMute.triggerVoice('route01_boss_defeat');
+      audio7cMute.triggerVoice('squad_victory');
+      expect(audio7cMute.getDebugState().activeVoiceLineId).toBe('route01_boss_defeat');
+      expect((audio7cMute as unknown as { storyVoiceQueue: string[] }).storyVoiceQueue).toEqual(['squad_victory']);
+      expect(audio7cMute.getDebugState().playedVoiceLogLength).toBe(1);
+      await vi.advanceTimersByTimeAsync(400);
+      hidden = true;
+      emit('visibilitychange');
+      await vi.advanceTimersByTimeAsync(20000);
+      expect(audio7cMute.getDebugState().activeVoiceLineId).toBe('route01_boss_defeat');
+      expect((audio7cMute as unknown as { storyVoiceQueue: string[] }).storyVoiceQueue).toEqual(['squad_victory']);
+      expect(audio7cMute.getDebugState().playedVoiceLogLength).toBe(1);
+      expect(audio7cMute.getDebugState().pendingVoiceLineId).toBeNull();
+      hidden = false;
+      emit('visibilitychange');
+      expect(audio7cMute.getDebugState().voiceState).toBe('playing');
+      expect(audio7cMute.getDebugState().activeVoiceLineId).toBe('route01_boss_defeat');
+      await vi.advanceTimersByTimeAsync(9000);
+      expect(audio7cMute.getDebugState().activeVoiceLineId).toBe('squad_victory');
+      await vi.advanceTimersByTimeAsync(9000);
+      expect(audio7cMute.getDebugState().voiceState).toBe('idle');
+      audio7cMute.dispose();
+
+      FakeAudioContext.instances = [];
+      FakeAudioContext.prototype.decodeAudioData = function (arr?: ArrayBuffer) {
+        const key = decodeKeyOf(arr);
+        if (key === 'voice_route01_boss_defeat') return Promise.reject(new Error('decode error'));
+        return Promise.resolve({ duration: 40.0 } as AudioBuffer);
+      };
+      const audio7cInt = new AudioEngine(mixSettings);
+      audio7cInt.unlock(true);
+      await waitForMicro(() => audio7cInt.getDebugState().activeBgmKey === 'bgm_map');
+      audio7cInt.triggerVoice('route01_boss_defeat');
+      audio7cInt.triggerVoice('squad_victory');
+      await waitForMicro(() => audio7cInt.getDebugState().activeVoiceLineId === 'route01_boss_defeat' && audio7cInt.getDebugState().voiceState === 'playing');
+      const ctx7c = FakeAudioContext.instances[0]!;
+      await vi.advanceTimersByTimeAsync(300);
+      ctx7c.state = 'interrupted';
+      ctx7c.onstatechange?.();
+      expect(audio7cInt.getDebugState().pendingVoiceLineId).toBeNull();
+      expect(audio7cInt.getDebugState().voiceState).toBe('waiting_resume');
+      await vi.advanceTimersByTimeAsync(15000);
+      // 15 秒系统中断期间绝不提前推进到第二句 squad_victory
+      expect(audio7cInt.getDebugState().activeVoiceLineId).toBe('route01_boss_defeat');
+      expect((audio7cInt as unknown as { storyVoiceQueue: string[] }).storyVoiceQueue).toEqual(['squad_victory']);
+      expect(audio7cInt.getDebugState().playedVoiceLogLength).toBe(1);
+      ctx7c.state = 'running';
+      ctx7c.onstatechange?.();
+      expect(audio7cInt.getDebugState().voiceState).toBe('playing');
+      expect(audio7cInt.getDebugState().activeVoiceLineId).toBe('route01_boss_defeat');
+      await vi.advanceTimersByTimeAsync(9000);
+      await waitForMicro(() => audio7cInt.getDebugState().activeVoiceLineId === 'squad_victory');
+      expect(audio7cInt.getDebugState().activeVoiceLineId).toBe('squad_victory');
+      audio7cInt.dispose();
+    } finally {
+      FakeAudioContext.initialState = 'running';
+      FakeAudioContext.prototype.decodeAudioData = origDecode;
+      vi.useRealTimers();
+    }
   });
 });

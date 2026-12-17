@@ -5055,7 +5055,16 @@ describe('R6 页面真实结算和突击承接回调', () => {
       },
       removeEventListener: (name: string, fn: (e?: unknown) => void) => winListeners.get(name)?.delete(fn),
     });
-    vi.stubGlobal('document', { hidden: false, addEventListener: () => {}, removeEventListener: () => {} });
+    const docListeners = new Map<string, Set<(e?: unknown) => void>>();
+    const fakeDoc = {
+      hidden: false,
+      addEventListener: (name: string, fn: (e?: unknown) => void) => {
+        if (!docListeners.has(name)) docListeners.set(name, new Set());
+        docListeners.get(name)!.add(fn);
+      },
+      removeEventListener: (name: string, fn: (e?: unknown) => void) => docListeners.get(name)?.delete(fn),
+    };
+    vi.stubGlobal('document', fakeDoc);
     vi.doMock('react', async () => {
       const actual = await vi.importActual<typeof import('react')>('react');
       return {
@@ -5244,5 +5253,359 @@ describe('R6 页面真实结算和突击承接回调', () => {
     const afterTree = defeatPage.render();
     expect(afterTree.components.find((c) => c.onUpdateSettings)).toBeDefined();
     expect(afterTree.components.find((c) => c.onSelectRouteAndDeploy)).toBeUndefined();
+  });
+
+  it('首页「点此开声」按钮在任意按下事件顺序下均不误切静音，按钮外释放/取消/失焦清理意图，且快捷静音与全零取消静音均不受省电/震动设置覆盖', async () => {
+    vi.resetModules();
+    const hookSlots: unknown[] = [];
+    let hookIdx = 0;
+    const layoutCleanups: Array<() => void> = [];
+    const winListeners = new Map<string, Set<(e?: unknown) => void>>();
+    const pendingTimers: Array<() => void> = [];
+    vi.stubGlobal('window', {
+      addEventListener: (name: string, fn: (e?: unknown) => void) => {
+        if (!winListeners.has(name)) winListeners.set(name, new Set());
+        winListeners.get(name)!.add(fn);
+      },
+      removeEventListener: (name: string, fn: (e?: unknown) => void) => winListeners.get(name)?.delete(fn),
+      setInterval: () => 0,
+      clearInterval: () => {},
+      setTimeout: (fn: () => void) => {
+        pendingTimers.push(fn);
+        return pendingTimers.length;
+      },
+      clearTimeout: () => {},
+    });
+    const docListeners = new Map<string, Set<(e?: unknown) => void>>();
+    const fakeDoc = {
+      hidden: false,
+      addEventListener: (name: string, fn: (e?: unknown) => void) => {
+        if (!docListeners.has(name)) docListeners.set(name, new Set());
+        docListeners.get(name)!.add(fn);
+      },
+      removeEventListener: (name: string, fn: (e?: unknown) => void) => docListeners.get(name)?.delete(fn),
+    };
+    vi.stubGlobal('document', fakeDoc);
+    vi.doMock('react', async () => {
+      const actual = await vi.importActual<typeof import('react')>('react');
+      return {
+        ...actual,
+        useRef<T>(init: T) {
+          const k = hookIdx++;
+          if (!(k in hookSlots)) hookSlots[k] = { current: init };
+          return hookSlots[k];
+        },
+        useState<T>(init: T) {
+          const k = hookIdx++;
+          if (!(k in hookSlots)) hookSlots[k] = [typeof init === 'function' ? (init as () => T)() : init, (v: T) => { hookSlots[k] = [v, (hookSlots[k] as [T, unknown])[1]]; }];
+          return hookSlots[k];
+        },
+        useMemo<T>(fn: () => T) {
+          return fn();
+        },
+        useEffect(fn: () => void | (() => void), deps?: unknown[]) {
+          const k = hookIdx++;
+          const prev = hookSlots[k] as { deps?: unknown[]; close?: () => void } | undefined;
+          if (prev && deps && prev.deps && deps.length === prev.deps.length && deps.every((d, i) => d === prev.deps![i])) {
+            return;
+          }
+          prev?.close?.();
+          const close = fn() || undefined;
+          hookSlots[k] = { deps, close };
+          if (close) layoutCleanups.push(close);
+        },
+        useLayoutEffect(fn: () => void | (() => void), deps?: unknown[]) {
+          const k = hookIdx++;
+          const prev = hookSlots[k] as { deps?: unknown[]; close?: () => void } | undefined;
+          if (prev && deps && prev.deps && deps.length === prev.deps.length && deps.every((d, i) => d === prev.deps![i])) {
+            return;
+          }
+          prev?.close?.();
+          const close = fn() || undefined;
+          hookSlots[k] = { deps, close };
+          if (close) layoutCleanups.push(close);
+        },
+      };
+    });
+
+    type BtnProps = {
+      ref?: { current: unknown };
+      'aria-label'?: string;
+      onTouchStart?: () => void;
+      onPointerDown?: () => void;
+      onPointerCancel?: () => void;
+      onTouchCancel?: () => void;
+      onBlur?: () => void;
+      onKeyDown?: (e: { key: string }) => void;
+      onClick?: () => void;
+      children?: unknown;
+    };
+    const findAudioBtn = (node: unknown): BtnProps | null => {
+      if (!node || typeof node !== 'object') return null;
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          const hit = findAudioBtn(item);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      if (isValidElement<BtnProps>(node)) {
+        const label = node.props['aria-label'];
+        if (node.type === 'button' && (label === '开启离线电台背景音乐' || label === '静音' || label === '取消静音')) {
+          return node.props;
+        }
+        return findAudioBtn(node.props.children);
+      }
+      return null;
+    };
+
+    try {
+      const { createDefaultCampaignSaveV2 } = await import('../../storage/saveStore');
+      const { HomeScreen: FreshHomeScreen } = await import('../HomeAndStoryShell');
+      const onUnlockAudio = vi.fn();
+      const onToggleMute = vi.fn();
+      const onSelectSquad = vi.fn();
+      const onPokeLobby = vi.fn((switchedTo?: 'engineers' | 'couriers' | 'electricians') => ({
+        speaker: switchedTo ?? 'engineers',
+        label: '阿驰',
+        text: '速递小队就位',
+        voiceId: 'lobby_switch_couriers',
+      }));
+      const baseSave = {
+        ...createDefaultCampaignSaveV2(),
+        unlockedSquads: ['engineers', 'couriers', 'electricians'] as Array<'engineers' | 'couriers' | 'electricians'>,
+      };
+      const baseProps: HomeScreenProps = {
+        save: baseSave,
+        activeRun: null,
+        muted: false,
+        audioUnlocked: false,
+        onLogoTap: () => {},
+        onSelectSquad,
+        onPokeLobby,
+        onDrive: () => {},
+        onDriveEnd: () => {},
+        onUnlockAudio,
+        onQuickDeploy: () => {},
+        onResumeOvercontrolRun: () => {},
+        onOpenHub: () => {},
+        onOpenWorkshop: () => {},
+        onOpenSettings: () => {},
+        onToggleMute,
+      };
+      const fakeBtnNode = {
+        contains: (target: unknown) => target === fakeBtnNode,
+        getBoundingClientRect: () => ({ left: 280, right: 360, top: 10, bottom: 44, width: 80, height: 34 }),
+      };
+      const findSquadBtn = (node: unknown, label: string): BtnProps | null => {
+        if (!node || typeof node !== 'object') return null;
+        if (Array.isArray(node)) {
+          for (const item of node) {
+            const hit = findSquadBtn(item, label);
+            if (hit) return hit;
+          }
+          return null;
+        }
+        if (isValidElement<BtnProps>(node)) {
+          const text = JSON.stringify(node.props.children ?? '');
+          if (node.type === 'button' && text.includes(label)) return node.props;
+          return findSquadBtn(node.props.children, label);
+        }
+        return null;
+      };
+      const renderHomeTree = (overrides: Partial<HomeScreenProps> = {}) => {
+        hookIdx = 0;
+        const tree = FreshHomeScreen({ ...baseProps, ...overrides });
+        const btn = findAudioBtn(tree)!;
+        if (btn.ref) btn.ref.current = fakeBtnNode;
+        return { tree, btn };
+      };
+      const renderHome = (overrides: Partial<HomeScreenProps> = {}) => renderHomeTree(overrides).btn;
+
+      // 顺序 1（反向竞态回归）：pointerdown -> React 重渲染(audioUnlocked=true) -> touchstart -> click，绝不误静音
+      const btn1a = renderHome({ audioUnlocked: false });
+      btn1a.onPointerDown?.();
+      const btn1b = renderHome({ audioUnlocked: true });
+      btn1b.onTouchStart?.();
+      btn1b.onClick?.();
+      expect(onUnlockAudio).toHaveBeenCalledTimes(1);
+      expect(onToggleMute).not.toHaveBeenCalled();
+
+      // 顺序 2：touchstart -> React 重渲染(audioUnlocked=true) -> 按钮内 touchend -> 宏任务让步 -> 延迟合成 click，绝不误静音（Round 4 P1-2）
+      const btn2a = renderHome({ audioUnlocked: false });
+      btn2a.onTouchStart?.();
+      const btn2b = renderHome({ audioUnlocked: true });
+      winListeners.get('touchend')?.forEach((fn) => fn({ target: fakeBtnNode, changedTouches: [{ clientX: 300, clientY: 20 }] }));
+      while (pendingTimers.length > 0) pendingTimers.shift()!();
+      btn2b.onClick?.();
+      expect(onUnlockAudio).toHaveBeenCalledTimes(2);
+      expect(onToggleMute).not.toHaveBeenCalled();
+
+      // 顺序 2b：按钮内松开但浏览器未派发 click 时，下一次独立按下必须重新采样意图并成功静音
+      const btn2c = renderHome({ audioUnlocked: false });
+      btn2c.onTouchStart?.();
+      winListeners.get('touchend')?.forEach((fn) => fn({ target: fakeBtnNode, changedTouches: [{ clientX: 300, clientY: 20 }] }));
+      // 不触发 click，模拟下一次独立点击已解锁按钮
+      const btn2d = renderHome({ audioUnlocked: true });
+      btn2d.onPointerDown?.();
+      btn2d.onClick?.();
+      expect(onToggleMute).toHaveBeenCalledTimes(1);
+
+      // 顺序 3（P2-2 按钮外松开无 click/cancel/blur）：按下未解锁按钮后滑到外部松开 -> 全局 pointerup 立刻清意图，随后点击可正常静音
+      const btn3a = renderHome({ audioUnlocked: false });
+      btn3a.onPointerDown?.();
+      winListeners.get('pointerup')?.forEach((fn) => fn({ target: { outside: true }, clientX: 20, clientY: 200 }));
+      const btn3b = renderHome({ audioUnlocked: true });
+      btn3b.onKeyDown?.({ key: 'Tab' }); // Tab 键不得污染意图
+      btn3b.onPointerDown?.();
+      btn3b.onClick?.();
+      expect(onToggleMute).toHaveBeenCalledTimes(2);
+
+      // 顺序 4（真实 window blur 清理意图）：按下未解锁按钮后触发 window blur -> 清理旧意图，随后点击正常静音
+      const btn4a = renderHome({ audioUnlocked: false });
+      btn4a.onPointerDown?.();
+      winListeners.get('blur')?.forEach((fn) => fn());
+      const btn4b = renderHome({ audioUnlocked: true });
+      btn4b.onPointerDown?.();
+      btn4b.onClick?.();
+      expect(onToggleMute).toHaveBeenCalledTimes(3);
+
+      // 顺序 4b（Round 5 P1 正向 + 反向切队播报）：
+      //  正常前台切队 -> selectedSquadId 更新后必须触发 onPokeLobby('couriers') 播报；
+      //  切队异步写入期间发生 blur -> pendingSquad 清空，后续 selectedSquadId 更新绝不播报。
+      onPokeLobby.mockClear();
+      const sqTree1 = renderHomeTree({ audioUnlocked: true, save: { ...baseSave, selectedSquadId: 'engineers' } });
+      const courierBtn = findSquadBtn(sqTree1.tree, '阿驰')!;
+      expect(courierBtn).toBeDefined();
+      courierBtn.onClick?.();
+      expect(onSelectSquad).toHaveBeenCalledWith('couriers');
+      renderHomeTree({ audioUnlocked: true, save: { ...baseSave, selectedSquadId: 'couriers' } });
+      expect(onPokeLobby).toHaveBeenCalledTimes(1);
+      expect(onPokeLobby).toHaveBeenCalledWith('couriers');
+
+      onPokeLobby.mockClear();
+      const sqTree2 = renderHomeTree({ audioUnlocked: true, save: { ...baseSave, selectedSquadId: 'couriers' } });
+      const elecBtn = findSquadBtn(sqTree2.tree, '凌工')!;
+      elecBtn.onClick?.();
+      winListeners.get('blur')?.forEach((fn) => fn());
+      renderHomeTree({ audioUnlocked: true, save: { ...baseSave, selectedSquadId: 'electricians' } });
+      expect(onPokeLobby).not.toHaveBeenCalled();
+
+      // Round 6 P2-2：补齐 visibilitychange(hidden)、pagehide 与 controlsDisabled=true 三条切队取消回归断言
+      onPokeLobby.mockClear();
+      const sqTree3 = renderHomeTree({ audioUnlocked: true, save: { ...baseSave, selectedSquadId: 'electricians' } });
+      findSquadBtn(sqTree3.tree, '老周')!.onClick?.();
+      fakeDoc.hidden = true;
+      docListeners.get('visibilitychange')?.forEach((fn) => fn());
+      fakeDoc.hidden = false;
+      renderHomeTree({ audioUnlocked: true, save: { ...baseSave, selectedSquadId: 'engineers' } });
+      expect(onPokeLobby).not.toHaveBeenCalled();
+
+      onPokeLobby.mockClear();
+      const sqTree4 = renderHomeTree({ audioUnlocked: true, save: { ...baseSave, selectedSquadId: 'engineers' } });
+      findSquadBtn(sqTree4.tree, '阿驰')!.onClick?.();
+      winListeners.get('pagehide')?.forEach((fn) => fn());
+      renderHomeTree({ audioUnlocked: true, save: { ...baseSave, selectedSquadId: 'couriers' } });
+      expect(onPokeLobby).not.toHaveBeenCalled();
+
+      onPokeLobby.mockClear();
+      const sqTree5 = renderHomeTree({ audioUnlocked: true, save: { ...baseSave, selectedSquadId: 'couriers' } });
+      findSquadBtn(sqTree5.tree, '凌工')!.onClick?.();
+      renderHomeTree({ audioUnlocked: true, controlsDisabled: true, save: { ...baseSave, selectedSquadId: 'couriers' } });
+      renderHomeTree({ audioUnlocked: true, controlsDisabled: false, save: { ...baseSave, selectedSquadId: 'electricians' } });
+      expect(onPokeLobby).not.toHaveBeenCalled();
+
+      // 顺序 4c（Round 4 P1-1 首页异步切队 pokeHomeLobby）：后台/中断态下异步切队绝不以手势身份解锁或播报语音
+      const lobbyUnlockSpy = vi.fn();
+      const lobbyPlaySpy = vi.fn(() => true);
+      const fakeLobbyScene = {
+        lobbyStageId: '1-1' as const,
+        startingSquadId: 'engineers' as const,
+        sim: { getSnapshot: () => ({ status: 'ready' }) },
+        audio: {
+          unlock: lobbyUnlockSpy,
+          isSuspendedOrInterrupted: () => true,
+          isProtectedStoryActive: () => false,
+          playLobbyVoice: lobbyPlaySpy,
+        },
+        lastRadioMs: 0,
+        lobbyPokeIdx: new Map<string, number>(),
+        playedAllClear: false,
+        homeDiorama: { reactToRadio: vi.fn() },
+      };
+      expect(PlayableFirstScene.prototype.pokeHomeLobby.call(fakeLobbyScene as never, 'act1', false, 'couriers')).toBeNull();
+      expect(lobbyUnlockSpy).toHaveBeenLastCalledWith(false);
+      expect(lobbyPlaySpy).not.toHaveBeenCalled();
+
+      // 顺序 5（Proactive Bug D）：PlayableFirstScene.applySettings 启用 preserveQuickMute 时，切省电/震动不意外解除快捷静音
+      const updateSettings = vi.fn();
+      const unlockAudio = vi.fn();
+      const fakeScene = {
+        muted: true,
+        lastAudioSettings: { bgmVolume: 0.75, sfxVolume: 0.75, voiceVolume: 0.75, hapticsEnabled: true, ecoMode: false },
+        audio: { updateSettings, unlock: unlockAudio },
+        bloomPass: { enabled: true },
+        debugOpts: { bloomEnabled: true },
+      };
+      PlayableFirstScene.prototype.applySettings.call(
+        fakeScene as never,
+        { bgmVolume: 0.75, sfxVolume: 0.75, voiceVolume: 0.75, hapticsEnabled: false, ecoMode: true },
+        { preserveQuickMute: true },
+      );
+      expect(fakeScene.muted).toBe(true);
+      expect(fakeScene.bloomPass.enabled).toBe(false);
+      expect(updateSettings).toHaveBeenLastCalledWith({
+        bgmVolume: 0,
+        sfxVolume: 0,
+        voiceVolume: 0,
+        hapticsEnabled: false,
+        ecoMode: true,
+      });
+
+      // 顺序 6（P2-4 全零持久化音量下快捷取消静音 + 切省电模式）：恢复 0.75 且切省电后不重回静音
+      fakeScene.lastAudioSettings = { bgmVolume: 0, sfxVolume: 0, voiceVolume: 0, hapticsEnabled: true, ecoMode: false };
+      fakeScene.muted = true;
+      PlayableFirstScene.prototype.setMuted.call(fakeScene as never, false);
+      expect(fakeScene.muted).toBe(false);
+      expect(fakeScene.lastAudioSettings.bgmVolume).toBe(0.75);
+      PlayableFirstScene.prototype.applySettings.call(
+        fakeScene as never,
+        { bgmVolume: 0, sfxVolume: 0, voiceVolume: 0, hapticsEnabled: true, ecoMode: true },
+        { preserveQuickMute: false, preserveVolumeOverride: true },
+      );
+      expect(fakeScene.muted).toBe(false);
+      expect(updateSettings).toHaveBeenLastCalledWith({
+        bgmVolume: 0.75,
+        sfxVolume: 0.75,
+        voiceVolume: 0.75,
+        hapticsEnabled: true,
+        ecoMode: true,
+      });
+
+      // 调整音量时 preserveVolumeOverride=false -> 立即生效新音量
+      PlayableFirstScene.prototype.applySettings.call(
+        fakeScene as never,
+        { bgmVolume: 0.6, sfxVolume: 0.75, voiceVolume: 0.75, hapticsEnabled: false, ecoMode: true },
+        { preserveQuickMute: false, preserveVolumeOverride: false },
+      );
+      expect(fakeScene.muted).toBe(false);
+      expect(updateSettings).toHaveBeenLastCalledWith({
+        bgmVolume: 0.6,
+        sfxVolume: 0.75,
+        voiceVolume: 0.75,
+        hapticsEnabled: false,
+        ecoMode: true,
+      });
+
+      // 顺序 7（P1-1）：isUserGestureEvent 准确区分定时自动开局（undefined）与可信点击事件
+      const { isUserGestureEvent } = await import('../PlayableFirstScene');
+      expect(isUserGestureEvent(undefined)).toBe(false);
+      expect(isUserGestureEvent(1234)).toBe(false);
+      expect(isUserGestureEvent({ type: 'click', timeStamp: 1234 })).toBe(true);
+    } finally {
+      layoutCleanups.forEach((c) => c());
+      vi.doUnmock('react');
+      vi.unstubAllGlobals();
+    }
   });
 });

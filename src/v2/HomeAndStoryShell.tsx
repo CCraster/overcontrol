@@ -146,31 +146,100 @@ export function HomeScreen(props: HomeScreenProps) {
   } = props;
 
   const stageRef = useRef<HTMLDivElement>(null);
+  const audioBtnRef = useRef<HTMLButtonElement>(null);
   const gesture = useRef<{ id: number; x: number; y: number; dragging: boolean; captured: boolean } | null>(null);
   const pendingSquad = useRef<PlayableSquadId | null>(null);
-  const unlocking = useRef(false);
+  // 记录独立指针/按键操作的唯一意图（开声 vs 切静音），杜绝 touchstart/pointerdown 与 React 重渲染反向竞态：
+  // 按钮内松开时仅标记 released=true（绝不用 setTimeout(0) 抢清，避免晚到的合成 click 误切静音），
+  // 按钮外松开/取消/失焦立刻清理，下一次独立按下时若上一次已释放则重新采样新意图。
+  const audioBtnIntent = useRef<null | { kind: 'unlock' | 'toggle_mute'; released: boolean }>(null);
+  const clearAudioBtnIntent = () => {
+    audioBtnIntent.current = null;
+  };
+  const captureAudioBtnIntent = () => {
+    if (audioBtnIntent.current !== null && !audioBtnIntent.current.released) return;
+    audioBtnIntent.current = { kind: !muted && !audioUnlocked ? 'unlock' : 'toggle_mute', released: false };
+  };
   const disabled = hidden || props.controlsDisabled;
-  // 失焦期间浏览器可能吞掉 pointerup，同时撤销待判定的轻点和已经开始的连射。
+  // 失焦或指针在按钮外松开期间浏览器可能不会触发 click，同时撤销待判定的轻点、按钮意图和已经开始的连射。
   useLayoutEffect(() => {
     const cancel = () => {
       gesture.current = null;
+      clearAudioBtnIntent();
       onDriveEnd();
     };
+    const handleGlobalRelease = (ev: Event) => {
+      const active = audioBtnIntent.current;
+      if (!active) return;
+      const btn = audioBtnRef.current;
+      const target = ev.target as Node | null;
+      const targetInside = Boolean(btn && target && btn.contains(target));
+      let pointInside = targetInside;
+      if (btn && typeof btn.getBoundingClientRect === 'function') {
+        const rect = btn.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          const pt =
+            'changedTouches' in ev && (ev as unknown as { changedTouches?: ArrayLike<{ clientX: number; clientY: number }> }).changedTouches?.length
+              ? (ev as unknown as { changedTouches: ArrayLike<{ clientX: number; clientY: number }> }).changedTouches[0]
+              : 'clientX' in ev && 'clientY' in ev
+                ? (ev as unknown as { clientX: number; clientY: number })
+                : null;
+          if (pt) {
+            pointInside =
+              pt.clientX >= rect.left &&
+              pt.clientX <= rect.right &&
+              pt.clientY >= rect.top &&
+              pt.clientY <= rect.bottom;
+          }
+        }
+      }
+      if (!targetInside || !pointInside) {
+        clearAudioBtnIntent();
+        return;
+      }
+      active.released = true;
+    };
     if (disabled) {
-      pendingSquad.current = null;
       cancel();
       return;
     }
     window.addEventListener('blur', cancel);
     window.addEventListener('pagehide', cancel);
+    window.addEventListener('pointerup', handleGlobalRelease, true);
+    window.addEventListener('touchend', handleGlobalRelease, true);
     document.addEventListener('visibilitychange', cancel);
     return () => {
       cancel();
       window.removeEventListener('blur', cancel);
       window.removeEventListener('pagehide', cancel);
+      window.removeEventListener('pointerup', handleGlobalRelease, true);
+      window.removeEventListener('touchend', handleGlobalRelease, true);
       document.removeEventListener('visibilitychange', cancel);
     };
   }, [disabled, onDriveEnd, save.selectedSquadId, save.selectedStageId]);
+
+  // 独立管理异步切队待播标记：仅在页面失焦、切后台、禁用或卸载时作废，绝不因正常切队变更 selectedSquadId 而提前清空。
+  useLayoutEffect(() => {
+    const cancelPendingSquad = () => {
+      pendingSquad.current = null;
+    };
+    const onVisibility = () => {
+      if (document.hidden) pendingSquad.current = null;
+    };
+    if (disabled) {
+      cancelPendingSquad();
+      return;
+    }
+    window.addEventListener('blur', cancelPendingSquad);
+    window.addEventListener('pagehide', cancelPendingSquad);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      cancelPendingSquad();
+      window.removeEventListener('blur', cancelPendingSquad);
+      window.removeEventListener('pagehide', cancelPendingSquad);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [disabled]);
   const [tickerIdx, setTickerIdx] = useState(0);
   const [override, setOverride] = useState(0);
   useEffect(() => {
@@ -283,16 +352,23 @@ export function HomeScreen(props: HomeScreenProps) {
           </div>
           <div className="v2-home-top-actions">
             <button
+              ref={audioBtnRef}
               type="button"
               className={`v2-home-icon-btn ${muted ? 'is-muted' : !audioUnlocked ? 'is-await-audio' : ''}`}
               aria-label={muted ? '取消静音' : audioUnlocked ? '静音' : '开启离线电台背景音乐'}
-              onPointerDown={() => { unlocking.current = !muted && !audioUnlocked; }}
-              onKeyDown={() => { unlocking.current = !muted && !audioUnlocked; }}
+              onTouchStart={captureAudioBtnIntent}
+              onPointerDown={captureAudioBtnIntent}
+              onPointerCancel={clearAudioBtnIntent}
+              onTouchCancel={clearAudioBtnIntent}
+              onBlur={clearAudioBtnIntent}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') captureAudioBtnIntent();
+              }}
               onClick={() => {
-                // 全局捕获监听可能在按下与 click 之间已完成解锁。
-                if (unlocking.current || (!muted && !audioUnlocked)) onUnlockAudio();
+                const intent = audioBtnIntent.current?.kind ?? (!muted && !audioUnlocked ? 'unlock' : 'toggle_mute');
+                clearAudioBtnIntent();
+                if (intent === 'unlock') onUnlockAudio();
                 else onToggleMute();
-                unlocking.current = false;
               }}
             >
               {muted ? '静音' : audioUnlocked ? '电台开' : '点此开声'}
@@ -351,8 +427,12 @@ export function HomeScreen(props: HomeScreenProps) {
         role="button"
         tabIndex={disabled ? -1 : 0}
         aria-label="左右拖动开火 · 轻点接通手台"
+        onTouchStart={() => {
+          if (!disabled) onUnlockAudio();
+        }}
         onPointerDown={e => {
           if (disabled || gesture.current || !e.isPrimary || e.button !== 0) return;
+          onUnlockAudio();
           let captured = false;
           try {
             e.currentTarget.setPointerCapture(e.pointerId);
