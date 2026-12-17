@@ -13,6 +13,11 @@
 
 [**立即在线游玩**](https://overcontrol.craster.top/) · [**完整设计规范**](DESIGN_SPEC.md) · [**更多作品 (craster.top)**](https://craster.top/games/)
 
+<br>
+
+<img src="docs/demo.gif" alt="OVERCONTROL 实机战斗演示" width="280"><br>
+<sub><b>实机战斗演示</b> · 单指滑步齐射 → 射红门转蓝 <code>+2</code> 归队 → 3D 赛璐璐走廊冲锋</sub>
+
 </div>
 
 ---

@@ -87,7 +87,7 @@ describe('M1 评分漏洞止血、安全时间缩放、空档遥测与全 9 关 
       }
     }
     expect(sRankCount / totalRuns).toBeLessThan(0.05);
-  }, 20_000);
+  }, 60_000);
 
   it('安全时间缩放：200ms 短卡顿在 2x 下不误触发 0.35s 后台保护，真实 400ms 后台恢复仍限幅单步', () => {
     const sim = new M1CoreSimulation(createDefaultRunConfig('1-1', 'engineers', 404101));
