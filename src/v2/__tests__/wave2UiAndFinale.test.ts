@@ -5,7 +5,15 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { M1CoreSimulation } from '../../engine/m1Prototype';
 import { createDefaultRunConfig } from '../../content/campaign';
 import { StoryIntroModal } from '../HomeAndStoryShell';
-import { ArmamentSheet, BattleMessages, DamageReport, LazyPanelErrorBoundary, PlaqueCertificate } from '../V2FirstSceneView';
+import {
+  ArmamentSheet,
+  BattleMessages,
+  createLazyPanel,
+  DamageReport,
+  LazyPanelErrorBoundary,
+  MasterSwitchLever,
+  PlaqueCertificate,
+} from '../V2FirstSceneView';
 
 const spoiler = /假牌匾|牌匾|总电?闸|轰碎|签字封印|异常脉动|滑向|瞄准红印/;
 type EventProps = {
@@ -118,6 +126,10 @@ it('结案证明仅签收按钮拦截触摸，签收两次或主动移向印章�
   expect(css).toMatch(/\.v2-meta-plaque-panel\s*\{[^}]*pointer-events:\s*none/);
   expect(css).toMatch(/\.v2-meta-fake-btn\s*\{[^}]*pointer-events:\s*auto/);
   const accept = findControl(panel, 'v2-meta-fake-btn')!;
+  const initialHtml = renderToStaticMarkup(panel);
+  expect(initialHtml).toContain('RANK S');
+  expect(initialHtml).toContain('签收 S 级永久休假');
+  expect(initialHtml).not.toContain('S+');
   const stopPropagation = vi.fn();
   accept.onPointerDown!({ stopPropagation });
   accept.onClick!({ stopPropagation });
@@ -183,12 +195,43 @@ it('无伤、有战损的胜利战报均隐藏致命来源，战败时显示真�
   expect(defeat).toContain('503 失控无人货车');
 });
 
+it('预热与首次打开复用同一导入，加载成功后重复挂载同步显示面板', async () => {
+  const Hub = () => createElement('div', null, '调度中枢');
+  const load = vi.fn(async () => ({ default: Hub }));
+  const panel = createLazyPanel(load);
+  const mount = () => new LazyPanelErrorBoundary({ panel, onHome: vi.fn(), panelProps: {} });
+  const lazyPanel = panel.Panel;
+  const preload = panel.preload();
+  expect(panel.preload()).toBe(preload);
+  renderToStaticMarkup(mount().render());
+  expect(panel.Panel).toBe(lazyPanel);
+  await preload;
+  for (let i = 0; i < 3; i++) {
+    expect(panel.Panel).toBe(Hub);
+    expect(renderToStaticMarkup(mount().render())).toContain('调度中枢');
+  }
+  expect(load).toHaveBeenCalledOnce();
+});
+
+it('离线预热失败后，首次主动打开仍可重新导入', async () => {
+  const load = vi.fn(async () => ({ default: () => createElement('div', null, '404 车间') }))
+    .mockRejectedValueOnce(new Error('offline'));
+  const panel = createLazyPanel(load);
+  await expect(panel.preload()).rejects.toThrow('offline');
+  const boundary = new LazyPanelErrorBoundary({ panel, onHome: vi.fn(), panelProps: {} });
+  renderToStaticMarkup(boundary.render());
+  expect(load).toHaveBeenCalledTimes(2);
+  await panel.preload();
+  expect(renderToStaticMarkup(boundary.render())).toContain('404 车间');
+});
+
 it('按需面板异常时只替换面板，支持重新导入和返回首页', async () => {
   const onHome = vi.fn();
   const load = vi.fn(async () => ({ default: () => createElement('div', null, '调度中枢') }))
     .mockRejectedValueOnce(new Error('offline'));
-  const boundary = new LazyPanelErrorBoundary({ load, onHome, panelProps: {} });
-  const first = boundary.state.Panel;
+  const panel = createLazyPanel(load);
+  const boundary = new LazyPanelErrorBoundary({ panel, onHome, panelProps: {} });
+  const first = panel.Panel;
   // 服务端渲染不执行 React 错误边界的捕获阶段，显式传入同一批失败后状态与点击回调。
   renderToStaticMarkup(boundary.render());
   await expect(load.mock.results[0]!.value).rejects.toThrow('offline');
@@ -199,12 +242,58 @@ it('按需面板异常时只替换面板，支持重新导入和返回首页', a
   vi.spyOn(boundary, 'setState').mockImplementation(next => { Object.assign(boundary.state, next); });
   findControl(card, 'v2-primary-btn')!.onClick!({});
   expect(boundary.state.failed).toBe(false);
-  expect(boundary.state.Panel).not.toBe(first);
+  expect(panel.Panel).not.toBe(first);
   renderToStaticMarkup(boundary.render());
   expect(load).toHaveBeenCalledTimes(2);
   await load.mock.results[1]!.value;
   expect(renderToStaticMarkup(boundary.render())).toContain('调度中枢');
   fail();
   findControl(boundary.render(), 'v2-secondary-btn')!.onClick!({});
+  expect(onHome).toHaveBeenCalledOnce();
+});
+
+it('H-01 & M-04 & M-09：物理红闸仅归中后可下拉提交、武装面板展示已焊模块、懒加载等待态提供返回首页', () => {
+  // 1) MasterSwitchLever 未归中时只读提示，归中后可拖拽下拉与键盘提交、半途松手回弹
+  const sim = new M1CoreSimulation(createDefaultRunConfig('3-3', 'engineers', 20260702));
+  sim.jumpToBossPhase3(20260702);
+  const unalignedSw = {
+    ...sim.getSnapshot().boss!.masterSwitch!,
+    phase: 'ready_center' as const,
+    needsExit: false,
+    alignedAtCenter: false,
+  };
+  const unalignedHtml = renderToStaticMarkup(
+    createElement(MasterSwitchLever, { sw: unalignedSw, onPull: vi.fn(), onRelease: vi.fn() }),
+  );
+  expect(unalignedHtml).not.toContain('v2-master-switch-lever');
+  expect(unalignedHtml).toContain('单指滑到赛道正中');
+
+  const alignedSw = { ...unalignedSw, alignedAtCenter: true, pullProgress: 0 };
+  const alignedHtml = renderToStaticMarkup(
+    createElement(MasterSwitchLever, { sw: alignedSw, onPull: vi.fn(), onRelease: vi.fn() }),
+  );
+  expect(alignedHtml).toContain('v2-master-switch-lever');
+  expect(alignedHtml).toContain('aria-orientation="vertical"');
+  expect(alignedHtml).toContain('拉下总闸');
+
+  // 2) ArmamentSheet 完整展示已焊武器模块（M-04）
+  const modSim = new M1CoreSimulation(createDefaultRunConfig('2-2', 'engineers', 20260703));
+  modSim.startRun();
+  const crateProp = modSim['spawnProp']('weapon_crate', 0, -10, 1, 'arc_coil');
+  modSim['openWeaponCrate'](crateProp);
+  modSim.selectWeaponCrateOption('extract_module');
+  const modHtml = renderToStaticMarkup(createElement(ArmamentSheet, { hud: modSim.getSnapshot() }));
+  expect(modHtml).toContain('已焊模块 · 1');
+  expect(modHtml).toContain('电弧链闪');
+
+  // 3) LazyPanelErrorBoundary 等待态带有可读提示与返回首页按钮（M-09）
+  const neverPanel = createLazyPanel(() => new Promise<never>(() => {}));
+  const onHome = vi.fn();
+  const boundary = new LazyPanelErrorBoundary({ panel: neverPanel, onHome, panelProps: {} });
+  const suspenseEl = boundary.render() as ReactElement<{ fallback: ReactElement }>;
+  const fallbackHtml = renderToStaticMarkup(suspenseEl.props.fallback);
+  expect(fallbackHtml).toContain('正在加载离线面板');
+  expect(fallbackHtml).toContain('返回首页');
+  findControl(suspenseEl.props.fallback, 'v2-secondary-btn')!.onClick!({});
   expect(onHome).toHaveBeenCalledOnce();
 });

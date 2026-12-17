@@ -16,9 +16,38 @@ export interface UpdateNoticeState {
 
 const POLL_INTERVAL_MS = 8000;
 
-function waitForActivation(worker: ServiceWorker): Promise<void> {
+function waitUntilInstalled(worker: ServiceWorker, deadlineMs: number): Promise<void> {
+  if (worker.state === 'installed' || worker.state === 'activating' || worker.state === 'activated') {
+    return Promise.resolve();
+  }
+  if (worker.state === 'redundant') {
+    return Promise.reject(new Error('新版离线资源安装失败或已失效'));
+  }
   return new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => finish(new Error('离线版本安装或激活超时')), 4000);
+    const remaining = Math.max(0, deadlineMs - Date.now());
+    const timeout = setTimeout(() => finish(new Error('离线版本安装或激活超时')), remaining);
+    function finish(error?: Error) {
+      clearTimeout(timeout);
+      worker.removeEventListener('statechange', check);
+      if (error) reject(error);
+      else resolve();
+    }
+    function check() {
+      if (worker.state === 'installed' || worker.state === 'activating' || worker.state === 'activated') finish();
+      else if (worker.state === 'redundant') finish(new Error('新版离线资源安装失败或已失效'));
+    }
+    worker.addEventListener('statechange', check);
+    check();
+  });
+}
+
+function sendSkipWaitingAndWaitActivated(worker: ServiceWorker, deadlineMs: number): Promise<void> {
+  if (worker.state === 'activated') return Promise.resolve();
+  if (worker.state === 'redundant') return Promise.reject(new Error('新版离线资源安装失败或已失效'));
+  return new Promise((resolve, reject) => {
+    const remaining = Math.max(0, deadlineMs - Date.now());
+    const timeout = setTimeout(() => finish(new Error('离线版本安装或激活超时')), remaining);
+    let sentSkipWaiting = false;
     function finish(error?: Error) {
       clearTimeout(timeout);
       worker.removeEventListener('statechange', check);
@@ -28,7 +57,8 @@ function waitForActivation(worker: ServiceWorker): Promise<void> {
     function check() {
       if (worker.state === 'activated') finish();
       else if (worker.state === 'redundant') finish(new Error('新版离线资源安装失败或已失效'));
-      else if (worker.state === 'installed') {
+      else if (worker.state === 'installed' && !sentSkipWaiting) {
+        sentSkipWaiting = true;
         try {
           worker.postMessage({ type: 'SKIP_WAITING' });
         } catch (cause) {
@@ -41,8 +71,59 @@ function waitForActivation(worker: ServiceWorker): Promise<void> {
   });
 }
 
-/** 跟踪同一个 Worker 到激活完成。旧缓存始终由接管页面的新 Worker 清理。 */
-export async function activateUpdate(): Promise<void> {
+function queryWorkerBuildHash(worker: ServiceWorker | null | undefined): Promise<string | null> {
+  if (!worker || typeof worker.postMessage !== 'function' || typeof MessageChannel === 'undefined') {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    let settled = false;
+    const finish = (value: string | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      channel.port1.onmessage = null;
+      try {
+        channel.port1.close();
+      } catch {
+        // ignore
+      }
+      try {
+        channel.port2.close();
+      } catch {
+        // ignore
+      }
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish(null), 400);
+    channel.port1.onmessage = (event) => {
+      const hash = typeof event.data?.buildHash === 'string' ? event.data.buildHash : null;
+      finish(hash);
+    };
+    try {
+      worker.postMessage({ type: 'GET_BUILD_HASH' }, [channel.port2]);
+    } catch {
+      finish(null);
+    }
+  });
+}
+
+type WorkerVersionMatch = 'match' | 'mismatch' | 'unknown';
+
+async function checkWorkerTargetVersion(
+  worker: ServiceWorker | null | undefined,
+  expectedBuildHash?: string,
+): Promise<WorkerVersionMatch> {
+  const workerHash = await queryWorkerBuildHash(worker);
+  if (!workerHash) return 'unknown';
+  if (expectedBuildHash) return workerHash === expectedBuildHash ? 'match' : 'mismatch';
+  const compiledHash = typeof __OVERCONTROL_BUILD_HASH__ === 'string' ? __OVERCONTROL_BUILD_HASH__ : null;
+  if (compiledHash === null) return 'unknown';
+  return workerHash !== compiledHash ? 'match' : 'mismatch';
+}
+
+/** 跟踪同一个 Worker 到激活完成；多标签已激活目标版本直接放行，候选版本不匹配时强制复查而不激活旧版本（M-07 / P1-05）。 */
+export async function activateUpdate(expectedBuildHash?: string): Promise<void> {
   const scope = new URL('./', window.location.href).href;
   const registration = await navigator.serviceWorker?.getRegistration(scope);
   if (registration?.scope !== scope) {
@@ -51,18 +132,102 @@ export async function activateUpdate(): Promise<void> {
     return;
   }
 
+  // 保存被查询 Worker 对象引用，异步返回后核对 registration.active 身份与状态未发生跨标签切换（P2-R3-01）
+  const isCurrentActiveTargetMatch = async (): Promise<boolean> => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const currentActive = registration.active;
+      if (!currentActive || currentActive.state !== 'activated') return false;
+      const match = await checkWorkerTargetVersion(currentActive, expectedBuildHash);
+      if (registration.active === currentActive && currentActive.state === 'activated') {
+        return match === 'match';
+      }
+    }
+    return false;
+  };
+
+  if (await isCurrentActiveTargetMatch()) {
+    return;
+  }
+
   const previous = registration.active;
-  if (!registration.installing && !registration.waiting && previous?.state !== 'activating') {
+  const initialWaiting = registration.waiting;
+  const waitingMatch =
+    expectedBuildHash && initialWaiting
+      ? await checkWorkerTargetVersion(initialWaiting, expectedBuildHash)
+      : 'unknown';
+  let refreshed = false;
+  const shouldRefresh =
+    (!registration.installing && !initialWaiting && previous?.state !== 'activating') ||
+    (Boolean(expectedBuildHash) && !registration.installing && waitingMatch !== 'match');
+
+  const triggerUpdate = async () => {
+    refreshed = true;
     try {
       await registration.update();
     } catch (cause) {
       throw new Error('检查离线版本失败，请联网后重试', { cause });
     }
+  };
+
+  if (shouldRefresh) {
+    await triggerUpdate();
   }
-  const candidate = registration.installing ?? registration.waiting ?? registration.active;
+  if (await isCurrentActiveTargetMatch()) {
+    return;
+  }
+
+  const deadlineMs = Date.now() + 4000;
+  let candidate = registration.installing ?? registration.waiting ?? registration.active;
   if (!candidate || (candidate === previous && candidate.state === 'activated'))
     throw new Error('新版离线资源尚未就绪，请稍后重试');
-  await waitForActivation(candidate);
+
+  // 安装中的 Worker 必须先进入 installed 并完成目标版本校验，绝不在校验前发送 SKIP_WAITING（P1-R2-02）
+  const verifyCandidateBeforeActivate = async (target: ServiceWorker): Promise<void> => {
+    if (target.state === 'installing') {
+      await waitUntilInstalled(target, deadlineMs);
+    }
+    if (!expectedBuildHash) return;
+    const match =
+      !refreshed && target === initialWaiting && waitingMatch === 'match'
+        ? 'match'
+        : await checkWorkerTargetVersion(target, expectedBuildHash);
+    if (match === 'match') return;
+
+    // 若之前正在安装旧版 B（尚未触发过 update），补查一次服务端是否有目标版本 C，但绝不激活 B
+    if (!refreshed) {
+      await triggerUpdate();
+      if (await isCurrentActiveTargetMatch()) {
+        candidate = registration.active!;
+        return;
+      }
+      const nextCandidate = registration.installing ?? registration.waiting ?? registration.active;
+      if (nextCandidate && nextCandidate !== target && !(nextCandidate === previous && nextCandidate.state === 'activated')) {
+        candidate = nextCandidate;
+        if (candidate.state === 'installing') {
+          await waitUntilInstalled(candidate, deadlineMs);
+        }
+        const retryMatch = await checkWorkerTargetVersion(candidate, expectedBuildHash);
+        if (retryMatch === 'match') return;
+      }
+    }
+    throw new Error('新版离线资源尚未就绪，请稍后重试');
+  };
+
+  await verifyCandidateBeforeActivate(candidate);
+  await sendSkipWaitingAndWaitActivated(candidate, deadlineMs);
+
+  // 多标签并发激活其他版本时，核对最终掌权的 registration.active 确实为目标版本（P1-R2-02）
+  if (
+    expectedBuildHash &&
+    registration.active &&
+    registration.active !== previous &&
+    registration.active !== candidate
+  ) {
+    const activeMatch = await checkWorkerTargetVersion(registration.active, expectedBuildHash);
+    if (activeMatch !== 'match') {
+      throw new Error('新版离线资源尚未就绪，请稍后重试');
+    }
+  }
 }
 
 /**
@@ -159,7 +324,7 @@ export function useUpdateCheck(): UpdateNoticeState {
     if (updating) return;
     setUpdating(true);
     try {
-      await activateUpdate();
+      await activateUpdate(available?.buildHash);
       const url = new URL(window.location.href);
       url.searchParams.set('_rev', available?.buildHash ?? String(Date.now()));
       window.location.replace(url.toString());

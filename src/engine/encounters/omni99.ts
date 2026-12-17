@@ -40,6 +40,8 @@ export interface MasterSwitch {
   displacementAccum: number;
   promptLevel: 0 | 1 | 2;
   needsExit: boolean;
+  /** 玩家已主动移回总闸正中（|x| <= 0.48）且已完成前期位移，可开始下拉实体红闸。 */
+  alignedAtCenter: boolean;
 }
 
 export function stepReplay(b: M1BossState, dt: number, arena: Arena, api: CampaignSpawnApi, x: number) {
@@ -209,12 +211,13 @@ export function openSwitch(b: M1BossState, x: number, arena: Arena) {
     phase: Math.abs(x) <= 0.55 ? 'await_exit' : 'await_displacement',
     lastExtremeX: x,
     needsExit: true,
+    alignedAtCenter: false,
   };
   arena.api.emit({ type: 'boss_phase', phase: 3 });
   arena.api.emit({ type: 'voice', lineId: 'omni99_switch_open' });
 }
 
-// 沿单次外滑及归中路径累计有效位移。只计最远点与当前位置，抖动无法反复累加。
+// 沿单次外滑及归中路径对准总闸。纯横向移动只会扣紧拉杆，绝不代玩家拉下断电，必须由显式下拉提交。
 export function trySwitch(s: MasterSwitch, x: number, dt: number) {
   if (!s.active) return false;
   s.waitSec += dt;
@@ -226,20 +229,43 @@ export function trySwitch(s: MasterSwitch, x: number, dt: number) {
     const outward = Math.abs(s.lastExtremeX - s.startPlayerX);
     const travel = s.phase === 'await_exit' ? Math.abs(x - s.startPlayerX) : outward + Math.abs(x - s.lastExtremeX);
     s.displacementAccum = Math.max(s.displacementAccum, travel);
-    if (s.phase === 'await_exit' || s.displacementAccum + 1e-9 < 0.45) return false;
+    if (s.phase === 'await_exit' || s.displacementAccum + 1e-9 < 0.45) {
+      s.alignedAtCenter = false;
+      return false;
+    }
     s.needsExit = false;
     s.phase = 'ready_center';
   }
   if (distance > 0.48) {
+    s.alignedAtCenter = false;
     s.phase = 'ready_center';
     s.pullProgress = 0;
     return false;
   }
-  s.phase = 'pulling';
-  s.pullProgress = Math.min(1, s.pullProgress + dt / 0.12);
-  if (s.pullProgress < 1) return false;
-  s.phase = 'pulled';
-  s.pulled = true;
-  s.active = false;
-  return true;
+  s.alignedAtCenter = true;
+  s.phase = s.pullProgress > 0 ? 'pulling' : 'ready_center';
+  return false;
+}
+
+/** 显式驱动实体总电闸下拉进度；仅在已完成归中对准时生效，拉满并确认提交后完成断电。 */
+export function pullSwitch(s: MasterSwitch, progress: number, commit = false): boolean {
+  if (!s.active || s.needsExit || !s.alignedAtCenter) return false;
+  const clamped = Math.max(0, Math.min(1, progress));
+  s.pullProgress = clamped;
+  if (commit && clamped >= 0.999) {
+    s.pullProgress = 1;
+    s.phase = 'pulled';
+    s.pulled = true;
+    s.active = false;
+    return true;
+  }
+  s.phase = clamped > 0 ? 'pulling' : 'ready_center';
+  return false;
+}
+
+/** 中途松手未拉满时，总闸在机械弹簧作用下复位回直立状态。 */
+export function releaseSwitch(s: MasterSwitch): void {
+  if (!s.active || s.pulled) return;
+  s.pullProgress = 0;
+  if (!s.needsExit) s.phase = 'ready_center';
 }

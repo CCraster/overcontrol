@@ -393,4 +393,194 @@ describe('VOLT 的破路、引球和落雷窗口', () => {
     expect(sim.getDamageRecords()).toHaveLength(1);
     expect(sim.getDamageRecords()[0]!.sourceRole).toBe('boss_storm_strike');
   });
+
+  it('H-01：固定节拍、满幅往返与中线晃动等盲滑永不自动拉下 3-3 实体总闸', () => {
+    const patterns = [
+      (t: number) => [1.4, 0, -1.4, 0][Math.floor(t / 90) % 4]!,
+      (t: number) => (Math.floor(t / 45) % 2 === 0 ? 1.6 : -1.6),
+      (t: number) => Math.sin(t * 0.12) * 0.4,
+      (t: number) => (t % 120 < 60 ? 1.5 : 0),
+    ];
+    for (const pattern of patterns) {
+      const sim = new M1CoreSimulation(createDefaultRunConfig('3-3', 'engineers', 20260701));
+      sim.jumpToBossPhase3(20260701);
+      for (let t = 0; t < 60 * 15; t++) {
+        sim.setTargetX(pattern(t));
+        const res = sim.step(dt);
+        expect(res.snapshot.status).toBe('playing');
+        expect(res.snapshot.boss?.masterSwitch?.pulled).toBe(false);
+      }
+    }
+  });
+
+  it('M-04 & M-05 & P1-08 & P2-01：重复提取模块提供独立 12s +18% 增伤且不受滑步覆写，99 兵拆解如实报告增量', () => {
+    const sim = isolated('2-2');
+    open(sim, 'arc_coil');
+    sim.selectWeaponCrateOption('extract_module');
+    const firstEvents = sim.step(0).events;
+    expect(firstEvents).toContainEqual(
+      expect.objectContaining({
+        type: 'crate_resolved',
+        choice: 'extract_module',
+        weaponId: 'arc_coil',
+        moduleId: 'arc_chain_mod',
+        moduleOverclocked: false,
+      }),
+    );
+
+    // 无摇滚卡带遗物时重复提取模块，应实际提高基础倍率 1.18x 且不依赖 rockBoostTimer
+    const beforeDup = sim.getSnapshot();
+    const multBefore = (sim as unknown as { getRockDamageMultiplier: () => number }).getRockDamageMultiplier();
+    open(sim, 'arc_coil');
+    sim.selectWeaponCrateOption('extract_module');
+    const dupRes = sim.step(0);
+    expect(dupRes.events).toContainEqual(
+      expect.objectContaining({
+        type: 'crate_resolved',
+        choice: 'extract_module',
+        moduleId: 'arc_chain_mod',
+        moduleOverclocked: true,
+        overclockExtended: true,
+      }),
+    );
+    expect(dupRes.snapshot.overclockTimer).toBeGreaterThanOrEqual(12);
+    expect(dupRes.snapshot.moduleBoostTimer).toBeGreaterThanOrEqual(12);
+    expect(dupRes.snapshot.rockBoostTimer).toBe(0);
+    expect(dupRes.snapshot.aegisCharges).toBe(beforeDup.aegisCharges + 1);
+    const multAfter = (sim as unknown as { getRockDamageMultiplier: () => number }).getRockDamageMultiplier();
+    expect(multAfter / multBefore).toBeCloseTo(1.18, 2);
+
+    // 即使携带摇滚卡带 Lv.1 并跨道滑步，也不会缩短独立 12s 的 moduleBoostTimer
+    sim.debugGrantRelic('rock_tape');
+    (sim as unknown as { triggerArcDash: (from: number, to: number) => void }).triggerArcDash(0, 1);
+    expect(sim.getSnapshot().rockBoostTimer).toBeCloseTo(1.4, 2);
+    expect(sim.getSnapshot().moduleBoostTimer).toBeGreaterThanOrEqual(11.9);
+    const multStacked = (sim as unknown as { getRockDamageMultiplier: () => number }).getRockDamageMultiplier();
+    expect(multStacked / multBefore).toBeCloseTo(1.28 * 1.18, 2);
+
+    // 99 兵且已有 12s 超频时拆解，事件如实报告 troopsAdded=0、overclockExtended=false（P2-01）
+    sim.debugSetTroops(99);
+    open(sim, 'arc_coil');
+    sim.selectWeaponCrateOption('salvage');
+    expect(sim.step(0).events).toContainEqual(
+      expect.objectContaining({
+        type: 'crate_resolved',
+        choice: 'salvage',
+        troopsAdded: 0,
+        overclockExtended: false,
+      }),
+    );
+
+    open(sim, 'arc_coil');
+    sim.selectWeaponCrateOption('equip');
+    expect(sim.step(0).events).toContainEqual(
+      expect.objectContaining({ type: 'crate_resolved', choice: 'equip', weaponId: 'arc_coil', weaponChanged: true }),
+    );
+    open(sim, 'arc_coil');
+    sim.selectWeaponCrateOption('equip');
+    const sameRes = sim.step(0);
+    expect(sameRes.events).toContainEqual(
+      expect.objectContaining({ type: 'crate_resolved', choice: 'equip', weaponId: 'arc_coil', weaponChanged: false }),
+    );
+    expect(sameRes.snapshot.overclockTimer).toBeGreaterThanOrEqual(20);
+  });
+
+  it('P1-01 & P1-02：归中拉至 72% 后先右移再按拉闸在 6~120Hz 全部拒绝，暂停与松手清空未执行进度', () => {
+    for (const hz of [6, 20, 30, 60, 90, 120]) {
+      const sim = new M1CoreSimulation(createDefaultRunConfig('3-3', 'engineers', 20260711));
+      sim.jumpToBossPhase3(20260711);
+      sim.setTargetX(1.65);
+      for (let i = 0; i < 30; i++) sim.step(dt);
+      sim.setTargetX(0);
+      for (let i = 0; i < 30; i++) sim.step(dt);
+      expect(sim.getSnapshot().boss?.masterSwitch?.alignedAtCenter).toBe(true);
+      const base = sim.getExactInputClockSec();
+      sim.scheduleMasterSwitchStep(0.36, base + 0.01);
+      sim.scheduleMasterSwitchStep(0.36, base + 0.03);
+      sim.scheduleTargetX(1.65, base + 0.05);
+      sim.scheduleMasterSwitchStep(0.36, base + 0.159);
+      const frameDt = 1 / hz;
+      for (let t = 0; t < 0.4; t += frameDt) sim.step(frameDt);
+      expect(sim.getSnapshot().boss?.masterSwitch?.pulled, `hz=${hz}`).toBe(false);
+    }
+
+    // 暂停必须重置未完成拉闸进度；松手必须撤销未执行的未来提交
+    const pauseSim = new M1CoreSimulation(createDefaultRunConfig('3-3', 'engineers', 20260712));
+    pauseSim.jumpToBossPhase3(20260712);
+    pauseSim.setTargetX(1.65);
+    for (let i = 0; i < 30; i++) pauseSim.step(dt);
+    pauseSim.setTargetX(0);
+    for (let i = 0; i < 30; i++) pauseSim.step(dt);
+    const t0 = pauseSim.getExactInputClockSec();
+    pauseSim.scheduleMasterSwitchStep(0.36, t0 + 0.01);
+    pauseSim.step(0.05);
+    expect(pauseSim.getSnapshot().boss?.masterSwitch?.pullProgress).toBeCloseTo(0.36, 2);
+    pauseSim.togglePause();
+    pauseSim.togglePause();
+    expect(pauseSim.getSnapshot().boss?.masterSwitch?.pullProgress).toBe(0);
+
+    const t1 = pauseSim.getExactInputClockSec();
+    pauseSim.scheduleMasterSwitchPull(1, true, t1 + 0.05);
+    pauseSim.releaseMasterSwitchPull();
+    pauseSim.step(0.1);
+    expect(pauseSim.getSnapshot().boss?.masterSwitch?.pulled).toBe(false);
+  });
+
+  it('L-01：OMNI 阶段锁 0 伤害命中不触发受击红闪', () => {
+    const { sim, b } = encounter('3-3');
+    b.hp = b.maxHp * 0.66;
+    b.hitFlash = 0;
+    const shot = hit(sim, 1, b.z, 120);
+    sim['hitEncounter'](b, shot, 1, b.z + 1);
+    expect(b.hitFlash).toBe(0);
+    const evs = sim.step(0).events;
+    expect(evs).toContainEqual(expect.objectContaining({ type: 'hit_enemy', damage: 0, shielded: true }));
+  });
+
+  it('P1-R2-01：同一逻辑步内拉闸与横移严格按时间戳子步交错，先后顺序产生确定性差异', () => {
+    const setupAligned72 = (seed: number) => {
+      const sim = new M1CoreSimulation(createDefaultRunConfig('3-3', 'engineers', seed));
+      sim.jumpToBossPhase3(seed);
+      sim.setTargetX(1.65);
+      for (let i = 0; i < 30; i++) sim.step(dt);
+      sim.setTargetX(0.3);
+      for (let i = 0; i < 30; i++) sim.step(dt);
+      const t0 = sim.getExactInputClockSec();
+      sim.scheduleMasterSwitchStep(0.36, t0 + 0.005);
+      sim.scheduleMasterSwitchStep(0.36, t0 + 0.025);
+      sim.step(0.05);
+      expect(sim.getSnapshot().boss?.masterSwitch?.alignedAtCenter).toBe(true);
+      expect(sim.getSnapshot().boss?.masterSwitch?.pullProgress).toBeCloseTo(0.72, 2);
+      return sim;
+    };
+
+    // 顺序 A：+1ms 拉闸提交，+14ms 右移 -> +1ms 尚未移出中线，提交成功
+    const simA = setupAligned72(20260721);
+    const tA = simA.getExactInputClockSec();
+    simA.scheduleMasterSwitchStep(0.36, tA + 0.001);
+    simA.scheduleTargetX(2.0, tA + 0.014);
+    simA.step(dt);
+    expect(simA.getSnapshot().boss?.masterSwitch?.pulled).toBe(true);
+
+    // 顺序 B：+1ms 右移，+14ms 拉闸 -> 13ms 内已移出中线（>0.72m），提交被拒绝
+    const simB = setupAligned72(20260721);
+    const tB = simB.getExactInputClockSec();
+    simB.scheduleTargetX(2.0, tB + 0.001);
+    simB.scheduleMasterSwitchStep(0.36, tB + 0.014);
+    simB.step(dt);
+    expect(simB.getSnapshot().boss?.masterSwitch?.pulled).toBe(false);
+  });
+
+  it('P2-R2-01：机械怀表暴击期间与重复组件独立增伤（+18%）正常乘算叠加（2.36x）', () => {
+    const sim = new M1CoreSimulation(createDefaultRunConfig('1-1', 'engineers', 20260722));
+    (sim as unknown as { relicLevels: Record<string, number>; criticalTimer: number; moduleBoostTimer: number }).relicLevels.analog_watch = 1;
+    (sim as unknown as { criticalTimer: number; moduleBoostTimer: number }).criticalTimer = 0.6;
+    (sim as unknown as { moduleBoostTimer: number }).moduleBoostTimer = 0;
+    const critOnly = (sim as unknown as { getRockDamageMultiplier: () => number }).getRockDamageMultiplier();
+    expect(critOnly).toBeCloseTo(2.0, 4);
+
+    (sim as unknown as { moduleBoostTimer: number }).moduleBoostTimer = 12;
+    const critWithModule = (sim as unknown as { getRockDamageMultiplier: () => number }).getRockDamageMultiplier();
+    expect(critWithModule).toBeCloseTo(2.36, 4);
+  });
 });

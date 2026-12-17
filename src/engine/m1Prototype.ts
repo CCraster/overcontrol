@@ -99,6 +99,8 @@ import {
   offerPlaque,
   hitOmni,
   openSwitch,
+  pullSwitch,
+  releaseSwitch,
   stepReplay,
   stepRings,
   trySwitch,
@@ -568,6 +570,8 @@ export interface M1Snapshot {
   mutexResolvedGroups: readonly number[];
   estopCharges: number;
   rockBoostTimer: number;
+  /** 重复提取已装武器模块触发的独立增伤计时（不依赖摇滚卡带遗物，也不被滑步覆盖，P1-08） */
+  moduleBoostTimer: number;
   parryCount: number;
   camerasBroken: number;
   friendlyFireKills: number;
@@ -719,21 +723,27 @@ export function getMasterSwitchDirective(sw: NonNullable<M1BossState['masterSwit
 } {
   switch (sw.phase) {
     case 'await_exit':
-      return { hudText: '先滑出中线，再归中拉闸！', cueText: '请先左右滑出中线，再亲手滑回正中撞下红总闸！' };
+      return { hudText: '先滑出中线，再归中拉闸！', cueText: '请先左右滑出中线，再滑回正中对准红总闸并下拉！' };
     case 'await_displacement':
       return Math.abs(sw.startPlayerX) > 0.55
-        ? { hudText: '主动滑向中线拉闸！', cueText: '主动滑向赛道正中，亲手撞下生锈红色总电闸！' }
+        ? { hudText: '主动滑向中线拉闸！', cueText: '主动滑向赛道正中，对准生锈红色总电闸并下拉！' }
         : {
             hudText: '继续向侧道滑动，再归中拉闸！',
             cueText: '继续向侧道滑出一步确认手动操作，再滑回正中拉下红总闸！',
           };
     case 'ready_center':
+      if (sw.alignedAtCenter) {
+        return {
+          hudText: '已对准总闸 · 下拉红闸断电！',
+          cueText: '已扣紧实体红闸！按住下方拉杆向下拉到底（桌面端可按 ↓ 或空格）',
+        };
+      }
       return {
-        hudText: ['归中拉下红色总电闸！', '滑向中线，撞下实体闸！', '对准正中红闸，滑回中线！'][sw.promptLevel]!,
-        cueText: '单指滑向赛道正中，亲手撞下生锈红色总电闸！',
+        hudText: ['滑向中线，对准红色总电闸！', '对准中线实体闸，再亲手下拉！', '移回正中红闸，准备拉闸断电！'][sw.promptLevel]!,
+        cueText: '单指滑到赛道正中对准红闸，再亲手把闸柄拉到底！',
       };
     case 'pulling':
-      return { hudText: '总电闸下压中 · 稳住正中！', cueText: '总电闸下压中！稳住正中一鼓作气拉到底！' };
+      return { hudText: '总电闸下压中 · 拉到底断电！', cueText: '继续向下拉到底！松手会回弹，亲手切断托管！' };
     case 'pulled':
       return { hudText: '实体总电闸已拉下！', cueText: '实体总电闸已拉下！' };
   }
@@ -1096,7 +1106,16 @@ export class M1CoreSimulation {
   private elapsed = 0;
   /** 严格按 FIXED_DT 累计的逻辑时钟（仅 playing 推进），用于按精确时间戳消费输入队列 */
   private simClockSec = 0;
-  private inputQueue: Array<{ atSec: number; targetX: number }> = [];
+  private inputSeq = 0;
+  private inputQueue: Array<{ atSec: number; seq: number; targetX: number }> = [];
+  private switchPullQueue: Array<{
+    atSec: number;
+    seq: number;
+    progress?: number;
+    stepDelta?: number;
+    commit?: boolean;
+    release?: boolean;
+  }> = [];
   private stepAccumulator = 0;
   private debugTimeScale: DebugTimeScale = 1;
   private debugGodMode = false;
@@ -1172,6 +1191,7 @@ export class M1CoreSimulation {
   private resolvedMutexGroups = new Set<number>();
   private estopCharges = 0;
   private rockBoostTimer = 0;
+  private moduleBoostTimer = 0;
   private mugKillProgress = 0;
   private mugRecallsCount = 0;
 
@@ -1329,7 +1349,9 @@ export class M1CoreSimulation {
     this.status = initialStatus;
     this.elapsed = 0;
     this.simClockSec = 0;
+    this.inputSeq = 0;
     this.inputQueue = [];
+    this.switchPullQueue = [];
     this.stepAccumulator = 0;
     if (!this.debugTainted) {
       this.debugTimeScale = 1;
@@ -1408,6 +1430,7 @@ export class M1CoreSimulation {
     this.resolvedMutexGroups.clear();
     this.estopCharges = 0;
     this.rockBoostTimer = 0;
+    this.moduleBoostTimer = 0;
     this.mugKillProgress = 0;
     this.mugRecallsCount = 0;
 
@@ -2032,7 +2055,7 @@ export class M1CoreSimulation {
     if (actualDamage > 0) this.countRelic('welder_gloves');
     b.hp = Math.max(floor, b.hp - damage * mult);
     if (b.bossKind === 'omni99' && b.phase === 1) b.bossPhaseLocked = b.hp === floor;
-    b.hitFlash = mult > 1 ? 1 : 0.55;
+    if (actualDamage > 0) b.hitFlash = mult > 1 ? 1 : 0.55;
     this.pendingEvents.push({
       type: 'hit_enemy',
       x: p.x,
@@ -2063,7 +2086,11 @@ export class M1CoreSimulation {
     this.targetX = this.playerX;
     this.playerTilt = 0;
     // 主动暂停结束当前手势。自动检查站会截断低帧率的一帧，恢复后仍须消费后续逻辑步的输入。
-    if (this.status === 'paused') this.inputQueue = [];
+    if (this.status === 'paused') {
+      this.inputQueue = [];
+      this.switchPullQueue = [];
+      if (this.boss?.masterSwitch?.active) releaseSwitch(this.boss.masterSwitch);
+    }
     this.stepAccumulator = 0;
   }
 
@@ -2100,22 +2127,105 @@ export class M1CoreSimulation {
   selectWeaponCrateOption(choice: WeaponCrateChoice): void {
     const offer = this.pendingCrateChoice;
     if (this.status !== 'choosing' || !offer || this.troopCount <= 0) return;
+    const prevTroops = this.troopCount;
+    const prevOverclock = this.overclockTimer;
+    let weaponChanged = false;
+    let moduleOverclocked = false;
     if (choice === 'equip') {
+      weaponChanged = this.weaponId !== offer.weaponId;
       this.weaponId = offer.weaponId;
-      if (offer.weaponId === 'overload_gatling') this.setOverclock(20, true);
-      else this.permanentWeapon = offer.weaponId;
+      if (offer.weaponId === 'overload_gatling' || !weaponChanged) {
+        this.setOverclock(20, true);
+      } else {
+        this.permanentWeapon = offer.weaponId;
+      }
     } else if (choice === 'extract_module') {
-      if (!this.weaponModules.includes(offer.moduleId))
+      if (!this.weaponModules.includes(offer.moduleId)) {
         this.weaponModules = Object.freeze([...this.weaponModules, offer.moduleId]);
+      } else {
+        // 已有同款模块时改为“模块过载整备”：独立 +18% 增伤 12s（不依赖摇滚卡带）+ 超频 12s + 护盾 +1（M-04 / P1-08）
+        moduleOverclocked = true;
+        this.setOverclock(12, true);
+        this.moduleBoostTimer = Math.max(this.moduleBoostTimer, 12);
+        this.aegisCharges++;
+      }
     } else if (choice === 'salvage') {
       this.reinforce(2, 'crate_salvage');
       this.aegisCharges++;
       this.setOverclock(10, true);
       this.syncMechPromotion();
     } else return;
+    const troopsAdded = Math.max(0, this.troopCount - prevTroops);
+    const overclockExtended = this.overclockTimer > prevOverclock + 1e-6;
     this.pendingCrateChoice = null;
     this.status = 'playing';
     this.freezeSteeringState();
+    this.pendingEvents.push({
+      type: 'crate_resolved',
+      x: this.playerX,
+      z: PLAYER_Z,
+      choice,
+      weaponId: offer.weaponId,
+      moduleId: offer.moduleId,
+      weaponChanged,
+      moduleOverclocked,
+      troopsAdded,
+      overclockExtended,
+    });
+    this.pendingEvents.push({ type: 'shockwave', x: this.playerX, z: PLAYER_Z, color: '#ffbe38', radius: 4.0 });
+  }
+
+  /**
+   * 3-3 实体总电闸显式主动拉闸接口（H-01）：
+   * - 仅在玩家已主动移回正中（alignedAtCenter）时驱动拉杆下压，纯横向滑动绝不会代玩家完成拉闸；
+   * - commit=true 且 progress>=1 时正式断电并进入晨曦解放。
+   */
+  setMasterSwitchPull(progress: number, commit = false): boolean {
+    if (this.status !== 'playing' || !this.boss?.masterSwitch?.active) return false;
+    const pulled = pullSwitch(this.boss.masterSwitch, progress, commit);
+    if (pulled) {
+      this.switchPullQueue = [];
+      this.pendingEvents.push({ type: 'master_switch_pulled' });
+      this.triggerBossLiberation();
+    }
+    return pulled;
+  }
+
+  /** 松开未拉满的实体总电闸时，机械弹簧将其复位回直立状态并撤销未执行的后续拉闸队列（P1-02）。 */
+  releaseMasterSwitchPull(): void {
+    this.switchPullQueue = [];
+    if (!this.boss?.masterSwitch?.active) return;
+    releaseSwitch(this.boss.masterSwitch);
+  }
+
+  /** 按逻辑时钟排入确定性拉闸输入，保证触控、键盘与 6/20/30/60/90/120 Hz 回放严格同序（P1-01）。 */
+  scheduleMasterSwitchPull(progress: number, commit: boolean, atTimeSec: number): void {
+    if (this.status !== 'playing') return;
+    const t = Math.max(this.simClockSec, atTimeSec);
+    const seq = ++this.inputSeq;
+    let idx = this.switchPullQueue.length;
+    while (idx > 0 && this.switchPullQueue[idx - 1]!.atSec > t) idx -= 1;
+    this.switchPullQueue.splice(idx, 0, { atSec: t, seq, progress, commit });
+  }
+
+  /** 按逻辑时钟排入键盘步进拉闸，在实际逻辑步重新校验归中状态后再叠加进度（P1-01）。 */
+  scheduleMasterSwitchStep(stepDelta: number, atTimeSec: number): void {
+    if (this.status !== 'playing') return;
+    const t = Math.max(this.simClockSec, atTimeSec);
+    const seq = ++this.inputSeq;
+    let idx = this.switchPullQueue.length;
+    while (idx > 0 && this.switchPullQueue[idx - 1]!.atSec > t) idx -= 1;
+    this.switchPullQueue.splice(idx, 0, { atSec: t, seq, stepDelta });
+  }
+
+  /** 按逻辑时钟排入松手复位，确保松手后不会继续执行早先排队的提交（P1-02）。 */
+  scheduleMasterSwitchRelease(atTimeSec: number): void {
+    if (this.status !== 'playing') return;
+    const t = Math.max(this.simClockSec, atTimeSec);
+    const seq = ++this.inputSeq;
+    // 撤销同一时刻及之后的未提交拉闸，仅保留更早的输入再按序复位
+    this.switchPullQueue = this.switchPullQueue.filter((entry) => entry.atSec < t - 1e-9);
+    this.switchPullQueue.push({ atSec: t, seq, release: true });
   }
 
   selectProtocol(protocolId: M1ProtocolId): void {
@@ -2371,7 +2481,7 @@ export class M1CoreSimulation {
       this.boss.metaPlaque = undefined;
       this.boss.dataRings = [];
       openSwitch(this.boss, this.playerX, this.arena);
-      this.eventBanner = { text: 'PHASE III · 外壳碎裂！亲手归中撞下人类文明实体红色总电闸!', tone: 'gold' };
+      this.eventBanner = { text: 'PHASE III · 外壳碎裂！滑回正中对准实体红色总电闸，亲手拉到底!', tone: 'gold' };
       this.eventBannerTimer = 4.5;
     } else {
       this.boss.capLeftHp = 0;
@@ -2772,10 +2882,11 @@ export class M1CoreSimulation {
     if (this.status !== 'playing') return;
     const clamped = Math.max(-ROAD_CLAMP_X, Math.min(ROAD_CLAMP_X, x));
     const t = Math.max(this.simClockSec, atTimeSec);
-    // 插入并保持时间有序（同一时间戳保留最新值）
+    const seq = ++this.inputSeq;
+    // 插入并保持时间有序（同一时间戳按到达顺序保留最新值）
     let idx = this.inputQueue.length;
     while (idx > 0 && this.inputQueue[idx - 1]!.atSec > t) idx -= 1;
-    this.inputQueue.splice(idx, 0, { atSec: t, targetX: clamped });
+    this.inputQueue.splice(idx, 0, { atSec: t, seq, targetX: clamped });
   }
 
   setTargetX(x: number, atTimeSec?: number): void {
@@ -2813,11 +2924,12 @@ export class M1CoreSimulation {
 
   private getRockDamageMultiplier(): number {
     const debugMult = this.getDebugDamageMultiplier();
-    if (this.criticalTimer > 0) return 2 * debugMult;
-    if (this.rockBoostTimer <= 0) return debugMult;
+    const moduleMult = this.moduleBoostTimer > 0 ? 1.18 : 1.0;
+    if (this.criticalTimer > 0) return 2 * moduleMult * debugMult;
+    if (this.rockBoostTimer <= 0) return moduleMult * debugMult;
     const rockLv = this.relicLevels.rock_tape ?? 0;
-    const base = rockLv >= 2 ? 1.45 : rockLv === 1 ? 1.28 : 1.0;
-    return base * debugMult;
+    const rockMult = rockLv >= 2 ? 1.45 : rockLv === 1 ? 1.28 : 1.0;
+    return rockMult * moduleMult * debugMult;
   }
 
   private getTroopDpsScale(): number {
@@ -4692,6 +4804,11 @@ export class M1CoreSimulation {
           entry.atSec = this.simClockSec + FIXED_DT;
         }
       }
+      for (const entry of this.switchPullQueue) {
+        if (entry.atSec <= this.simClockSec + BACKGROUND_RESUME_DT * this.debugTimeScale + FIXED_DT * 2) {
+          entry.atSec = this.simClockSec + FIXED_DT;
+        }
+      }
     }
     this.stepAccumulator += effectiveDt;
     let steps = 0;
@@ -4752,8 +4869,8 @@ export class M1CoreSimulation {
 
     // 推进精确逻辑时钟并在当前逻辑步消费所有已到期的时间戳输入（P1-07）
     this.tick++;
-    this.simClockSec += dt;
-    this.drainScheduledInputs();
+    const stepStartSec = this.simClockSec;
+    const stepEndSec = stepStartSec + dt;
 
     this.shakeTrauma = Math.max(0, this.shakeTrauma - dt * 2.2);
     this.damageFlash = Math.max(0, this.damageFlash - dt * 2.8);
@@ -4775,14 +4892,72 @@ export class M1CoreSimulation {
     if (this.hotfix && (this.hotfixTimer -= dt) <= 0) this.hotfix = null;
     if (this.boss?.masterSwitch?.active) {
       const b = this.boss;
-      this.playerX += (this.targetX - this.playerX) * (1 - Math.exp(-28 * dt));
+      const sw = b.masterSwitch!;
       this.playerTilt = 0;
-      if (trySwitch(b.masterSwitch!, this.playerX, dt)) {
-        this.pendingEvents.push({ type: 'master_switch_pulled' });
-        this.triggerBossLiberation();
+      // 在总闸阶段将横移输入与拉闸输入严格按逻辑时间戳（同刻按到达序号）子步交错消费（P1-R2-01）
+      type TimedSwitchStepEvent =
+        | { kind: 'move'; atSec: number; seq: number; targetX: number }
+        | {
+            kind: 'switch';
+            atSec: number;
+            seq: number;
+            progress?: number;
+            stepDelta?: number;
+            commit?: boolean;
+            release?: boolean;
+          };
+      const dueEvents: TimedSwitchStepEvent[] = [];
+      while (this.inputQueue.length > 0 && this.inputQueue[0]!.atSec <= stepEndSec + 1e-9) {
+        const move = this.inputQueue.shift()!;
+        dueEvents.push({ kind: 'move', atSec: move.atSec, seq: move.seq, targetX: move.targetX });
       }
+      while (this.switchPullQueue.length > 0 && this.switchPullQueue[0]!.atSec <= stepEndSec + 1e-9) {
+        const pull = this.switchPullQueue.shift()!;
+        dueEvents.push({ kind: 'switch', ...pull });
+      }
+      dueEvents.sort((a, c) => (Math.abs(a.atSec - c.atSec) > 1e-9 ? a.atSec - c.atSec : a.seq - c.seq));
+
+      let cursor = stepStartSec;
+      let pulled = false;
+      for (const ev of dueEvents) {
+        const evTime = Math.max(cursor, Math.min(stepEndSec, ev.atSec));
+        const subDt = evTime - cursor;
+        if (subDt > 1e-9) {
+          this.playerX += (this.targetX - this.playerX) * (1 - Math.exp(-28 * subDt));
+          trySwitch(sw, this.playerX, subDt);
+          cursor = evTime;
+        }
+        if (ev.kind === 'move') {
+          this.targetX = ev.targetX;
+        } else if (ev.release) {
+          releaseSwitch(sw);
+        } else if (ev.stepDelta !== undefined) {
+          if (sw.alignedAtCenter) {
+            const next = Math.min(1, sw.pullProgress + ev.stepDelta);
+            if (this.setMasterSwitchPull(next, next >= 1)) {
+              pulled = true;
+              break;
+            }
+          }
+        } else if (ev.progress !== undefined) {
+          if (this.setMasterSwitchPull(ev.progress, Boolean(ev.commit))) {
+            pulled = true;
+            break;
+          }
+        }
+      }
+      if (!pulled) {
+        const remDt = stepEndSec - cursor;
+        if (remDt > 1e-9) {
+          this.playerX += (this.targetX - this.playerX) * (1 - Math.exp(-28 * remDt));
+          trySwitch(sw, this.playerX, remDt);
+        }
+      }
+      this.simClockSec = stepEndSec;
       return;
     }
+    this.simClockSec = stepEndSec;
+    this.drainScheduledInputs();
     if (this.hitstopTimer > 0) {
       this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
       return;
@@ -4899,6 +5074,7 @@ export class M1CoreSimulation {
     if (this.dashCooldown > 0) this.dashCooldown = Math.max(0, this.dashCooldown - dt);
     if (this.dashShieldTimer > 0) this.dashShieldTimer = Math.max(0, this.dashShieldTimer - dt);
     if (this.rockBoostTimer > 0) this.rockBoostTimer = Math.max(0, this.rockBoostTimer - dt);
+    if (this.moduleBoostTimer > 0) this.moduleBoostTimer = Math.max(0, this.moduleBoostTimer - dt);
     if (this.overclockTimer > 0) {
       this.overclockTimer = Math.max(0, this.overclockTimer - dt);
       if (this.overclockTimer <= 1e-9) {
@@ -6552,9 +6728,10 @@ export class M1CoreSimulation {
 
   getSnapshot(calloutsOverride?: readonly M1Callout[]): M1Snapshot {
     const capBreaks = (this.boss?.capLeftBroken ? 1 : 0) + (this.boss?.capRightBroken ? 1 : 0);
+    // 3-3 继承战役快速拆环会自然减少额外蜘蛛/激光得分，将门槛系数校准至 1.015（同时保持独立局 3-3 23–35% S 率，M-01 / P1-06）
     const inheritedScoreScale = this.campaignProgression
       ? this.stage.id === '3-3'
-        ? 1.1
+        ? 1.015
         : this.stage.actId === 'act3'
           ? 1.03
           : this.stage.actId === 'act2'
@@ -6705,6 +6882,7 @@ export class M1CoreSimulation {
       mutexResolvedGroups: Array.from(this.resolvedMutexGroups),
       estopCharges: this.estopCharges,
       rockBoostTimer: this.rockBoostTimer,
+      moduleBoostTimer: this.moduleBoostTimer,
       parryCount: this.parryCount,
       camerasBroken: this.camerasBroken,
       friendlyFireKills: this.friendlyFireKills,

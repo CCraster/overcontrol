@@ -63,7 +63,7 @@ function fight(cfg: RunConfig, trial: Trial) {
   let s = sim.getSnapshot(),
     entered = false;
   const begin = s.troopCount;
-  const delayQueue: number[] = [];
+  const delayQueue: Array<{ x: number; pull: boolean }> = [];
   let bossActiveTicks = 0;
   // 满级护甲和遗物会延长单侧涡轮消耗战，继续推进至真实终局。
   const maxTicks = 60 * (maxed ? 600 : 240);
@@ -81,13 +81,22 @@ function fight(cfg: RunConfig, trial: Trial) {
       if (i >= 10 && i < 16) sim.applyViewportSwipeDelta(8 / 6, 390, '48', 0);
     } else if (trial.mode === 'idle' || maxed) sim.setTargetX(trial.x!);
     else if (trial.mode === 'delay') {
-      // 只排队当时看见的目标，决策延迟固定为 15 个逻辑步，移动速度由引擎限制。
-      delayQueue.push(decideBlindV2Target(s, core, memory).x);
-      if (delayQueue.length > 15) sim.setTargetX(delayQueue.shift()!);
+      // 只排队当时看见的目标与拉闸决策，决策延迟固定为 15 个逻辑步，移动速度由引擎限制（P1-12）。
+      const wantPull = Boolean(s.boss?.masterSwitch?.active && s.boss.masterSwitch.alignedAtCenter);
+      delayQueue.push({ x: wantPull ? 0 : decideBlindV2Target(s, core, memory).x, pull: wantPull });
+      if (delayQueue.length > 15) {
+        const cmd = delayQueue.shift()!;
+        sim.setTargetX(cmd.x);
+        if (cmd.pull) sim.setMasterSwitchPull(1, true);
+      }
     } else if (!entered || (trial.mode !== 'stop' && trial.mode !== 'evadeStop')) {
-      const d = decideBlindV2Target(s, core, memory, trial.mode === 'evadeStop');
-      if (d.dash) sim.nudgeTargetX(d.x >= s.playerX ? 1.8 : -1.8, sim.getExactInputClockSec());
-      sim.setTargetX(d.x);
+      if (s.boss?.masterSwitch?.active && s.boss.masterSwitch.alignedAtCenter) {
+        sim.setMasterSwitchPull(1, true);
+      } else {
+        const d = decideBlindV2Target(s, core, memory, trial.mode === 'evadeStop');
+        if (d.dash) sim.nudgeTargetX(d.x >= s.playerX ? 1.8 : -1.8, sim.getExactInputClockSec());
+        sim.setTargetX(d.x);
+      }
     }
     s = sim.step(DT).snapshot;
   }

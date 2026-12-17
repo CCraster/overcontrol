@@ -1,4 +1,5 @@
 import type { DomainId, SquadId, WeaponId } from '../content/types';
+import type { WeaponModuleId } from '../content/campaign';
 import type { CombatDamageFeedback, ProjectileVisualKind } from './combatFeedback';
 
 export type GamePhase =
@@ -193,6 +194,18 @@ export type SimEvent =
   | { type: 'prop_blocked'; x: number; z: number }
   | { type: 'chain_arc'; x1: number; z1: number; x2: number; z2: number }
   | { type: 'crate_broken'; x: number; z: number; weaponId?: WeaponId; weaponChanged?: boolean }
+  | {
+      type: 'crate_resolved';
+      x: number;
+      z: number;
+      choice: 'equip' | 'extract_module' | 'salvage';
+      weaponId: WeaponId;
+      moduleId: WeaponModuleId;
+      weaponChanged: boolean;
+      moduleOverclocked: boolean;
+      troopsAdded: number;
+      overclockExtended: boolean;
+    }
   | { type: 'obstacle_broken'; x: number; z: number; kind: 'container_block' | 'cctv_camera' | 'gold_convoy' | 'shield_plate' }
   | { type: 'barrel_exploded'; x: number; z: number; radius: number }
   | { type: 'squad_promoted'; x: number; z: number; mechs: number }

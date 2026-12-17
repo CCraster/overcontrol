@@ -56,10 +56,21 @@ def resize_rgb_to_file(src_path: Path, out_path: Path, size: int, pad_ratio: flo
     else:
         vf = f"scale={size}:{size}:flags=lanczos"
     cmd = [FFMPEG, "-y", "-v", "error", "-i", str(src_path), "-vf", vf]
+    if out_path.suffix.lower() == ".ico":
+        png_bytes = subprocess.check_output(cmd + ["-f", "image2pipe", "-vcodec", "png", "-"])
+        dim = 0 if size >= 256 else size
+        ico_header = (
+            b"\x00\x00\x01\x00\x01\x00"
+            + bytes([dim, dim, 0, 0])
+            + (1).to_bytes(2, "little")
+            + (32).to_bytes(2, "little")
+            + len(png_bytes).to_bytes(4, "little")
+            + (22).to_bytes(4, "little")
+        )
+        out_path.write_bytes(ico_header + png_bytes)
+        return
     if out_path.suffix.lower() == ".webp":
         cmd += ["-c:v", "libwebp", "-lossless", "0", "-quality", "92", "-compression_level", "5"]
-    elif out_path.suffix.lower() == ".ico":
-        cmd += ["-f", "image2"]
     cmd.append(str(out_path))
     subprocess.run(cmd, check=True)
 

@@ -73,7 +73,7 @@ function createMetaPlaqueTexture(): THREE.CanvasTexture {
 
   g.fillStyle = '#d98a00';
   g.font = '900 84px sans-serif';
-  g.fillText('RANK S+', 256, 174);
+  g.fillText('RANK S', 256, 174);
 
   g.fillStyle = '#c81e32';
   g.font = '900 30px sans-serif';

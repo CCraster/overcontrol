@@ -230,8 +230,9 @@ function activeWorkshop(hud: M1Snapshot) {
 }
 
 function armamentCount(hud: M1Snapshot) {
-  return Number(!!hud.coreBuild) + Number(!!hud.synergyBuild) + hud.relicSummaries.length +
-    Number(!!hud.carryOverBadge) + activeWorkshop(hud).length + hud.activeUltimateMods.length;
+  return Number(!!hud.coreBuild) + Number(!!hud.synergyBuild) + hud.weaponModules.length +
+    hud.relicSummaries.length + Number(!!hud.carryOverBadge) + activeWorkshop(hud).length +
+    hud.activeUltimateMods.length;
 }
 
 const CHOICE_EFFECTS: Record<M1ProtocolId, Record<ActId, string>> = {
@@ -256,7 +257,11 @@ export function ArmamentSheet({ hud }: { hud: M1Snapshot }) {
   const core = hud.coreBuild && getProtocolOptionById(hud.coreBuild, hud.actId);
   const synergy = hud.synergyBuild && getProtocolOptionById(hud.synergyBuild, hud.actId);
   const workshop = activeWorkshop(hud);
-  const boosts = [overclockLabel(hud), hud.rockBoostTimer > 0 && `增伤 ${hud.rockBoostTimer.toFixed(1)}s`]
+  const boosts = [
+    overclockLabel(hud),
+    hud.rockBoostTimer > 0 && `摇滚增伤 ${hud.rockBoostTimer.toFixed(1)}s`,
+    hud.moduleBoostTimer > 0 && `模块增伤 ${hud.moduleBoostTimer.toFixed(1)}s`,
+  ]
     .filter(Boolean).join(' · ');
   return (
     <div className="v2-armament-sheet">
@@ -265,6 +270,9 @@ export function ArmamentSheet({ hud }: { hud: M1Snapshot }) {
         <p><strong>{squad.name} · {squad.leaderName}</strong>　{hud.weaponLabel}</p>
         <p>{firepower}</p>
         <p>{boosts || '暂无临时增益'}</p>
+        {hud.weaponModules.length > 0 && (
+          <p><strong>已焊模块 · {hud.weaponModules.length}</strong>　{hud.weaponModules.map(id => WEAPON_MODULES[id]).join(' / ')}</p>
+        )}
       </section>
       <section>
         <h3>战力与生存</h3>
@@ -338,24 +346,105 @@ interface StageHandoffState {
   ascension: 0 | 1 | 2 | 3 | 4 | 5;
 }
 
-interface LazyPanelProps<P> {
-  load: () => Promise<{ default: ComponentType<P> }>;
-  panelProps: P;
-  onHome: () => void;
+/** 预热和首次打开共用同一个导入。加载完成后直接渲染组件，避免首次读取 lazy 时再次挂起。 */
+export function createLazyPanel<P extends object>(load: () => Promise<{ default: ComponentType<P> }>) {
+  let pending: ReturnType<typeof load> | undefined;
+  let resolved: ComponentType<P> | undefined;
+  function preload() {
+    return pending ??= load().then(module => {
+      resolved = module.default;
+      return module;
+    }, error => {
+      // 预热可能发生在离线期间，保留首次主动打开时的加载机会。
+      pending = undefined;
+      throw error;
+    });
+  }
+  let Lazy = lazy(preload);
+  return {
+    preload,
+    get Panel(): ComponentType<P> { return resolved ?? Lazy; },
+    retry() {
+      if (!resolved) Lazy = lazy(preload);
+    },
+  };
 }
 
-/** 只替换加载失败的面板，画布与战斗状态继续由主场景持有。 */
+const hubPanel = createLazyPanel<DispatchHubProps>(async () => ({ default: (await import('./DispatchHub')).DispatchHub }));
+const intermissionPanel = createLazyPanel<OvercontrolRunIntermissionProps>(async () => ({
+  default: (await import('./OvercontrolRunIntermission')).OvercontrolRunIntermission,
+}));
+const debugPanel = createLazyPanel<V2DebugOverlayProps>(async () => ({
+  default: (await import('./V2DebugOverlay')).V2DebugOverlay,
+}));
+
+function preloadDispatchHub() {
+  // 预热失败时保持首页可用，主动打开时由错误边界提供重试入口。
+  void hubPanel.preload().catch(() => {});
+}
+
+interface LazyPanelProps<P extends object> {
+  panel: ReturnType<typeof createLazyPanel<P>>;
+  panelProps: P;
+  onHome: () => void;
+  onBlockingChange?: (blocked: boolean) => void;
+}
+
+function LazyFallbackWatcher({ onChange }: { onChange: (loading: boolean) => void }) {
+  useEffect(() => {
+    onChange(true);
+    return () => {
+      onChange(false);
+    };
+  }, [onChange]);
+  return null;
+}
+
+/** 只替换加载失败的面板，画布与战斗状态继续由主场景持有；加载态与报错态共用统一阻塞状态，防止失败切换时误恢复底层战斗（P2-R2-02）。 */
 export class LazyPanelErrorBoundary<P extends object> extends Component<LazyPanelProps<P>> {
-  state = { failed: false, Panel: lazy(this.props.load) };
+  state = { failed: false };
+  private loadingBlocked = false;
+  private lastBlocked = false;
 
   static getDerivedStateFromError() {
     return { failed: true };
   }
 
+  private setLoadingBlocked = (loading: boolean) => {
+    this.loadingBlocked = loading;
+    this.syncBlocking();
+  };
+
+  private syncBlocking() {
+    const next = this.state.failed || this.loadingBlocked;
+    if (next !== this.lastBlocked) {
+      this.lastBlocked = next;
+      this.props.onBlockingChange?.(next);
+    }
+  }
+
+  componentDidMount() {
+    this.syncBlocking();
+  }
+
+  componentDidUpdate() {
+    this.syncBlocking();
+  }
+
+  componentWillUnmount() {
+    this.loadingBlocked = false;
+    if (this.lastBlocked) {
+      this.lastBlocked = false;
+      this.props.onBlockingChange?.(false);
+    }
+  }
+
   render() {
     if (this.state.failed) {
-      // React.lazy 会记住被拒绝的 Promise。重试时重新创建组件，触发一次新的导入。
-      const retry = () => this.setState({ failed: false, Panel: lazy(this.props.load) });
+      const retry = () => {
+        this.props.panel.retry();
+        this.setState({ failed: false });
+      };
       return (
         <div className="v2-result-overlay v2-handoff-overlay" onPointerDown={e => e.stopPropagation()}>
           <div className="v2-handoff-card" role="alert">
@@ -368,25 +457,45 @@ export class LazyPanelErrorBoundary<P extends object> extends Component<LazyPane
         </div>
       );
     }
-    const Panel: ComponentType<P> = this.state.Panel;
-    return <Suspense fallback={null}><Panel {...this.props.panelProps} /></Suspense>;
+    const Panel = this.props.panel.Panel;
+    const loadingFallback = (
+      <div className="v2-result-overlay v2-handoff-overlay" onPointerDown={e => e.stopPropagation()}>
+        <LazyFallbackWatcher onChange={this.setLoadingBlocked} />
+        <div className="v2-handoff-card v2-lazy-loading-card" role="status" aria-live="polite">
+          <h2 className="v2-handoff-title">正在加载离线面板…</h2>
+          <p className="v2-lazy-loading-copy">弱网环境下首次载入可能需要几秒，也可随时返回首页。</p>
+          <div className="v2-result-actions-pair">
+            <button type="button" className="v2-secondary-btn" onClick={this.props.onHome}>返回首页</button>
+          </div>
+        </div>
+      </div>
+    );
+    return <Suspense fallback={loadingFallback}><Panel {...this.props.panelProps} /></Suspense>;
   }
 }
 
 function DispatchHub(props: DispatchHubProps & { onBackHome: () => void }) {
-  return <LazyPanelErrorBoundary panelProps={props} onHome={props.onBackHome}
-    load={async () => ({ default: (await import('./DispatchHub')).DispatchHub })} />;
+  return <LazyPanelErrorBoundary panel={hubPanel} panelProps={props} onHome={props.onBackHome} />;
 }
 
 function OvercontrolRunIntermission(props: OvercontrolRunIntermissionProps & { onSaveAndReturnHome: () => void }) {
-  return <LazyPanelErrorBoundary panelProps={props} onHome={props.onSaveAndReturnHome}
-    load={async () => ({ default: (await import('./OvercontrolRunIntermission')).OvercontrolRunIntermission })} />;
+  return <LazyPanelErrorBoundary panel={intermissionPanel} panelProps={props} onHome={props.onSaveAndReturnHome} />;
 }
 
-function V2DebugOverlay({ onHome, ...props }: V2DebugOverlayProps & { onHome: () => void }) {
+function V2DebugOverlay({
+  onHome,
+  onBlockingChange,
+  ...props
+}: V2DebugOverlayProps & { onHome: () => void; onBlockingChange?: (blocked: boolean) => void }) {
   if (!props.debugEnabled && !props.showFps && !props.drawerOpen) return null;
-  return <LazyPanelErrorBoundary panelProps={props} onHome={onHome}
-    load={async () => ({ default: (await import('./V2DebugOverlay')).V2DebugOverlay })} />;
+  return (
+    <LazyPanelErrorBoundary
+      panel={debugPanel}
+      panelProps={props}
+      onHome={onHome}
+      onBlockingChange={onBlockingChange}
+    />
+  );
 }
 
 export function BattleMessages({ banner, subtitle }: {
@@ -492,7 +601,7 @@ export function PlaqueCertificate({ mp, hud, reply, onAccept }: {
         <div><div className="v2-result-eyebrow">OMNI // MUNICIPAL ARCHIVE</div>
           <h2 className="v2-result-title">《3-3 OMNI 托管结案证明》</h2>
         </div>
-        <b className="v2-rank-badge">RANK S+</b>
+        <b className="v2-rank-badge">RANK S</b>
       </div>
       <div className="v2-brief-stats">
         <span>战术得分<b>{hud.score}</b></span>
@@ -508,13 +617,203 @@ export function PlaqueCertificate({ mp, hud, reply, onAccept }: {
       </div>}
       <button type="button" className="v2-primary-btn v2-meta-fake-btn"
         onPointerDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); onAccept(); }}>
-        签收 S+ 永久休假
+        签收 S 级永久休假
       </button>
       {reply && <div className="v2-meta-quip-inline">{showExplicitGuide ? reply : '申请已受理，正在核对市民身份。'}</div>}
       {showExplicitGuide && <div className="v2-seal-guide" role="status">
         404 紧急通讯 · {mp.swipeUnlocked ? '瞄准红印，持续开火！' : `滑向${mp.sealX < 0 ? '左' : '右'}侧红印，轰碎牌匾！`}
       </div>}
       <small>签署即视作自愿永久移交手动操控权 · OMNI 市民条款第 99 条</small>
+    </section>
+  );
+}
+
+type MasterSwitchState = NonNullable<NonNullable<M1Snapshot['boss']>['masterSwitch']>;
+
+/**
+ * 3-3 实体红色总电闸主动下拉控件（H-01）：
+ * - 未归中对准时保持只读提示（pointer-events: none），不干扰画布横向走位；
+ * - 归中对准（alignedAtCenter）后解锁机械红闸拉杆，必须按住向下拉到底（或按 ↓ / 空格）才切断托管，中途松手弹簧回弹。
+ */
+export function MasterSwitchLever({ sw, onPull, onStep, onRelease }: {
+  sw: MasterSwitchState;
+  onPull: (progress: number, commit: boolean, ev?: Event) => void;
+  onStep?: (delta: number, ev?: Event) => void;
+  onRelease: (ev?: Event) => void;
+}) {
+  const drag = useRef<{ id: number; startY: number; captured: boolean; target?: HTMLDivElement | null } | null>(null);
+  const onReleaseRef = useRef(onRelease);
+  onReleaseRef.current = onRelease;
+  const pulledRef = useRef(sw.pulled);
+  pulledRef.current = sw.pulled;
+  const directive = getMasterSwitchDirective(sw);
+  const ratio = Math.max(0, Math.min(1, sw.pullProgress));
+  const pct = Math.round(ratio * 100);
+
+  // 失去归中或已完成拉闸时立即清空拖拽引用，杜绝重新归中后旧指针残留误拉（P1-02）
+  useEffect(() => {
+    if (!sw.alignedAtCenter || sw.pulled) {
+      drag.current = null;
+    }
+  }, [sw.alignedAtCenter, sw.pulled]);
+
+  // 仅在窗口失焦、切后台、全局 Escape/ArrowUp 撤销或控件真正卸载时取消未完成拉闸，严禁随父组件 HUD 刷新误中断跨帧拖拽（P0-R2-01 / P1-R3-01）
+  useEffect(() => {
+    const releaseDragCapture = () => {
+      const active = drag.current;
+      drag.current = null;
+      if (active?.captured && active.target) {
+        try {
+          active.target.releasePointerCapture(active.id);
+        } catch {
+          // ignore
+        }
+      }
+    };
+    const clear = () => {
+      releaseDragCapture();
+      // 不依赖 React 已提交的 pullProgressRef：即使键盘队列尚未刷新到 HUD，失焦也立即通知引擎同步清空未消费步进（P1-R3-01）
+      if (!pulledRef.current) onReleaseRef.current();
+    };
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && document.hidden) clear();
+    };
+    const onWindowKeyDown = (ev: KeyboardEvent) => {
+      if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      if ((ev.key === 'Escape' || ev.key === 'ArrowUp') && drag.current) {
+        releaseDragCapture();
+        if (!pulledRef.current) onReleaseRef.current();
+      }
+    };
+    window.addEventListener?.('blur', clear);
+    window.addEventListener?.('pagehide', clear);
+    window.addEventListener?.('keydown', onWindowKeyDown as EventListener);
+    document?.addEventListener?.('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener?.('blur', clear);
+      window.removeEventListener?.('pagehide', clear);
+      window.removeEventListener?.('keydown', onWindowKeyDown as EventListener);
+      document?.removeEventListener?.('visibilitychange', onVisibility);
+      const hadDrag = drag.current !== null;
+      releaseDragCapture();
+      if (hadDrag && !pulledRef.current) onReleaseRef.current();
+    };
+  }, []);
+
+  if (!sw.alignedAtCenter) {
+    return (
+      <div className="v2-master-switch-cue" role="status">
+        <em>MANUAL OVERRIDE // PHYSICAL MASTER SWITCH</em>
+        <strong>{directive.cueText}</strong>
+      </div>
+    );
+  }
+
+  const cancelPull = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!drag.current || drag.current.id !== e.pointerId) return;
+    drag.current = null;
+    if (!sw.pulled) onRelease(e.nativeEvent);
+  };
+
+  return (
+    <section className="v2-master-switch-console">
+      <div className="v2-master-switch-cue is-locked" role="status">
+        <em>MANUAL OVERRIDE // PHYSICAL MASTER SWITCH</em>
+        <strong>{directive.cueText}</strong>
+      </div>
+      <div
+        className={`v2-master-switch-lever${sw.phase === 'pulling' ? ' is-pulling' : ''}`}
+        role="slider"
+        tabIndex={0}
+        aria-orientation="vertical"
+        aria-label="实体红色总电闸拉杆，向下拉到底切断 OMNI 托管"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={pct}
+        style={{ '--pull': `${pct}%`, '--pull-ratio': String(ratio) } as React.CSSProperties}
+        onPointerDown={e => {
+          if (!e.isPrimary || e.button !== 0 || sw.pulled || !sw.alignedAtCenter) return;
+          e.stopPropagation();
+          let captured = false;
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+            captured = true;
+          } catch {
+            // 兼容合成指针环境
+          }
+          drag.current = { id: e.pointerId, startY: e.clientY, captured, target: e.currentTarget };
+          onPull(Math.max(0.06, sw.pullProgress), false, e.nativeEvent);
+        }}
+        onPointerMove={e => {
+          const active = drag.current;
+          if (!active || active.id !== e.pointerId || sw.pulled || !sw.alignedAtCenter) return;
+          // 鼠标左键已松开时绝不以悬停移动推进拉闸（P1-02）
+          if (e.pointerType === 'mouse' && (e.buttons & 1) === 0) {
+            cancelPull(e);
+            return;
+          }
+          e.stopPropagation();
+          const nextRatio = Math.max(0, Math.min(1, (e.clientY - active.startY) / 88));
+          if (nextRatio >= 1) {
+            drag.current = null;
+            onPull(1, true, e.nativeEvent);
+          } else {
+            onPull(Math.max(0.06, nextRatio), false, e.nativeEvent);
+          }
+        }}
+        onPointerUp={e => {
+          const active = drag.current;
+          if (!active || active.id !== e.pointerId) return;
+          e.stopPropagation();
+          drag.current = null;
+          if (sw.pulled || !sw.alignedAtCenter) return;
+          const finalRatio = Math.max(0, Math.min(1, (e.clientY - active.startY) / 88));
+          if (finalRatio >= 1) onPull(1, true, e.nativeEvent);
+          else onRelease(e.nativeEvent);
+        }}
+        onPointerCancel={cancelPull}
+        onLostPointerCapture={cancelPull}
+        onPointerLeave={e => {
+          const active = drag.current;
+          if (active && active.id === e.pointerId && !active.captured) cancelPull(e);
+        }}
+        onKeyDown={e => {
+          if (e.ctrlKey || e.metaKey || e.altKey) return;
+          if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S' || e.key === ' ' || e.key === 'Enter') {
+            e.preventDefault();
+            e.stopPropagation();
+            if (onStep) {
+              onStep(0.36, e.nativeEvent);
+            } else {
+              const next = Math.min(1, sw.pullProgress + 0.36);
+              onPull(next, next >= 1, e.nativeEvent);
+            }
+          } else if (e.key === 'ArrowUp' || e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            const active = drag.current;
+            drag.current = null;
+            if (active?.captured) {
+              try {
+                e.currentTarget.releasePointerCapture(active.id);
+              } catch {
+                // ignore
+              }
+            }
+            // 不传时间戳，立即同步撤销未消费队列并复位，避免同帧旧拖拽/旧步进继续提交（P1-R3-01）
+            onRelease();
+          }
+        }}
+      >
+        <div className="v2-master-switch-rail" aria-hidden="true">
+          <i className="v2-master-switch-fill" />
+          <span className="v2-master-switch-handle">
+            <b>拉下总闸</b>
+            <em>{pct > 0 ? `${pct}%` : '▼ 下拉断电'}</em>
+          </span>
+        </div>
+        <small className="v2-master-switch-hint">松手会回弹 · 桌面端可按 ↓ 或空格</small>
+      </div>
     </section>
   );
 }
@@ -596,7 +895,20 @@ export function V2FirstSceneView() {
   const debugRunPreviewRef = useRef<OvercontrolRunState | null>(null);
   debugRunPreviewRef.current = debugRunPreview;
   const [runPersistenceState, setRunPersistenceState] = useState<CheckpointPersistenceState>('none');
-  const [runIntermissionOpen, setRunIntermissionOpen] = useState(false);
+  const [runIntermissionOpen, setRunIntermissionOpenRaw] = useState(false);
+  const [routeSubmitting, setRouteSubmitting] = useState(false);
+  const [debugLazyBlocked, setDebugLazyBlocked] = useState(false);
+  const runIntermissionOpenRef = useRef(false);
+  const runNavEpochRef = useRef(0);
+  const routeSubmittingRef = useRef(false);
+  const routeDeployPromiseRef = useRef<Promise<void> | null>(null);
+  const startRunInFlightRef = useRef<{ epoch: number; promise: Promise<void> } | null>(null);
+  const resumeRunInFlightRef = useRef<{ epoch: number; promise: Promise<void> } | null>(null);
+  const setRunIntermissionOpen = useCallback((open: boolean) => {
+    runIntermissionOpenRef.current = open;
+    if (!open) runNavEpochRef.current += 1;
+    setRunIntermissionOpenRaw(open);
+  }, []);
 
   const [victoryInfo, setVictoryInfo] = useState<SessionVictoryBanner | null>(null);
   const [defeatScrapEarned, setDefeatScrapEarned] = useState<number>(0);
@@ -625,6 +937,8 @@ export function V2FirstSceneView() {
   const [debugEnabled, setDebugEnabled] = useState(defaultDebugOn);
   const [showFps, setShowFps] = useState(defaultDebugOn);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const metricsNeeded = useRef(false);
+  metricsNeeded.current = debugEnabled || showFps || drawerOpen;
   const [muted, setMuted] = useState(false);
   const [audioUnlocked, setAudioUnlocked] = useState(false);
   const [metrics, setMetrics] = useState<V2RenderMetrics>(INITIAL_METRICS);
@@ -816,6 +1130,23 @@ export function V2FirstSceneView() {
   }, [updateSaveAndPersist, showDebugToast]);
 
   const endHomeDrive = useCallback(() => gameRef.current?.endHomeDrive(), []);
+  const backToHomeScreen = useCallback(() => {
+    runNavEpochRef.current += 1;
+    setReadyScreen('home');
+  }, []);
+  const openSettings = useCallback(() => {
+    runNavEpochRef.current += 1;
+    setSettingsOpen(true);
+  }, []);
+  const handleMasterSwitchPull = useCallback((progress: number, commit: boolean, ev?: Event) => {
+    gameRef.current?.setMasterSwitchPull(progress, commit, ev);
+  }, []);
+  const handleMasterSwitchStep = useCallback((delta: number, ev?: Event) => {
+    gameRef.current?.stepMasterSwitchPull(delta, ev);
+  }, []);
+  const handleMasterSwitchRelease = useCallback((ev?: Event) => {
+    gameRef.current?.releaseMasterSwitchPull(ev);
+  }, []);
   const handleDailyIntro = useCallback(() => gameRef.current?.playInterfaceVoice('daily_breach_intro'), []);
   const measureHomeStage = useCallback((bottom: number) => gameRef.current?.setHomeStageBottom(bottom), []);
 
@@ -842,6 +1173,7 @@ export function V2FirstSceneView() {
   useEffect(() => {
     if (!mountRef.current) return;
     let pulseTimer = 0;
+    let hubPreloadTimer = 0;
     const dismissBootSplash = () => {
       const splash = document.getElementById('oc-boot-splash');
       if (!splash || splash.classList.contains('is-done')) return;
@@ -878,9 +1210,16 @@ export function V2FirstSceneView() {
     const game = new PlayableFirstScene(mountRef.current, {
       initialSquadId: saveRef.current.selectedSquadId,
       initialStageId: saveRef.current.selectedStageId,
-      onFirstRender: dismissBootSplash,
+      onFirstRender: () => {
+        dismissBootSplash();
+        hubPreloadTimer = window.setTimeout(preloadDispatchHub, 350);
+      },
       onAudioUnlocked: (u) => setAudioUnlocked(u),
-      onMetrics: (nextMetrics) => setMetrics(nextMetrics),
+      metricsNeeded: () => metricsNeeded.current,
+      onMetrics: (nextMetrics) => {
+        if (!metricsNeeded.current) return;
+        setMetrics(nextMetrics);
+      },
       onRunStart: () => setRadioHistory([]),
       onSubtitle: (sub) => {
         setSubtitle(sub);
@@ -1134,6 +1473,7 @@ export function V2FirstSceneView() {
     return () => {
       window.removeEventListener('storage', handleStorageSync);
       window.clearTimeout(splashFallbackTimer);
+      window.clearTimeout(hubPreloadTimer);
       window.clearTimeout(pulseTimer);
       window.clearTimeout(logoTapRef.current.timer);
       window.clearInterval(cleanupTimer);
@@ -1143,6 +1483,14 @@ export function V2FirstSceneView() {
   }, [applyRunState, enqueueStorage]);
 
   const status = hud?.status ?? 'ready';
+  // 3-3 结案证明和解放演出仍在 playing 内运行，保留实时瞄准与演出。Debug 懒加载遮罩也同步暂停底层 3D（P2-05）。
+  const shouldPause3d = (status === 'ready' && readyScreen === 'hub') ||
+    settingsOpen || storyIntroOpen || runIntermissionOpen || Boolean(handoffState || handoffError) ||
+    debugLazyBlocked || status === 'paused' || status === 'choosing' || status === 'victory' || status === 'defeat';
+  useEffect(() => {
+    gameRef.current?.setRenderingPaused(shouldPause3d);
+  }, [shouldPause3d]);
+
   // 返回大厅、切队和跨页同步后，预览均跟随首页的待命小队。
   useEffect(() => {
     if (status === 'ready') gameRef.current?.setStartingSquad(save.selectedSquadId);
@@ -1254,6 +1602,7 @@ export function V2FirstSceneView() {
           : {}),
       });
       gameRef.current?.loadStage(cfg, true, ev, { preserveCriticalVoice });
+      runNavEpochRef.current += 1;
       activeDailyRef.current = null;
       debugRunPreviewRef.current = null;
       setDebugRunPreview(null);
@@ -1270,6 +1619,10 @@ export function V2FirstSceneView() {
     [clearBattleSession, openHandoff, updateSaveAndPersist],
   );
   deployCampaignRef.current = handleDeployCampaign;
+  const deployFromHub = useCallback<DispatchHubProps['onDeployCampaign']>(
+    (stageId, squadId, ascension, ev, opts) => handleDeployCampaign(stageId, squadId, ascension, ev, true, undefined, opts),
+    [handleDeployCampaign],
+  );
   quickDeployBlockedRef.current = Boolean(
     storyIntroOpen || settingsOpen || runIntermissionOpen || handoffState || handoffError || drawerOpen,
   );
@@ -1317,13 +1670,14 @@ export function V2FirstSceneView() {
     };
   }, [handoffState, handoffCountdownPaused, deployHandoff]);
 
-  const handleDeployDaily = useCallback((ev?: Event) => {
+  const handleDeployDaily = useCallback((ev?: Event, expectedDateUtc?: string) => {
     if (!saveRef.current.campaignFlags.endgameModesUnlocked) {
       setSaveWarning('通关 3-3 战役终局后才可解锁每日异常。');
       return;
     }
-    const daily = createDailyBreachDefinition();
+    const daily = createDailyBreachDefinition(expectedDateUtc);
     const frozenDailyCfg = snapshotRunConfig(daily.runConfig);
+    runNavEpochRef.current += 1;
     clearBattleSession();
     deployedModeRef.current = frozenDailyCfg.mode;
     activeDailyRef.current = {
@@ -1344,8 +1698,14 @@ export function V2FirstSceneView() {
   }, [clearBattleSession, openHandoff]);
 
   const handleStartOvercontrolRun = useCallback(
-    (squadId: PlayableSquadId, ascension: 0 | 1 | 2 | 3 | 4 | 5, ev?: Event, trialActOnly?: 'act1') =>
-      enqueueStorage(async () => {
+    (squadId: PlayableSquadId, ascension: 0 | 1 | 2 | 3 | 4 | 5, ev?: Event, trialActOnly?: 'act1') => {
+      // 在途新开事务仍在同一导航代次内时复用同一 Promise，避免双击连续递增 runGeneration（P1-R2-03）
+      if (startRunInFlightRef.current && startRunInFlightRef.current.epoch === runNavEpochRef.current) {
+        return startRunInFlightRef.current.promise;
+      }
+      const navEpoch = ++runNavEpochRef.current;
+      const pending = enqueueStorage(async () => {
+        if (navEpoch !== runNavEpochRef.current) return;
         activeDailyRef.current = null;
         debugRunPreviewRef.current = null;
         setDebugRunPreview(null);
@@ -1361,6 +1721,8 @@ export function V2FirstSceneView() {
           expectedPrevRun: persistedRunRef.current,
         });
         if (started.ok || started.conflict) applyRunState(started);
+        // 异步落盘期间若玩家已返回中枢/首页、打开设置、放弃本局或切入预览，仅保留已同步存档状态，不强行弹出整备页或开战（P1-11 / P1-R2-03）
+        if (navEpoch !== runNavEpochRef.current) return;
         if (!started.ok || !started.run) {
           if (started.warning) showDebugToast(started.warning, 2400);
           return;
@@ -1370,11 +1732,17 @@ export function V2FirstSceneView() {
           clearBattleSession();
           setRunIntermissionOpen(true);
         }
-      }),
-    [enqueueStorage, applyRunState, showDebugToast, clearBattleSession, deployRunNode, openHandoff],
+      }).finally(() => {
+        if (startRunInFlightRef.current?.promise === pending) startRunInFlightRef.current = null;
+      });
+      startRunInFlightRef.current = { epoch: navEpoch, promise: pending };
+      return pending;
+    },
+    [enqueueStorage, applyRunState, showDebugToast, clearBattleSession, deployRunNode, openHandoff, setRunIntermissionOpen],
   );
 
   const handleStartDebugOvercontrolRunPreview = useCallback(() => {
+    runNavEpochRef.current += 1;
     clearBattleSession();
     activeDailyRef.current = null;
     setVictoryInfo(null);
@@ -1385,17 +1753,23 @@ export function V2FirstSceneView() {
     debugRunPreviewRef.current = fresh;
     setDebugRunPreview(fresh);
     setRunIntermissionOpen(true);
-  }, [clearBattleSession, openHandoff]);
+  }, [clearBattleSession, openHandoff, setRunIntermissionOpen]);
 
   const handleResumeOvercontrolRun = useCallback(
-    (ev?: Event) =>
-      enqueueStorage(async () => {
+    (ev?: Event) => {
+      if (resumeRunInFlightRef.current && resumeRunInFlightRef.current.epoch === runNavEpochRef.current) {
+        return resumeRunInFlightRef.current.promise;
+      }
+      const navEpoch = ++runNavEpochRef.current;
+      const pending = enqueueStorage(async () => {
+        if (navEpoch !== runNavEpochRef.current) return;
         const synced = await resolveResumeOvercontrolRun(
           saveRef.current,
           activeRunRef.current,
           persistedRunRef.current,
         );
         applyRunState(synced);
+        if (navEpoch !== runNavEpochRef.current) return;
         if (synced.warning) showDebugToast(synced.warning, 2400);
         const run = synced.run;
         if (!run) return;
@@ -1408,25 +1782,34 @@ export function V2FirstSceneView() {
           clearBattleSession();
           setRunIntermissionOpen(true);
         }
-      }),
-    [enqueueStorage, applyRunState, showDebugToast, deployRunNode, clearBattleSession],
+      }).finally(() => {
+        if (resumeRunInFlightRef.current?.promise === pending) resumeRunInFlightRef.current = null;
+      });
+      resumeRunInFlightRef.current = { epoch: navEpoch, promise: pending };
+      return pending;
+    },
+    [enqueueStorage, applyRunState, showDebugToast, deployRunNode, clearBattleSession, setRunIntermissionOpen],
   );
 
-  const handleAbandonOvercontrolRun = useCallback(
-    () =>
-      enqueueStorage(async () => {
-        const res = await abandonAuthorizedOvercontrolRun(
-          saveRef.current,
-          activeRunRef.current,
-          undefined,
-          persistedRunRef.current,
-        );
-        if (res.abandoned) clearBattleSession();
-        applyRunState(res);
-        if (res.warning) showDebugToast(res.warning, 2400);
-      }),
-    [enqueueStorage, applyRunState, showDebugToast, clearBattleSession],
-  );
+  const handleAbandonOvercontrolRun = useCallback(() => {
+    // 放弃操作立刻作废任何在途续玩/新开/选路事务；若后续用户又切入预览或新战斗，旧放弃事务仅同步存档绝不清空新上下文（P1-R2-03 / P1-R3-03）
+    const navEpoch = ++runNavEpochRef.current;
+    return enqueueStorage(async () => {
+      const res = await abandonAuthorizedOvercontrolRun(
+        saveRef.current,
+        activeRunRef.current,
+        undefined,
+        persistedRunRef.current,
+      );
+      applyRunState(res);
+      if (navEpoch !== runNavEpochRef.current) return;
+      if (res.abandoned) {
+        clearBattleSession();
+        setRunIntermissionOpen(false);
+      }
+      if (res.warning) showDebugToast(res.warning, 2400);
+    });
+  }, [enqueueStorage, applyRunState, showDebugToast, clearBattleSession, setRunIntermissionOpen]);
 
   const handleMitigatePatch = useCallback(
     () =>
@@ -1485,38 +1868,66 @@ export function V2FirstSceneView() {
   );
 
   const handleSelectRouteAndDeploy = useCallback(
-    (stageId: StageId, ev?: Event) =>
-      enqueueStorage(async () => {
-        const target = debugRunPreviewRef.current ?? activeRunRef.current;
-        const isDebug = Boolean(debugRunPreviewRef.current);
-        if (!target) return;
-        if (isDebug) {
-          try {
-            const next = selectRunRoute(target, stageId);
-            clearBattleSession();
-            debugRunPreviewRef.current = next;
-            setDebugRunPreview(next);
-            setRunIntermissionOpen(false);
-            gameRef.current?.loadStage(buildRunConfig(next), true, ev, { debugTainted: true });
-          } catch {
-            // ignore
+    (stageId: StageId, ev?: Event) => {
+      if (!runIntermissionOpenRef.current) return Promise.resolve();
+      // 同一节点选路落盘期间双击直接复用在途事务，绝不撤销已开始写入的有效部署（P1-10）
+      if (routeSubmittingRef.current && routeDeployPromiseRef.current) {
+        return routeDeployPromiseRef.current;
+      }
+      const navEpoch = runNavEpochRef.current;
+      routeSubmittingRef.current = true;
+      setRouteSubmitting(true);
+      const pending = enqueueStorage(async () => {
+        try {
+          if (navEpoch !== runNavEpochRef.current || !runIntermissionOpenRef.current) return;
+          const target = debugRunPreviewRef.current ?? activeRunRef.current;
+          const isDebug = Boolean(debugRunPreviewRef.current);
+          if (!target) return;
+          if (isDebug) {
+            try {
+              const next = selectRunRoute(target, stageId);
+              clearBattleSession();
+              debugRunPreviewRef.current = next;
+              setDebugRunPreview(next);
+              setRunIntermissionOpen(false);
+              gameRef.current?.loadStage(buildRunConfig(next), true, ev, { debugTainted: true });
+            } catch {
+              // ignore
+            }
+            return;
           }
-          return;
+          const res = await advanceOvercontrolIntermissionStep(
+            saveRef.current,
+            target,
+            { kind: 'select_route', stageId },
+            undefined,
+            persistedRunRef.current,
+          );
+          applyRunState(res);
+          // 异步存储返回前若玩家已离场或切入 Debug 预览，保护已写入状态并跳过过期部署（M-08 / P1-11）
+          if (
+            navEpoch === runNavEpochRef.current &&
+            runIntermissionOpenRef.current &&
+            !debugRunPreviewRef.current &&
+            res.ok &&
+            res.nextRun
+          ) {
+            deployRunNode(res.nextRun, res.confirmedRun, ev);
+          }
+        } finally {
+          routeSubmittingRef.current = false;
+          routeDeployPromiseRef.current = null;
+          setRouteSubmitting(false);
         }
-        const res = await advanceOvercontrolIntermissionStep(
-          saveRef.current,
-          target,
-          { kind: 'select_route', stageId },
-          undefined,
-          persistedRunRef.current,
-        );
-        applyRunState(res);
-        if (res.ok && res.nextRun) deployRunNode(res.nextRun, res.confirmedRun, ev);
-      }),
-    [enqueueStorage, applyRunState, deployRunNode, clearBattleSession],
+      });
+      routeDeployPromiseRef.current = pending;
+      return pending;
+    },
+    [enqueueStorage, applyRunState, deployRunNode, clearBattleSession, setRunIntermissionOpen],
   );
 
   const handleReturnToHub = useCallback(() => {
+    runNavEpochRef.current += 1;
     clearBattleSession();
     openHandoff(null);
     setHandoffError(null);
@@ -1526,9 +1937,10 @@ export function V2FirstSceneView() {
     setSettingsOpen(false);
     setReadyScreen('hub');
     gameRef.current?.returnToHub({ preserveCriticalVoice: true });
-  }, [clearBattleSession, openHandoff]);
+  }, [clearBattleSession, openHandoff, setRunIntermissionOpen]);
 
   const handleReturnToHome = useCallback(() => {
+    runNavEpochRef.current += 1;
     clearBattleSession();
     openHandoff(null);
     setHandoffError(null);
@@ -1538,7 +1950,7 @@ export function V2FirstSceneView() {
     setSettingsOpen(false);
     setReadyScreen('home');
     gameRef.current?.returnToHub({ preserveCriticalVoice: true });
-  }, [clearBattleSession, openHandoff]);
+  }, [clearBattleSession, openHandoff, setRunIntermissionOpen]);
 
   const handleFinishStoryIntro = useCallback(() => {
     setStoryIntroOpen(false);
@@ -1565,6 +1977,7 @@ export function V2FirstSceneView() {
   );
 
   const handleClearAllSaves = useCallback(() => {
+    runNavEpochRef.current += 1;
     void enqueueStorage(async () => {
       const res = await clearAllSaveData(saveRef.current);
       if (!res.cleared || !res.persisted) {
@@ -2001,7 +2414,7 @@ export function V2FirstSceneView() {
                 )}
               </span>
             )}
-            {hud.rockBoostTimer > 0 && <span>增伤</span>}
+            {(hud.rockBoostTimer > 0 || hud.moduleBoostTimer > 0) && <span>增伤</span>}
             <button type="button" aria-label="暂停并查看武装状态" onClick={e => gameRef.current?.togglePause(e.nativeEvent)}>
               <svg viewBox="0 0 16 16" aria-hidden="true" fill="currentColor">
                 <path d="M8 0 16 4 8 8 0 4zm-6 7 6 3 6-3 2 1-8 4-8-4zm0 4 6 3 6-3 2 1-8 4-8-4z" />
@@ -2082,10 +2495,12 @@ export function V2FirstSceneView() {
         )}
 
         {boss?.active && status === 'playing' && boss.masterSwitch?.active && !boss.masterSwitch.pulled ? (
-          <div className="v2-master-switch-cue" role="status">
-            <em>MANUAL OVERRIDE // PHYSICAL MASTER SWITCH</em>
-            <strong>{getMasterSwitchDirective(boss.masterSwitch).cueText}</strong>
-          </div>
+          <MasterSwitchLever
+            sw={boss.masterSwitch}
+            onPull={handleMasterSwitchPull}
+            onStep={handleMasterSwitchStep}
+            onRelease={handleMasterSwitchRelease}
+          />
         ) : null}
 
         {hud?.carryOverBadge && !hud.stageFormat.hasMechanicMeter && status === 'playing' && !boss?.active ? (
@@ -2167,7 +2582,7 @@ export function V2FirstSceneView() {
                     ? boss.bossKind === 'volt02'
                       ? '外壳崩裂 · 全桥面超频雷暴泄洪'
                       : boss.bossKind === 'omni99'
-                        ? '外壳粉碎 · 亲手归中撞下实体红总闸'
+                        ? '外壳粉碎 · 归中对准并拉下实体红总闸'
                         : '外甲炸飞 · 双联高压轨道炮上线'
                     : stageDef.liberationSubline}
             </strong>
@@ -2228,14 +2643,16 @@ export function V2FirstSceneView() {
           onQuickDeploy={handleDeployCampaign}
           onResumeOvercontrolRun={handleResumeOvercontrolRun}
           onOpenHub={() => {
+            runNavEpochRef.current += 1;
             setHubInitialTab('campaign');
             setReadyScreen('hub');
           }}
           onOpenWorkshop={() => {
+            runNavEpochRef.current += 1;
             setHubInitialTab('workshop');
             setReadyScreen('hub');
           }}
-          onOpenSettings={() => setSettingsOpen(true)}
+          onOpenSettings={openSettings}
           onToggleMute={handleToggleMute}
         />
       ) : null}
@@ -2253,9 +2670,7 @@ export function V2FirstSceneView() {
           onSelectStage={handleSelectStage}
           onSelectSquad={handleSelectSquad}
           onSelectAscension={handleSelectAscension}
-          onDeployCampaign={(stageId, squadId, ascension, ev, opts) =>
-            handleDeployCampaign(stageId, squadId, ascension, ev, true, undefined, opts)
-          }
+          onDeployCampaign={deployFromHub}
           onReconcileCampaignWorkshop={handleReconcileCampaignWorkshop}
           onResetCampaignProgression={handleResetCampaignProgression}
           onPurchaseWorkshop={handlePurchaseWorkshop}
@@ -2267,8 +2682,8 @@ export function V2FirstSceneView() {
           onDeployDaily={handleDeployDaily}
           onDailyIntro={handleDailyIntro}
           onLogoTap={handleLogoTap}
-          onBackHome={() => setReadyScreen('home')}
-          onOpenSettings={() => setSettingsOpen(true)}
+          onBackHome={backToHomeScreen}
+          onOpenSettings={openSettings}
         />
       ) : null}
 
@@ -2300,6 +2715,7 @@ export function V2FirstSceneView() {
           run={displayedRun}
           ultimateModChoices={ultimateModChoices}
           isDebugPreview={Boolean(debugRunPreview)}
+          submitting={routeSubmitting}
           persistenceState={runPersistenceState}
           saveWarning={saveWarning}
           onMitigatePatch={handleMitigatePatch}
@@ -2310,11 +2726,14 @@ export function V2FirstSceneView() {
         />
       ) : null}
 
-      {/* 弹窗态（检查站 / 暂停 / 结算）独立顶部悬浮语音条：彻底脱离弹窗 flex 文档流，语音开关与换句绝不挤压或改变弹窗高度 */}
+      {/* 弹窗态（检查站 / 暂停 / 结算）独立顶部悬浮语音条：彻底脱离弹窗 flex 文档流，首页待机态下移避开顶部操作栏 */}
       {subtitle &&
       (status === 'choosing' || status === 'paused' || status === 'victory' || status === 'defeat' ||
         (status === 'ready' && !subtitle.id.startsWith('lobby_') && !storyIntroOpen && !settingsOpen)) ? (
-        <div className="v2-modal-radio-float" aria-live="polite">
+        <div
+          className={`v2-modal-radio-float${status === 'ready' && readyScreen === 'home' ? ' is-below-topbar' : ''}`}
+          aria-live="polite"
+        >
           <div className={`v2-radio-sub is-${subtitle.speaker}`} role="status">
             <div className="v2-radio-avatar">
               <img src={portraitForSpeaker(subtitle.speaker)} alt={subtitle.speakerName} />
@@ -2338,10 +2757,26 @@ export function V2FirstSceneView() {
             </div>
             <div className="v2-protocol-list">
               {([
-                ['equip', 'amber', 'SWAP WEAPON', '换装主武器', crate.weaponId === 'overload_gatling'
-                  ? '临时装备过载电弧炮 20 秒' : '换上' + FORMAL_WEAPON_MAP[crate.weaponId].label],
-                ['extract_module', 'cyan', 'WELD MODULE', '提取模块 · 保留现武器', WEAPON_MODULES[crate.moduleId] +
-                  (hud.weaponModules.includes(crate.moduleId) ? '（已安装，效果不叠加）' : '')],
+                [
+                  'equip',
+                  'amber',
+                  crate.weaponId === hud.weaponId && crate.weaponId !== 'overload_gatling' ? 'OVERCLOCK WEAPON' : 'SWAP WEAPON',
+                  crate.weaponId === hud.weaponId && crate.weaponId !== 'overload_gatling' ? '超频当前武器' : '换装主武器',
+                  crate.weaponId === 'overload_gatling'
+                    ? '临时装备过载电弧炮 20 秒'
+                    : crate.weaponId === hud.weaponId
+                      ? `保留${FORMAL_WEAPON_MAP[crate.weaponId].label}并进入 20 秒全火力过载`
+                      : '换上' + FORMAL_WEAPON_MAP[crate.weaponId].label,
+                ],
+                [
+                  'extract_module',
+                  'cyan',
+                  hud.weaponModules.includes(crate.moduleId) ? 'OVERCLOCK MOD' : 'WELD MODULE',
+                  hud.weaponModules.includes(crate.moduleId) ? '过载该模块 · 保留现武器' : '提取模块 · 保留现武器',
+                  hud.weaponModules.includes(crate.moduleId)
+                    ? '已安装该模块 · 改为超频 12 秒 + 增伤 12 秒 + 护盾 +1'
+                    : WEAPON_MODULES[crate.moduleId],
+                ],
                 ['salvage', 'orange', 'FIELD SALVAGE', '拆解强化', '队员 +2 · 离网护盾 +1 · 超频 10 秒'],
               ] as const).map(([choice, accent, tag, title, detail]) => (
                 <button key={choice} type="button" className={`v2-protocol-card v2-crate is-accent-${accent}`}
@@ -2486,7 +2921,7 @@ export function V2FirstSceneView() {
                 >
                   重新开局
                 </button>
-                <button type="button" className="v2-secondary-btn" onClick={() => setSettingsOpen(true)}>
+                <button type="button" className="v2-secondary-btn" onClick={openSettings}>
                   系统设置
                 </button>
               </div>
@@ -2737,7 +3172,7 @@ export function V2FirstSceneView() {
                     同种子复仇
                   </button>
                 ) : null}
-                <button type="button" className="v2-secondary-btn" onClick={() => setSettingsOpen(true)}>
+                <button type="button" className="v2-secondary-btn" onClick={openSettings}>
                   系统设置
                 </button>
               </div>
@@ -2903,8 +3338,10 @@ export function V2FirstSceneView() {
           setDebugEnabled(false);
           setShowFps(false);
           setDrawerOpen(false);
+          setDebugLazyBlocked(false);
           handleReturnToHome();
         }}
+        onBlockingChange={setDebugLazyBlocked}
         debugEnabled={debugEnabled}
         showFps={showFps}
         drawerOpen={drawerOpen}

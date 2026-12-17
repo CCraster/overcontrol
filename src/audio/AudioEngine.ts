@@ -897,8 +897,8 @@ export class AudioEngine {
 
   setIntensity(level: MusicIntensity): void {
     this.desiredIntensity = level;
-    if (level === 'map') this.setDramaticSilence(false);
-    else if (this.ctx) {
+    if (level !== 'boss2') this.setDramaticSilence(false);
+    if (level !== 'map' && this.ctx) {
       this.preloadCombatAssets();
       if (level === 'boss2') this.preloadBossAssets();
     }
@@ -1125,6 +1125,42 @@ export class AudioEngine {
   }
 
   /**
+   * 终局状态跃迁时立即撤销已失去行为意义的过期语音（M-03）：
+   * 例如击碎假牌匾后立即打断劝说接受牌匾的旧广播，拉下总闸后立即收口拉闸指引，保留过渡留白与新阶段演出。
+   */
+  cancelOutdatedVoices(ids: readonly string[]): void {
+    if (this.disposed || ids.length === 0) return;
+    const outdated = new Set(ids);
+    this.storyVoiceQueue = this.storyVoiceQueue.filter((id) => !outdated.has(id));
+    if (this.pendingTutorial && outdated.has(this.pendingTutorial.id)) {
+      this.pendingTutorial = null;
+    }
+    if (this.activeVoiceLineId && outdated.has(this.activeVoiceLineId)) {
+      this.voicePlayToken += 1;
+      this.pendingVoicePlayback = null;
+      this.stopActiveVoice();
+      this.activeVoiceLineId = null;
+      this.activeVoiceTier = null;
+      this.activeVoiceStartedAt = 0;
+      this.activeVoiceOffsetSec = 0;
+      this.activeVoiceDurationSec = 0;
+      this.voiceState = 'idle';
+      this.currentSubtitlePriority = -1;
+      this.currentSubtitleUntil = 0;
+      if (typeof window !== 'undefined') {
+        window.clearTimeout(this.subtitleClearTimer);
+      }
+      const nextStory = this.storyVoiceQueue.shift();
+      if (nextStory) {
+        this.playVoiceNow(nextStory, 'story');
+      } else {
+        this.setVoiceDuck(false);
+        this.onSubtitle?.(null);
+      }
+    }
+  }
+
+  /**
    * 重置非关键语音通道（R2-P1-06）：
    * - 关键剧情结语默认由 AudioEngine 统一保播至自然 onended（含返回大厅、再部署、重开、进连闯与跨幕）；
    * - 仅当用户主动静音、主动跳过或销毁引擎时传入 forceStopAll: true（或显式 preserveCriticalStory: false）才中断关键结语。
@@ -1204,6 +1240,13 @@ export class AudioEngine {
   triggerVoice(lineId: string, openingTutorial = false): boolean {
     const line = VOICE_MAP[lineId];
     if (!line || this.disposed) return false;
+    if (lineId === 'omni99_plaque_broken') {
+      this.cancelOutdatedVoices(['omni99_boss_entry', 'omni99_plaque_offer']);
+    } else if (lineId === 'omni99_switch_open') {
+      this.cancelOutdatedVoices(['omni99_boss_entry', 'omni99_plaque_offer', 'omni99_plaque_broken']);
+    } else if (lineId === 'omni99_epilogue') {
+      this.cancelOutdatedVoices(['omni99_boss_entry', 'omni99_plaque_offer', 'omni99_plaque_broken', 'omni99_switch_open']);
+    }
     const tier = getVoiceTier(lineId);
     const last = this.voiceCooldowns.get(lineId) ?? -Infinity;
     if (Date.now() - last < (tier === 'story' ? 1200 : line.cooldownSec * 1000)) return false;
@@ -1775,9 +1818,11 @@ export class AudioEngine {
         this.playBufferSfx('sfx_ally_relay', { gain: 0.96 });
         this.vibrate([16, 14, 24]);
       } else if (ev.type === 'meta_plaque_shattered') {
+        this.cancelOutdatedVoices(['omni99_boss_entry', 'omni99_plaque_offer']);
         this.playBufferSfx('sfx_plaque_smash', { gain: 1.0 });
         this.vibrate([32, 20, 48]);
       } else if (ev.type === 'master_switch_pulled') {
+        this.cancelOutdatedVoices(['omni99_boss_entry', 'omni99_plaque_offer', 'omni99_plaque_broken', 'omni99_switch_open']);
         this.playBufferSfx('sfx_master_switch', { priority: true, gain: 1, rate: 0.84 });
         this.vibrate([36, 22, 60]);
       } else if (ev.type === 'patch_pushed') {

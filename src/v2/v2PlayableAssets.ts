@@ -28,7 +28,7 @@ import type { SimEvent } from '../engine/types';
 import { GeometryBatcher, type V2MaterialKey, type V2Materials } from './v2Models';
 import { createHologramGateMaterial, createTacticalWarningMaterial, updateTacticalWarning } from './v2Shaders';
 import { createHd2dSpriteMaterial, createInstancedHd2dSpriteMaterial, type Hd2dSpritePack } from './v2Hd2d';
-import { createGateDigitBadgeTexture, createGateTypographyTexture } from './v2Textures';
+import { createComicPuffTexture, createGateDigitBadgeTexture, createGateTypographyTexture } from './v2Textures';
 
 const TILE_BAYS = 3;
 const BAY_LEN = 8.8;
@@ -1546,12 +1546,137 @@ export function createDynamicTurretPool(mats: V2Materials): DynamicTurretPool {
   return { group, sync, dispose };
 }
 
+/** 尘团记录喷出时的位置，转向后留在原车道。短火花复用小队拖尾的剩余实例。 */
+function createSquadHoverDust(group: THREE.Group, trail: MovingParts) {
+  const capacity = 16;
+  const geometry = new THREE.PlaneGeometry();
+  const opacity = new THREE.InstancedBufferAttribute(new Float32Array(capacity), 1);
+  geometry.setAttribute('aOpacity', opacity.setUsage(THREE.DynamicDrawUsage));
+  const puff = { value: null as THREE.CanvasTexture | null };
+  const tint = new THREE.Color();
+  const material = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, toneMapped: false,
+    uniforms: { uPuff: puff, uTint: { value: tint } },
+    vertexShader: `
+      attribute float aOpacity;
+      varying vec2 vUv;
+      varying float vOpacity;
+      void main() {
+        vUv = uv;
+        vOpacity = aOpacity;
+        gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.);
+      }`,
+    fragmentShader: `
+      uniform sampler2D uPuff;
+      uniform vec3 uTint;
+      varying vec2 vUv;
+      varying float vOpacity;
+      void main() {
+        vec4 cloud = texture2D(uPuff, vUv);
+        gl_FragColor = vec4(cloud.rgb * uTint, cloud.a * vOpacity);
+      }`,
+  });
+  const dust = new THREE.InstancedMesh(geometry, material, capacity);
+  dust.name = 'SquadHoverDust';
+  dust.count = 0;
+  dust.visible = dust.frustumCulled = false;
+  dust.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  group.add(dust);
+  const slots = Array.from({ length: capacity }, () => ({ x: 0, z: 0, side: 0, age: 1 }));
+  const transform = new THREE.Object3D();
+  let cursor = 0;
+  let cooldown = 0;
+  let prevX = 0;
+  let prevVelocity = 0;
+  let prevFlash = 0;
+  let wasPlaying = false;
+
+  function texture() {
+    return puff.value ??= createComicPuffTexture();
+  }
+
+  function sync(dt: number, x: number, lean: number, flash: number, playing: boolean,
+    enabled: boolean, squad: PlayableSquadId, switched: boolean) {
+    if (switched || playing !== wasPlaying || !enabled) {
+      // 切队、出击和机甲转换直接重定位，前后坐标差不能当作一次滑步。
+      if (dust.visible) for (const slot of slots) slot.age = 1;
+      dust.visible = false;
+      dust.count = 0;
+      cooldown = prevVelocity = prevFlash = 0;
+      prevX = x;
+      wasPlaying = playing;
+      if (switched) tint.set(squad === 'engineers' ? '#ffe4c5' : squad === 'couriers' ? '#baf7ff' : '#e5e2ff');
+      if (!enabled) return;
+    }
+    const velocity = dt > 0 ? (x - prevX) / dt : 0;
+    const sliding = Math.abs(velocity) > 0.8 || Math.abs(lean) > 0.08 || flash > 0.2;
+    const burst = (flash > 0.65 && prevFlash <= 0.65) || velocity * prevVelocity < -1;
+    prevX = x;
+    prevVelocity = velocity;
+    prevFlash = flash;
+    cooldown = Math.max(0, cooldown - dt);
+    if (sliding && (burst || !cooldown)) {
+      const side = Math.abs(velocity) > 0.8 ? -Math.sign(velocity) : Math.sign(playing ? -lean : lean) || 1;
+      for (let i = 0; i < (burst ? 3 : 1); i++) {
+        const slot = slots[cursor++ % capacity];
+        slot.side = i === 2 ? -side : side;
+        slot.x = x + slot.side * (i === 1 ? 0.92 : 0.39);
+        slot.z = PLAYER_Z + (i === 1 ? 1.04 : 0.48);
+        slot.age = 0;
+      }
+      cooldown = 0.075;
+    } else if (!dust.visible) return;
+
+    dust.count = 0;
+    let sparks = 0;
+    for (const slot of slots) {
+      if (slot.age >= 1) continue;
+      const { age, side } = slot;
+      const size = 0.38 + age * 0.82;
+      transform.position.set(slot.x + side * age * 0.57, 0.21 + age * 0.42, slot.z + age * 1.16);
+      transform.rotation.set(-0.28, 0, side * (age - 0.35));
+      transform.scale.set(size * 1.16, size, 1);
+      transform.updateMatrix();
+      opacity.setX(dust.count, 0.89 * (1 - age * age));
+      dust.setMatrixAt(dust.count++, transform.matrix);
+      if (age < 0.32 && sparks < 6) {
+        const color = squad === 'engineers' ? '#ffb234' : squad === 'couriers' ? '#72faff' : '#cfadff';
+        for (const sign of [-1, 1]) {
+          trail.add(color, slot.x + side * (0.12 + age * 1.65), 0.15 + age * (0.75 + sign * 0.42),
+            slot.z + age * 1.8, 0.32 - age, 0.035, 0.04, 0, -side * 0.52, side * sign * 0.44);
+          sparks++;
+        }
+      }
+      slot.age += dt / 0.46;
+    }
+    dust.visible = dust.count > 0;
+    if (dust.visible) {
+      texture();
+      dust.instanceMatrix.needsUpdate = opacity.needsUpdate = true;
+    }
+  }
+
+  return {
+    sync, texture,
+    dispose() {
+      dust.dispose();
+      geometry.dispose();
+      material.dispose();
+      puff.value?.dispose();
+    },
+  };
+}
+
 /**
  * 7. A1 离线工业磁浮滑板突击队（SQ-00 离线工程班 1~7 人编队）：
  * - 彻底摒弃抽帧僵硬走路腿，改用 100% 60 FPS 连续磁浮压弯物理 + 底部电青磁浮推进光环 + 弹性避震压扁拉伸 + 湿地面实时倒影！
  */
 export interface DynamicEngineerSquadRig {
   group: THREE.Group;
+  /** 战斗爆烟借用同一张漫画贴图，生命周期由小队管理。 */
+  readonly comicPuffTexture: THREE.Texture;
+  /** 按领队当前姿态计算首页试射枪口，阿驰的双枪按发射侧取点。 */
+  getMuzzlePosition: (side: number, out: THREE.Vector3) => void;
   triggerHurt: (ejectedCount: number, playerX: number, kind: DamageFeedbackKind, feedback?: CombatDamageFeedback) => void;
   sync: (
     time: number,
@@ -1570,6 +1695,7 @@ export interface DynamicEngineerSquadRig {
     critical?: number,
     pulse?: number,
     aegisCharges?: number,
+    reduced?: boolean,
   ) => void;
   setEnvironment: (liberationWarmth: number, fogColor: THREE.Color, time: number) => void;
   dispose: () => void;
@@ -1641,6 +1767,7 @@ export function createDynamicEngineerSquadRig(mats: V2Materials, hd2d: Hd2dSprit
   courier.name = 'CourierLead';
   group.add(electrician, courier);
   const trail = new MovingParts(group, 'SquadTrail', 16, new THREE.BoxGeometry(), true);
+  const hoverDust = createSquadHoverDust(group, trail);
   const gear = new MovingParts(group, 'SquadGear', 42, new THREE.BoxGeometry());
   const coils = new MovingParts(group, 'SquadCoils', 8, new THREE.TorusGeometry(1, 0.22, 5, 14), true);
   let lean = 0;
@@ -1868,13 +1995,15 @@ export function createDynamicEngineerSquadRig(mats: V2Materials, hd2d: Hd2dSprit
     critical = 0,
     pulse = 0,
     aegisCharges = 0,
+    reduced = false,
   ) => {
     const offsets = hasMech ? mechEscortOffsets : soloOffsets;
     const isLingGong = startingSquadId === 'electricians';
     const isAchiStart = startingSquadId === 'couriers';
     gear.begin();
     coils.begin();
-    if (previousSquad !== startingSquadId) {
+    const switched = previousSquad !== startingSquadId;
+    if (switched) {
       previousSquad = startingSquadId;
       lean = 0;
       roleArray.set(isLingGong ? [0, 3, 2, 1, 3] : isAchiStart ? [2, 0, 3, 2, 0] : [1, 2, 3, 0, 0]);
@@ -1917,7 +2046,7 @@ export function createDynamicEngineerSquadRig(mats: V2Materials, hd2d: Hd2dSprit
     courier.visible = active > 0 && isAchiStart && !hasMech;
     const leader = isAchiStart ? courier : electrician;
     trail.begin();
-    if (active && isPlaying && !hasMech) {
+    if (!reduced && active && !hasMech && (isPlaying || Math.abs(lean) > 0.035 || dashFlash > 0.06)) {
       const slide = Math.min(1, Math.abs(lean) * 3 + dashFlash);
       for (const side of [-1, 1]) {
         if (isAchiStart && slide > 0.1) {
@@ -1942,6 +2071,7 @@ export function createDynamicEngineerSquadRig(mats: V2Materials, hd2d: Hd2dSprit
         }
       }
     }
+    hoverDust.sync(dt, playerX, lean, dashFlash, isPlaying, active > 0 && !hasMech && !reduced, startingSquadId, switched);
     trail.end();
     leadMat.uniforms.uHitFlash.value = hitFlash;
     leadMat.uniforms.uTint.value.set(1 + hurtGlow, 1 - hurtGlow * 0.66, 1.14 - hurtGlow * 0.72);
@@ -2100,6 +2230,7 @@ export function createDynamicEngineerSquadRig(mats: V2Materials, hd2d: Hd2dSprit
 
   const dispose = () => {
     leadMat.dispose();
+    hoverDust.dispose();
     trail.dispose();
     gear.dispose();
     coils.dispose();
@@ -2127,7 +2258,21 @@ export function createDynamicEngineerSquadRig(mats: V2Materials, hd2d: Hd2dSprit
     shadowGeo.dispose();
   };
 
-  return { group, triggerHurt, sync, setEnvironment, dispose };
+  function getMuzzlePosition(side: number, out: THREE.Vector3) {
+    // 立绘枪管顶端相对左上角的位置。沿精灵法线稍向外移，避免闪光被枪身遮挡。
+    const dual = courier.visible;
+    const u = dual ? (side < 0 ? 0.36 : 0.66) : 0.65;
+    const v = dual ? (side < 0 ? 0.10 : 0.12) : electrician.visible ? 0.11 : 0.125;
+    out.set((u - 0.5) * spriteGeo.parameters.width, (0.955 - v) * spriteGeo.parameters.height, 0.045);
+    if (dual || electrician.visible) out.applyMatrix4(dual ? courier.matrix : electrician.matrix);
+    else {
+      squadInst.getMatrixAt(0, mBase);
+      out.applyMatrix4(mBase);
+    }
+    out.add(group.position);
+  }
+
+  return { group, get comicPuffTexture() { return hoverDust.texture(); }, getMuzzlePosition, triggerHurt, sync, setEnvironment, dispose };
 }
 
 /**
@@ -3550,7 +3695,9 @@ function drawPatrolScanner() {
   return map;
 }
 
-export function createHomeDioramaRig(mats: V2Materials, hd: Hd2dSpritePack): HomeDioramaRig {
+export function createHomeDioramaRig(
+  mats: V2Materials, hd: Hd2dSpritePack, getMuzzlePosition?: DynamicEngineerSquadRig['getMuzzlePosition'],
+): HomeDioramaRig {
   const group = new THREE.Group();
   group.name = 'HomeDiorama';
   const card = new THREE.PlaneGeometry(1, 1);
@@ -3607,6 +3754,64 @@ export function createHomeDioramaRig(mats: V2Materials, hd: Hd2dSpritePack): Hom
   const beam = new THREE.LineSegments(scanLines, beamMat);
   const fan = new THREE.LineSegments(scanLines, fanMat);
   owned.push(beamMat, fanMat);
+
+  // 光幕挂在原有轮廓下，共用瞄准变换、遮蔽状态和扫描相位。警戒时加速而不跳相位。
+  const scanPhase = { value: 0 };
+  const scanPower = { value: 1 };
+  function scanLight(parent: THREE.Object3D, name: string, geometry: THREE.BufferGeometry,
+    color: THREE.Color, intensity: string) {
+    const material = new THREE.ShaderMaterial({
+      uniforms: { uColor: { value: color }, uPhase: scanPhase, uPower: scanPower },
+      transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
+      side: THREE.DoubleSide, forceSinglePass: true, toneMapped: false,
+      vertexShader: `
+        varying vec3 vLocal, vNormal, vView;
+        void main() {
+          vLocal = position;
+          vNormal = normalMatrix * normal;
+          vec4 view = modelViewMatrix * vec4(position, 1.);
+          vView = -view.xyz;
+          gl_Position = projectionMatrix * view;
+        }`,
+      fragmentShader: `
+        uniform vec3 uColor;
+        uniform float uPhase, uPower;
+        varying vec3 vLocal, vNormal, vView;
+        void main() {
+          float depth = clamp(-vLocal.y, 0., 1.);
+          float band = smoothstep(.72, 1., cos(32. * depth - uPhase * 8.));
+          ${intensity}
+          gl_FragColor = vec4(uColor * uPower, alpha);
+        }`,
+    });
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.name = name;
+    mesh.layers.set(1);
+    parent.layers.set(1);
+    parent.add(mesh);
+    owned.push(geometry, material);
+  }
+  scanLight(beam, 'ScanCone', new THREE.ConeGeometry(1, 1, 20, 1, true).translate(0, -0.5, 0), beamMat.color, `
+    float facing = abs(dot(normalize(vNormal), normalize(vView)));
+    float core = pow(1. - depth, 3.);
+    float alpha = (.095 + .48 * core + .095 * band) * (1. - .65 * depth)
+      * smoothstep(.0, .52, facing);
+  `);
+  const curtain = new THREE.BufferGeometry();
+  curtain.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, -1, -1, 0, 1, -1, 0], 3));
+  scanLight(fan, 'ScanFan', curtain, new THREE.Color(2.45, 0.32, 0.09), `
+    float lateral = vLocal.x / max(.001, depth);
+    float sweep = 1. - smoothstep(.0, .28, abs(lateral - .85 * sin(3. * uPhase)));
+    float alpha = (.50 - .37 * depth + .11 * band + .32 * sweep)
+      * (1. - smoothstep(.68, 1., abs(lateral)));
+  `);
+  scanLight(target, 'ScanHalo', new THREE.CircleGeometry(1, 40).rotateX(-Math.PI / 2), beamMat.color, `
+    float r = length(vLocal.xz);
+    vec2 axis = vec2(cos(2.8 * uPhase), sin(2.8 * uPhase));
+    float sweep = smoothstep(.84, 1., dot(vLocal.xz, axis) / max(.001, r));
+    float alpha = .46 * (1. - smoothstep(.0, 1., r)) + .27 * sweep
+      + .34 * (1. - smoothstep(.0, .09, abs(r - .89)));
+  `);
   const shield = new THREE.Mesh(ring, light(mats.glowCyan.color, 0.46));
   const pulse = new THREE.Mesh(ring, light(mats.glowGold.color, 0.68));
   const rim = light(mats.glowRed.color, 0.46);
@@ -3648,7 +3853,13 @@ export function createHomeDioramaRig(mats: V2Materials, hd: Hd2dSpritePack): Hom
   const violet = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.82, 0.62, 2.8), toneMapped: false });
   const segments = 18;
   const lightning = practiceMesh('PracticeChain', new THREE.BoxGeometry(0.077, 0.077, 1), violet, capacity * segments);
-  const sparks = practiceMesh('PracticeSparks', new THREE.BoxGeometry(0.055, 0.3, 0.06), mats.glowWhite, 28);
+  // 两处命中各 14 枚火花，另留三条交叉亮线给最近一次枪口闪光。
+  const sparks = practiceMesh('PracticeSparks', new THREE.BoxGeometry(0.055, 0.3, 0.06), mats.glowWhite, 28 + 3);
+  sparks.layers.set(1);
+  const muzzle = new THREE.Vector3();
+  let muzzleSide = 1;
+  let muzzleAt = -Infinity;
+  let muzzleColor = mats.glowWeld.color;
   const effects = [rivet, tracer, blade, lightning, sparks];
   const reticle = new THREE.Mesh(new THREE.RingGeometry(0.52, 0.59, 8), mats.glowRed);
   reticle.name = 'PatrolAlarm';
@@ -3691,6 +3902,13 @@ export function createHomeDioramaRig(mats: V2Materials, hd: Hd2dSpritePack): Hom
       shot.start = t;
       shot.travel = travel;
       shot.origin.set(x + offset, 1.24, z - 0.46);
+      if (mesh !== blade) {
+        muzzleSide = Math.sign(offset);
+        getMuzzlePosition?.(muzzleSide, shot.origin);
+        muzzle.copy(shot.origin);
+        muzzleAt = t;
+        muzzleColor = mesh.material.color;
+      }
       shot.target = aimed;
       shot.mesh = mesh;
       shot.chain = chain;
@@ -3739,6 +3957,19 @@ export function createHomeDioramaRig(mats: V2Materials, hd: Hd2dSpritePack): Hom
 
   function drawShots(t: number) {
     for (const mesh of effects) mesh.count = 0;
+    const flash = 1 - (t - muzzleAt) / 0.09;
+    if (flash > 0) {
+      // 弹道起点在开火时固定，闪光在持续期间跟随滑行和后坐。
+      getMuzzlePosition?.(muzzleSide, muzzle);
+      spark.position.copy(muzzle);
+      for (let i = 0; i < 3; i++) {
+        spark.rotation.set(0, 0, i * Math.PI / 3);
+        spark.scale.set(1.6 * flash, (i ? 2 : 2.9) * flash, flash);
+        spark.updateMatrix();
+        sparks.setColorAt(sparks.count, muzzleColor);
+        sparks.setMatrixAt(sparks.count++, spark.matrix);
+      }
+    }
     for (const shot of shots) {
       if (!shot.active) continue;
       const progress = (t - shot.start) / shot.travel;
@@ -3795,6 +4026,7 @@ export function createHomeDioramaRig(mats: V2Materials, hd: Hd2dSpritePack): Hom
 
   function clearActMaps() {
     for (const shot of shots) shot.active = false;
+    muzzleAt = -Infinity;
     for (const target of targets) target.burstAt = target.lastHit = -Infinity;
     previousCourierTarget = undefined;
     radioAt = -Infinity;
@@ -3812,6 +4044,8 @@ export function createHomeDioramaRig(mats: V2Materials, hd: Hd2dSpritePack): Hom
     const radioAge = t - radioAt;
     const listening = 1 - THREE.MathUtils.smoothstep(radioAge, 0.85, 1.4);
     const alert = Math.max(listening, chase) * (1 - suppressed);
+    scanPhase.value += dt * (1 + alert * 1.4);
+    scanPower.value = (1 + alert * 0.75) * (1 - suppressed);
     radio.visible = radioAge < 0.65 && radioSquad !== 'engineers';
     if (radio.visible) {
       const coil = radioSquad === 'electricians';
@@ -3902,11 +4136,12 @@ export function createHomeDioramaRig(mats: V2Materials, hd: Hd2dSpritePack): Hom
     beam.scale.set(radius, direction.length(), radius);
     beam.quaternion.setFromUnitVectors(down, direction.normalize());
     beam.material.color.copy(glow.color);
-    beam.material.opacity = (0.32 + 0.16 * alert) * (1 - suppressed);
-    beam.visible = target.visible = suppressed < 0.75 && (!dam || alert > 0);
+    beam.material.opacity = ((dam ? 0.24 : 0.32) + 0.16 * alert) * (1 - suppressed);
+    beam.visible = target.visible = suppressed < 0.75;
     inner.visible = temple && target.visible;
     fan.visible = hub && suppressed < 0.75;
     if (hub) {
+      fanMat.opacity = (0.29 + 0.16 * alert) * (1 - suppressed);
       aim.set(
         THREE.MathUtils.lerp(rightX + Math.sin(t * 2.2) * 1.35, scanX, alert),
         0.08,

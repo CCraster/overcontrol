@@ -84,7 +84,11 @@ function play(stage: StageId, index: number) {
       } else sim.selectProtocol(s.checkpointTier === 1 ? core : synergy);
       s = sim.getSnapshot();
     }
-    sim.setTargetX(decideBlindV2Target(s, core, memory).x);
+    if (s.boss?.masterSwitch?.active && s.boss.masterSwitch.alignedAtCenter) {
+      sim.setMasterSwitchPull(1, true);
+    } else {
+      sim.setTargetX(decideBlindV2Target(s, core, memory).x);
+    }
     s = sim.step(dt).snapshot;
   }
   expect(s.status).toMatch(/^(victory|defeat)$/);

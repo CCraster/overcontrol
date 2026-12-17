@@ -1844,6 +1844,10 @@ html.ios-standalone .v2-viewport {
   pointer-events: none;
 }
 
+.v2-modal-radio-float.is-below-topbar {
+  top: calc(56px + var(--safe-top));
+}
+
 .v2-result-radio-slot {
   width: min(362px, 100%);
   flex-shrink: 0;
@@ -2715,8 +2719,7 @@ html.ios-standalone .v2-viewport {
   align-items: center;
   justify-content: center;
   padding: calc(10px + var(--safe-top)) 12px calc(14px + var(--safe-bottom));
-  background: radial-gradient(circle at 50% 24%, rgba(12, 18, 28, 0.45), rgba(8, 11, 18, 0.84) 78%);
-  backdrop-filter: blur(4px);
+  background: radial-gradient(circle at 50% 24%, #0c121cb8, #080b12ee 78%);
 }
 
 .v2-hub-shell {
@@ -3534,6 +3537,120 @@ html.ios-standalone .v2-viewport {
   margin-top: 2px;
 }
 
+.v2-master-switch-console {
+  position: relative;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.v2-master-switch-cue.is-locked {
+  border-left-color: #ffca2c;
+  background: linear-gradient(180deg, #2a1016, #160a0e);
+}
+
+.v2-master-switch-lever {
+  pointer-events: auto;
+  width: min(260px, 86%);
+  padding: 12px 14px 10px;
+  border: 3px solid #090c12;
+  border-radius: 10px;
+  background: linear-gradient(180deg, #242c39 0%, #141923 100%);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55), 4px 4px 0 #090c12;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
+}
+
+.v2-master-switch-lever.is-pulling {
+  cursor: grabbing;
+  border-color: #ffca2c;
+}
+
+.v2-master-switch-rail {
+  position: relative;
+  width: 136px;
+  height: 128px;
+  border: 3px solid #090c12;
+  border-radius: 8px;
+  background: repeating-linear-gradient(
+    180deg,
+    #11161f 0 12px,
+    #1a2230 12px 14px
+  );
+  overflow: hidden;
+  box-shadow: inset 0 4px 10px rgba(0, 0, 0, 0.72);
+}
+
+.v2-master-switch-fill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: var(--pull, 0%);
+  background: linear-gradient(180deg, rgba(255, 202, 44, 0.34), rgba(230, 57, 70, 0.72));
+  pointer-events: none;
+}
+
+.v2-master-switch-handle {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  top: calc(6px + (100% - 62px) * var(--pull-ratio, 0));
+  height: 50px;
+  border: 3px solid #090c12;
+  border-radius: 7px;
+  background: linear-gradient(180deg, #ff5666 0%, #d92338 56%, #9f1426 100%);
+  color: #fff9f5;
+  box-shadow: 0 4px 0 #090c12;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.v2-master-switch-handle b {
+  font-size: 14px;
+  font-weight: 950;
+  line-height: 1.1;
+  letter-spacing: 0.04em;
+}
+
+.v2-master-switch-handle em {
+  font-style: normal;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  font-weight: 900;
+  color: #ffe28a;
+  margin-top: 2px;
+}
+
+.v2-master-switch-hint {
+  font-size: 11px;
+  font-weight: 700;
+  color: #dce7f5;
+  text-align: center;
+  line-height: 1.35;
+}
+
+.v2-lazy-loading-card {
+  text-align: center;
+}
+
+.v2-lazy-loading-copy {
+  margin: 6px 0 14px;
+  font-size: 13px;
+  color: #c8d8ec;
+}
+
 /* P2-02 真实战损归因回执明细卡 */
 .v2-damage-telemetry-box {
   margin: 0 0 10px;
@@ -4108,9 +4225,13 @@ html.ios-standalone .v2-viewport {
 }
 
 .v2-home-start-btn span {
-  font-size: 16px;
+  font-size: clamp(13px, 4vw, 15.5px);
   font-weight: 950;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .v2-home-start-btn small {
@@ -4154,7 +4275,8 @@ html.ios-standalone .v2-viewport {
 }
 
 .v2-home-sec-btn small {
-  font-size: 10.5px;
+  font-size: clamp(9.5px, 2.7vw, 10.5px);
+  white-space: nowrap;
   font-weight: 800;
   color: #3c4d66;
 }
@@ -4193,9 +4315,9 @@ html.ios-standalone .v2-viewport {
   align-items: center;
   justify-content: center;
   padding: max(14px, env(safe-area-inset-top)) 14px max(16px, env(safe-area-inset-bottom));
-  background: rgba(7, 11, 18, 0.86);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background:
+    radial-gradient(#06091166 1px, transparent 1.2px) 0 0 / 5px 5px,
+    radial-gradient(circle at 50% 38%, #101c2cce, #070b12f5 80%);
 }
 
 .v2-notice-overlay {

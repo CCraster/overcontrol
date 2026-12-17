@@ -145,7 +145,7 @@ export function getStageDebugPhases(stageId: StageId): readonly DebugPhasePreset
       { id: 'encounter_p1', label: 'OMNI · P1 秩序重演', desc: '直达总控核心与伙伴接力', tone: 'accent' },
       { id: 'encounter_p2', label: 'OMNI · P2 假 S 牌匾', desc: '自动保送诱导牌匾与签字封印', tone: 'phase2' },
       { id: 'omni_rings', label: 'OMNI · P2 四重数据环', desc: '碎匾后四重旋转数据环射击', tone: 'phase2' },
-      { id: 'encounter_p3', label: 'OMNI · P3 实体总闸', desc: '归中撞下人类文明实体红总闸', tone: 'gold' },
+      { id: 'encounter_p3', label: 'OMNI · P3 实体总闸', desc: '归中对准并下拉人类文明实体红总闸', tone: 'gold' },
     );
   } else {
     list.push(

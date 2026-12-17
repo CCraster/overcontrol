@@ -439,7 +439,7 @@ export const VOICE_LINES = [
     id: 'omni99_switch_open',
     speaker: 'engineers',
     speakerName: '老周 · 离线工程班',
-    text: '外壳全碎了！正中间就是人类文明手动实体总电闸——滑到正中，亲手把它撞下来！',
+    text: '外壳全碎了！正中间就是人类文明手动实体总电闸——滑到正中，亲手把它拉下来！',
     priority: 10,
     cooldownSec: 6,
   },

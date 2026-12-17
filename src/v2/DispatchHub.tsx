@@ -1,6 +1,6 @@
 import type { CheckpointPersistenceState } from '../storage/saveStore';
-import { useEffect, useState } from 'react';
-import { createDailyBreachDefinition } from '../campaign/dailyChallenge';
+import { memo, useEffect, useMemo, useState } from 'react';
+import { createDailyBreachDefinition, formatUtcDateKey } from '../campaign/dailyChallenge';
 import {
   ACTS,
   ACT_MAP,
@@ -61,7 +61,7 @@ export interface DispatchHubProps {
   ) => void;
   onResumeOvercontrolRun: (ev?: Event) => void;
   onAbandonOvercontrolRun: () => void;
-  onDeployDaily: (ev?: Event) => void;
+  onDeployDaily: (ev?: Event, expectedDateUtc?: string) => void;
   onDailyIntro?: () => void;
   onLogoTap?: () => void;
   onBackHome?: () => void;
@@ -74,7 +74,7 @@ export interface DispatchHubProps {
  * - 支持三幕九关战役一键直发（首次默认 1-1、老档自动定位最新进度）、三小队切换、5 级机制型 Patch、
  *   「全城越权」6 节点跨幕连闯断点续玩与「每日异常」确定性挑战。
  */
-export function DispatchHub(props: DispatchHubProps) {
+export const DispatchHub = memo(function DispatchHub(props: DispatchHubProps) {
   const {
     save,
     activeRun,
@@ -115,7 +115,33 @@ export function DispatchHub(props: DispatchHubProps) {
   const actDef = ACT_MAP[viewedAct];
   const actStages = STAGES.filter((s) => s.actId === viewedAct);
   const currentStage = STAGE_MAP[selectedStageId] ?? STAGE_MAP['1-1'];
-  const dailyDef = createDailyBreachDefinition();
+  // 精确调度到下一个 UTC 零点自动刷新每日异常，并在前台恢复或点击出击时二次校验同日一致（P2-04 / P2-R2-03）
+  const [dateUtc, setDateUtc] = useState(() => formatUtcDateKey());
+  const [dailyDateRefreshedNotice, setDailyDateRefreshedNotice] = useState<string | null>(null);
+  useEffect(() => {
+    const refreshDate = () => {
+      const next = formatUtcDateKey();
+      setDateUtc((prev) => {
+        if (prev === next) return prev;
+        setDailyDateRefreshedNotice(null);
+        return next;
+      });
+    };
+    const now = new Date();
+    const nextMidnightMs = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
+    const delayMs = Math.max(50, Math.min(86_400_050, nextMidnightMs - now.getTime() + 50));
+    const midnightTimer = window.setTimeout(refreshDate, delayMs);
+    const fallbackTimer = window.setInterval(refreshDate, 30_000);
+    window.addEventListener('focus', refreshDate);
+    document.addEventListener('visibilitychange', refreshDate);
+    return () => {
+      window.clearTimeout(midnightTimer);
+      window.clearInterval(fallbackTimer);
+      window.removeEventListener('focus', refreshDate);
+      document.removeEventListener('visibilitychange', refreshDate);
+    };
+  }, [dateUtc]);
+  const dailyDef = useMemo(() => createDailyBreachDefinition(dateUtc), [dateUtc]);
   const todayDailyRec = save.dailyRecords.find((r) => r.challengeId === dailyDef.challengeId) ?? null;
 
   const isFreshSave = save.completedStages.length === 0;
@@ -178,7 +204,7 @@ export function DispatchHub(props: DispatchHubProps) {
                   alt="OVERCONTROL"
                   width={960}
                   height={324}
-                  decoding="sync"
+                  decoding="async"
                 />
               </button>
             </div>
@@ -799,11 +825,26 @@ export function DispatchHub(props: DispatchHubProps) {
               ) : null}
             </div>
 
+            {dailyDateRefreshedNotice ? (
+              <div className="v2-daily-best" role="status">
+                {dailyDateRefreshedNotice}
+              </div>
+            ) : null}
+
             {endgameUnlocked ? (
               <button
                 type="button"
                 className="v2-primary-btn v2-hub-deploy-btn"
-                onClick={(e) => onDeployDaily(e.nativeEvent)}
+                onClick={(e) => {
+                  const liveDateUtc = formatUtcDateKey();
+                  if (liveDateUtc !== dateUtc) {
+                    setDateUtc(liveDateUtc);
+                    setDailyDateRefreshedNotice(`已跨过 UTC 零点，已切换至今日（${liveDateUtc}）每日异常，请确认新种子后再次出击。`);
+                    return;
+                  }
+                  setDailyDateRefreshedNotice(null);
+                  onDeployDaily(e.nativeEvent, dailyDef.dateUtc);
+                }}
               >
                 接入今日每日异常（种子 #{dailyDef.seed}）
               </button>
@@ -821,7 +862,7 @@ export function DispatchHub(props: DispatchHubProps) {
       </div>
     </div>
   );
-}
+});
 
 export { OvercontrolRunIntermission, type OvercontrolRunIntermissionProps } from './OvercontrolRunIntermission';
 export { RunPersistenceNotice } from './RunPersistenceNotice';

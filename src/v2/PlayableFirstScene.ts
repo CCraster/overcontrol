@@ -12,6 +12,7 @@ import {
   ACT_MAP,
   FORMAL_WEAPON_MAP,
   STAGE_MAP,
+  WEAPON_MODULES,
   createDefaultRunConfig,
   type ActId,
   type ExtendedRelicId,
@@ -103,7 +104,6 @@ import {
   createWatcherCoreMaterial,
 } from './v2Shaders';
 import {
-  createComicPuffTexture,
   createComicShockwaveTexture,
   createComicStarburstTexture,
   createGroundMistTexture,
@@ -147,6 +147,33 @@ function rewardForEvent(ev: SimEvent): RewardChip | undefined {
       return { title: '军火超频 · 20s', detail: `${weapon} 火力过载`, tone: 'gold', durationMs: 1400 };
     }
     return { title: `换装 · ${weapon}`, detail: '重火力上线', tone: 'gold', durationMs: 1400 };
+  }
+  if (ev.type === 'crate_resolved') {
+    const weapon = ev.weaponId === 'overload_gatling' ? '过载电弧炮' : FORMAL_WEAPON_MAP[ev.weaponId].label;
+    if (ev.choice === 'equip') {
+      if (!ev.weaponChanged) {
+        return {
+          title: ev.overclockExtended ? '军火超频 · 20s' : '武器已保持满态',
+          detail: `${weapon} 火力过载`,
+          tone: 'gold',
+          durationMs: 1400,
+        };
+      }
+      return { title: `换装 · ${weapon}`, detail: '重火力上线', tone: 'gold', durationMs: 1400 };
+    }
+    if (ev.choice === 'extract_module') {
+      if (ev.moduleOverclocked) {
+        const parts = ['独立增伤 12s', '护盾 +1'];
+        if (ev.overclockExtended) parts.unshift('超频 12s');
+        return { title: '模块过载强化', detail: parts.join(' · '), tone: 'gold', durationMs: 1400 };
+      }
+      const modDesc = WEAPON_MODULES[ev.moduleId];
+      const [modTitle, modEffect] = modDesc.split(' · ');
+      return { title: `焊接模块 · ${modTitle}`, detail: modEffect ?? modDesc, tone: 'cyan', durationMs: 1400 };
+    }
+    const salvageParts = [ev.troopsAdded > 0 ? `队员 +${ev.troopsAdded}` : '满编 99', '护盾 +1'];
+    if (ev.overclockExtended) salvageParts.push('超频 10s');
+    return { title: '拆解强化生效', detail: salvageParts.join(' · '), tone: 'gold', durationMs: 1400 };
   }
   // 契约自带取舍说明，拒绝契约只加护盾。旧版事件没有兵力增量。
   if (ev.type !== 'gate_entered' || !ev.positive || ev.gateKind === 'bribe' || ev.delta === undefined) return;
@@ -238,7 +265,12 @@ export class CombatMotion {
   }
 
   receive(ev: SimEvent, playerX: number) {
-    if (ev.type === 'gate_entered' || ev.type === 'relic_granted' || ev.type === 'crate_broken') {
+    if (
+      ev.type === 'gate_entered' ||
+      ev.type === 'relic_granted' ||
+      ev.type === 'crate_broken' ||
+      ev.type === 'crate_resolved'
+    ) {
       const reward = rewardForEvent(ev);
       if (!reward) return;
       if (!this.rewards[0]?.detail) {
@@ -283,6 +315,8 @@ export class CombatMotion {
 export interface PlayableCallbacks {
   initialSquadId?: M1StartingSquadId;
   initialStageId?: StageId;
+  /** 调试显示关闭时跳过对象池统计和指标推送。 */
+  metricsNeeded?: () => boolean;
   onMetrics?: (m: V2RenderMetrics) => void;
   onHudUpdate?: (snap: M1Snapshot) => void;
   onReward?: (chip: RewardChip | null) => void;
@@ -384,6 +418,8 @@ export class PlayableFirstScene {
   private lastSyncedNonPlayingStatus: string | null = null;
   private homeX = 0;
   private homeTarget = 0;
+  private homeVelocity = 0;
+  private homeSlideBoost = 0;
   private homeEntryAt = -Infinity;
   private homeBottom = 0.69;
   private nextHomeShotMs?: number;
@@ -403,6 +439,7 @@ export class PlayableFirstScene {
   private lastClientX = 0;
   private rafId = 0;
   private activeRafCount = 0;
+  private renderingPaused = false;
   private disposed = false;
   private resizeObserver: ResizeObserver | null = null;
   private lastViewportW = 0;
@@ -432,7 +469,6 @@ export class PlayableFirstScene {
   private readonly squadPoint = new THREE.Vector3();
   private damageAnchorUntil = 0;
   private displayedReward: RewardChip | null = null;
-  private carveDustCooldown = 0;
   private muted = false;
   private bubbleSeq = 1;
   private activeBubble: {
@@ -455,6 +491,7 @@ export class PlayableFirstScene {
   private lastRafMs = -1;
   private lastCombatSettledMs = -1;
   private lastBossTacticKey = 'none';
+  private lastSwitchPullProgress = 0;
   private fpsFrames = 0;
   private fpsAccumMs = 0;
   private frameMsSmooth = 16.6;
@@ -579,6 +616,7 @@ export class PlayableFirstScene {
     if (import.meta.env.DEV && typeof window !== 'undefined') {
       (window as unknown as Record<string, unknown>).__OVERCONTROL_DEV__ = this;
     }
+    this.animate = this.animate.bind(this);
     this.animate();
     // 首屏画完后再于空闲延迟预热重型战斗 3D 对象池，大幅缩短刷新首屏耗时，同时开打瞬间 0 卡顿
     this.combatWarmupTimer = window.setTimeout(() => {
@@ -854,6 +892,20 @@ export class PlayableFirstScene {
     this.nextHomeShotMs = undefined;
   }
 
+  /** 按实际位移识别快速起滑和反向切道，持续拖动只在越过阈值时触发一次冲量。 */
+  private advanceHomeSlide(dt: number, reduced: boolean): number {
+    const previousX = this.homeX;
+    this.homeX = THREE.MathUtils.damp(previousX, this.homeTarget, 12, dt);
+    const velocity = dt > 0 ? (this.homeX - previousX) / dt : 0;
+    const fastStart = Math.abs(velocity) > 4 && Math.abs(this.homeVelocity) <= 4;
+    const reversed = velocity * this.homeVelocity < -1;
+    this.homeVelocity = velocity;
+    this.homeSlideBoost = reduced ? 0 : fastStart || reversed ? 1 : Math.max(0, this.homeSlideBoost - dt * 5);
+    if (reduced) return 0;
+    const tilt = (this.homeX - this.homeTarget) * 0.29 - Math.sign(velocity) * this.homeSlideBoost * 0.12;
+    return THREE.MathUtils.clamp(tilt, -0.38, 0.38);
+  }
+
   private advanceHomeFire(now: number) {
     const due = this.nextHomeShotMs;
     if (due === undefined || now < due) return;
@@ -910,6 +962,47 @@ export class PlayableFirstScene {
     const reply = this.sim.acceptFakePlaqueOffer();
     this.callbacks.onHudUpdate?.(this.sim.getSnapshot());
     return reply;
+  }
+
+  /** 显式驱动 3-3 实体红色总电闸下拉进度；统一经由逻辑时钟队列排序，保证低帧率与高刷完全一致（H-01 / P1-01）。 */
+  setMasterSwitchPull(
+    progress: number,
+    commit = false,
+    eventOrMs?: number | { timeStamp?: number },
+  ): void {
+    if (this.sim.getSnapshot().status !== 'playing') return;
+    const scaledIntra = this.sim.getScaledIntraFrameSec(this.getIntraFrameSec(this.resolveEventTimeMs(eventOrMs)));
+    this.sim.scheduleMasterSwitchPull(progress, commit, this.sim.getExactInputClockSec() + scaledIntra);
+  }
+
+  /** 按逻辑时钟排入键盘/聚焦拉杆的增量步进拉闸，杜绝单帧多次按键基于旧 React props 丢失步进（P1-R2-01）。 */
+  stepMasterSwitchPull(
+    stepDelta: number,
+    eventOrMs?: number | { timeStamp?: number },
+  ): void {
+    if (this.sim.getSnapshot().status !== 'playing') return;
+    const scaledIntra = this.sim.getScaledIntraFrameSec(this.getIntraFrameSec(this.resolveEventTimeMs(eventOrMs)));
+    this.sim.scheduleMasterSwitchStep(stepDelta, this.sim.getExactInputClockSec() + scaledIntra);
+  }
+
+  /**
+   * 松开或取消未拉满的实体总电闸（P1-02 / P1-R3-01）：
+   * - 无事件参数（失焦、切后台、Escape 撤销）或非 playing 态时同步立即清空拉闸队列并复位，避免未消费键盘步进在下一帧残留推进；
+   * - 常规松手带时间戳时按逻辑时钟撤销后续拉闸并触发机械弹簧回弹。
+   */
+  releaseMasterSwitchPull(eventOrMs?: number | { timeStamp?: number }): void {
+    const snap = this.sim.getSnapshot();
+    if (eventOrMs === undefined || snap.status !== 'playing') {
+      this.sim.releaseMasterSwitchPull();
+      this.lastSwitchPullProgress = 0;
+      if (snap.boss?.masterSwitch?.active) {
+        this.hudSyncAccum = 0;
+        this.callbacks.onHudUpdate?.(this.sim.getSnapshot());
+      }
+      return;
+    }
+    const scaledIntra = this.sim.getScaledIntraFrameSec(this.getIntraFrameSec(this.resolveEventTimeMs(eventOrMs)));
+    this.sim.scheduleMasterSwitchRelease(this.sim.getExactInputClockSec() + scaledIntra);
   }
 
   getBehaviorProfile(): OmniBehaviorProfile {
@@ -1080,7 +1173,7 @@ export class PlayableFirstScene {
 
     this.mountStageCorridor(this.activeLightingStageId);
 
-    this.homeDiorama = createHomeDioramaRig(this.mats, this.hd2d);
+    this.homeDiorama = createHomeDioramaRig(this.mats, this.hd2d, this.squadRig.getMuzzlePosition);
     this.combatGroup.visible = false;
     this.scene.add(this.squadRig.group, this.mistRig.group, this.homeDiorama.group, this.combatGroup);
   }
@@ -1102,7 +1195,6 @@ export class PlayableFirstScene {
     const shieldMat = createAdaptiveShieldMaterial();
     const railTelegraphMat = createBossRailTelegraphMaterial();
     const comicStarTex = createComicStarburstTexture();
-    const comicPuffTex = createComicPuffTexture();
     const comicShockwaveTex = createComicShockwaveTexture();
     const crackTex = createVoronoiCrackTexture();
     const scorchTex = createScorchCraterTexture();
@@ -1119,7 +1211,6 @@ export class PlayableFirstScene {
       shieldMat,
       railTelegraphMat,
       comicStarTex,
-      comicPuffTex,
       comicShockwaveTex,
       crackTex,
       scorchTex,
@@ -1136,7 +1227,7 @@ export class PlayableFirstScene {
     this.propPools = createDynamicPropPools(this.mats, blastRingMat, laserWallMat);
     this.spiderPool = createDynamicSpiderPool(this.mats, shieldMat, this.hd2d, 24);
     this.scorchPool = createScorchDecalPool(scorchTex, 6);
-    this.fx = new V2PlayableFxSystem(this.mats, comicStarTex, comicPuffTex, comicShockwaveTex);
+    this.fx = new V2PlayableFxSystem(this.mats, comicStarTex, this.squadRig.comicPuffTexture, comicShockwaveTex);
 
     this.combatGroup.add(
       this.mechRig.group,
@@ -1241,6 +1332,13 @@ export class PlayableFirstScene {
         if (!snap.boss?.active) this.audio.setIntensity('overclock');
       } else if (ev.type === 'crate_broken' && !snap.boss?.active) {
         this.audio.setIntensity('overclock');
+      } else if (ev.type === 'master_switch_pulled') {
+        this.impactPunch = 1.0;
+        this.fovKick = 3.2;
+        this.audio.playUiClick(true);
+        this.lastSwitchPullProgress = 1;
+        this.hudSyncAccum = 0;
+        this.callbacks.onHudUpdate?.(snap);
       } else if (ev.type === 'pylon_emp' || ev.type === 'breaker_cut') {
         this.propPools?.onDischarge(ev, this.simTime, snap.scrollDistance);
         if (ev.type === 'pylon_emp') this.v2EncountersRig?.triggerEmp(ev, this.simTime);
@@ -1252,13 +1350,36 @@ export class PlayableFirstScene {
     }
   }
 
+  /** 统一消费零步产生的所有事件与浮字，避免 `sim.step(0)` 吞掉炮台部署或终局浮字（P1-09 / P2-R3-04）。 */
+  private flushStepFeedback(
+    stepRes: { snapshot: M1Snapshot; events: SimEvent[] },
+    bossTacticKey = getBossTacticStateKey(stepRes.snapshot.boss),
+  ): M1Snapshot {
+    const snap = stepRes.snapshot;
+    this.consumeCombatEvents(stepRes.events, snap);
+    PlayableFirstScene.projectSnapshotCallouts(this, snap, bossTacticKey);
+    return snap;
+  }
+
+  /** 独立纯浮字投影入口，供零步与常规步进复用且绝不重复触发 VoiceDirector.consume（P2-R3-04）。 */
+  private static projectSnapshotCallouts(
+    scene: PlayableFirstScene,
+    snap: M1Snapshot,
+    bossTacticKey = getBossTacticStateKey(snap.boss),
+  ): void {
+    if (snap.callouts.length === 0) return;
+    const hasVisibleDecisionGate = snap.gates.some((g) => !g.consumed && g.z > -32 && g.z < 0.5);
+    const hasActiveBoss = Boolean(snap.boss?.active);
+    scene.projectCallouts(snap.callouts, hasVisibleDecisionGate, hasActiveBoss, bossTacticKey);
+  }
+
   /**
    * 唯一战斗推进与事件消费通道（P1-20）：
    * 正常 RAF 与暂停前补步共用本方法，保证：
    * 1. 未经 0.35s 截断的真实 rawSec 透传给引擎，完整保留长停顿恢复保护（>0.35s 限单步）；
    * 2. 所有剧情语音、打击特效、检查站/胜利回调与 Boss 战术态变化事件均按原序精准消费一次，绝不丢失。
    */
-  private advanceSimulationStep(rawSec: number, visualDt = Math.min(0.05, rawSec)): M1Snapshot {
+  private advanceSimulationStep(rawSec: number): M1Snapshot {
     const wasPlaying = this.sim.getSnapshot().status === 'playing';
     const stepRes = this.sim.step(rawSec);
     const snap = stepRes.snapshot;
@@ -1266,14 +1387,14 @@ export class PlayableFirstScene {
       this.lastCombatSettledMs = Math.max(this.lastCombatSettledMs, this.lastRafMs);
     }
 
+    const nextBossTacticKey = getBossTacticStateKey(snap.boss);
     this.consumeCombatEvents(stepRes.events, snap);
 
-    // 磁浮滑板剧烈压弯漂移时自动喷出《打啪叽》手绘黑墨线漫画尘云与电青火花！
-    this.carveDustCooldown = Math.max(0, this.carveDustCooldown - visualDt);
-    if (snap.status === 'playing' && Math.abs(snap.playerTilt) > 0.18 && this.carveDustCooldown <= 0) {
-      this.carveDustCooldown = 0.085;
-      this.fx?.emitCarveDust(snap.playerX, 1.55, snap.playerTilt);
+    const swPull = snap.boss?.masterSwitch?.active ? snap.boss.masterSwitch.pullProgress : 0;
+    if ((this.lastSwitchPullProgress < 0.35 && swPull >= 0.35) || (this.lastSwitchPullProgress < 0.7 && swPull >= 0.7)) {
+      this.audio.playUiClick(false);
     }
+    this.lastSwitchPullProgress = swPull;
 
     if (snap.status === 'choosing') {
       this.pointerDown = false;
@@ -1288,7 +1409,6 @@ export class PlayableFirstScene {
       this.callbacks.onRunDefeat?.(snap);
     }
 
-    const nextBossTacticKey = getBossTacticStateKey(snap.boss);
     if (nextBossTacticKey !== this.lastBossTacticKey) {
       this.lastBossTacticKey = nextBossTacticKey;
       // 护盾换边/横移、电容击毁或阶段切换瞬间跳过 15Hz 节流立刻推送 HUD，同步失效旧战术浮字（P1-16）
@@ -1296,11 +1416,8 @@ export class PlayableFirstScene {
       this.callbacks.onHudUpdate?.(snap);
     }
 
-    if (snap.callouts.length > 0) {
-      const hasVisibleDecisionGate = snap.gates.some((g) => !g.consumed && g.z > -32 && g.z < 0.5);
-      const hasActiveBoss = Boolean(snap.boss?.active);
-      this.projectCallouts(snap.callouts, hasVisibleDecisionGate, hasActiveBoss, nextBossTacticKey);
-    }
+    // 仅复用纯浮字投影入口，确保每帧严格只执行一次事件与语音消费（P2-R3-04）
+    PlayableFirstScene.projectSnapshotCallouts(this, snap, nextBossTacticKey);
     return snap;
   }
 
@@ -1437,6 +1554,7 @@ export class PlayableFirstScene {
     this.activePointerId = null;
     if (crate) this.sim.selectWeaponCrateOption(choice);
     else this.sim.selectProtocol(choice);
+    const resolvedSnap = this.flushStepFeedback(this.sim.step(0));
     this.anchorCombatClock(anchorMs, false);
     if (choice === 'heavy_mech_flak') {
       this.mechRig?.triggerDrop(1);
@@ -1445,7 +1563,7 @@ export class PlayableFirstScene {
     this.fovKick = 2.6;
     this.audio.setIntensity('overclock');
     this.lastSyncedNonPlayingStatus = null;
-    this.callbacks.onHudUpdate?.(this.sim.getSnapshot());
+    this.callbacks.onHudUpdate?.(resolvedSnap);
   }
 
   jumpToMechClimax(): void {
@@ -1622,6 +1740,7 @@ export class PlayableFirstScene {
     }
     this.lastSyncedNonPlayingStatus = null;
     this.callbacks.onHudUpdate?.(snap);
+    this.renderPausedPreviewFrame();
   }
 
   debugSetWeapon(weaponId: WeaponId): void {
@@ -1630,6 +1749,7 @@ export class PlayableFirstScene {
     this.sim.debugSetWeapon(weaponId);
     this.lastSyncedNonPlayingStatus = null;
     this.callbacks.onHudUpdate?.(this.sim.getSnapshot());
+    this.renderPausedPreviewFrame();
   }
 
   debugSetBuild(core: M1CoreBuildId | null, synergy: M1SynergyId | null): void {
@@ -1642,6 +1762,7 @@ export class PlayableFirstScene {
     }
     this.lastSyncedNonPlayingStatus = null;
     this.callbacks.onHudUpdate?.(snap);
+    this.renderPausedPreviewFrame();
   }
 
   debugSetTroops(targetTroops: number): void {
@@ -1650,6 +1771,7 @@ export class PlayableFirstScene {
     this.sim.debugSetTroops(targetTroops);
     this.lastSyncedNonPlayingStatus = null;
     this.callbacks.onHudUpdate?.(this.sim.getSnapshot());
+    this.renderPausedPreviewFrame();
   }
 
   debugSetAegis(charges: number): void {
@@ -1657,6 +1779,7 @@ export class PlayableFirstScene {
     this.sim.debugSetAegis(charges);
     this.lastSyncedNonPlayingStatus = null;
     this.callbacks.onHudUpdate?.(this.sim.getSnapshot());
+    this.renderPausedPreviewFrame();
   }
 
   debugGrantRelic(relicId: ExtendedRelicId): void {
@@ -1664,6 +1787,7 @@ export class PlayableFirstScene {
     this.sim.debugGrantRelic(relicId);
     this.lastSyncedNonPlayingStatus = null;
     this.callbacks.onHudUpdate?.(this.sim.getSnapshot());
+    this.renderPausedPreviewFrame();
   }
 
   debugToggleTargetedPatch(patchId: OmniTargetedPatchId): void {
@@ -1671,6 +1795,7 @@ export class PlayableFirstScene {
     this.sim.debugToggleTargetedPatch(patchId);
     this.lastSyncedNonPlayingStatus = null;
     this.callbacks.onHudUpdate?.(this.sim.getSnapshot());
+    this.renderPausedPreviewFrame();
   }
 
   debugTriggerDamageCase(caseId: DebugDamageCaseId): void {
@@ -1690,6 +1815,7 @@ export class PlayableFirstScene {
     }
     this.lastSyncedNonPlayingStatus = null;
     this.callbacks.onHudUpdate?.(snap);
+    this.renderPausedPreviewFrame();
   }
 
   /**
@@ -1730,6 +1856,7 @@ export class PlayableFirstScene {
     this.sim.debugSpawnEntity(spawnId);
     this.lastSyncedNonPlayingStatus = null;
     this.callbacks.onHudUpdate?.(this.sim.getSnapshot());
+    this.renderPausedPreviewFrame();
   }
 
   collectRenderPoolStats(): RenderPoolStats {
@@ -1847,6 +1974,7 @@ export class PlayableFirstScene {
     this.fallbackFloor.visible = !this.debugOpts.reflectorEnabled;
     this.bloomPass.enabled = this.debugOpts.bloomEnabled;
     this.renderer.shadowMap.enabled = this.debugOpts.shadowsEnabled;
+    this.renderPausedPreviewFrame();
   }
 
   private computeResponsiveFov(aspect: number): number {
@@ -1860,7 +1988,8 @@ export class PlayableFirstScene {
   }
 
   private syncViewportSize(force = false): void {
-    if (this.disposed) return;
+    // 修改画布尺寸会清空静帧，遮罩关闭后的首帧再按最新视口调整。
+    if (this.disposed || this.renderingPaused) return;
     const width = Math.max(1, Math.round(this.container.clientWidth || window.innerWidth || 390));
     const height = Math.max(1, Math.round(this.container.clientHeight || window.innerHeight || 844));
     const dpr = Math.min(window.devicePixelRatio || 1, this.isMobileGpu ? 1.5 : 2);
@@ -1933,7 +2062,21 @@ export class PlayableFirstScene {
     }
   }
 
-  private handleKeyDown(e: Pick<KeyboardEvent, 'key' | 'timeStamp'>): void {
+  private handleKeyDown(
+    e: Pick<KeyboardEvent, 'key' | 'timeStamp'> & {
+      defaultPrevented?: boolean;
+      ctrlKey?: boolean;
+      metaKey?: boolean;
+      altKey?: boolean;
+      target?: EventTarget | null;
+    },
+  ): void {
+    // 过滤已被控件消费的事件、组合键、弹窗暂停态及聚焦在交互控件上的按键，防止键盘穿透（P1-03）
+    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || this.renderingPaused) return;
+    const targetEl = e.target as { closest?: (selector: string) => unknown } | null | undefined;
+    if (targetEl?.closest?.('button, a, input, select, textarea, [role="button"], [role="slider"], [contenteditable="true"]')) {
+      return;
+    }
     const status = this.sim.getSnapshot().status;
     if (e.key === ' ' && status === 'ready') {
       if (this.callbacks.onRequestQuickDeploy) {
@@ -1948,10 +2091,22 @@ export class PlayableFirstScene {
     }
     if (status !== 'playing') return;
     const scaledIntra = this.sim.getScaledIntraFrameSec(this.getIntraFrameSec(this.resolveEventTimeMs(e)));
+    const atSec = this.sim.getExactInputClockSec() + scaledIntra;
+    const sw = this.sim.getSnapshot().boss?.masterSwitch;
+    if (sw?.active) {
+      if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S' || e.key === ' ' || e.key === 'Enter') {
+        this.sim.scheduleMasterSwitchStep(0.36, atSec);
+        return;
+      }
+      if (e.key === 'ArrowUp' || e.key === 'Escape') {
+        this.releaseMasterSwitchPull();
+        return;
+      }
+    }
     if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') {
-      this.sim.nudgeTargetX(-0.9, this.sim.getExactInputClockSec() + scaledIntra);
+      this.sim.nudgeTargetX(-0.9, atSec);
     } else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') {
-      this.sim.nudgeTargetX(0.9, this.sim.getExactInputClockSec() + scaledIntra);
+      this.sim.nudgeTargetX(0.9, atSec);
     }
   }
 
@@ -2015,10 +2170,17 @@ export class PlayableFirstScene {
     this.addTrackedListener(window, 'pointerup', this.onPointerUp as EventListener);
     this.addTrackedListener(window, 'pointercancel', this.onPointerCancel as EventListener);
     this.addTrackedListener(window, 'keydown', this.onKeyDown as EventListener);
-    const stopDrive = () => this.endHomeDrive();
+    const stopDrive = () => {
+      this.endHomeDrive();
+      this.releaseMasterSwitchPull();
+    };
+    const onVisibility = () => {
+      this.endHomeDrive();
+      if (document.hidden) this.releaseMasterSwitchPull();
+    };
     this.addTrackedListener(window, 'blur', stopDrive);
     this.addTrackedListener(window, 'pagehide', stopDrive);
-    this.addTrackedListener(document, 'visibilitychange', stopDrive);
+    this.addTrackedListener(document, 'visibilitychange', onVisibility);
     this.addTrackedListener(window, 'resize', this.onResize as EventListener);
     this.addTrackedListener(window, 'orientationchange', this.onResize as EventListener);
     if (window.visualViewport) {
@@ -2148,11 +2310,28 @@ export class PlayableFirstScene {
     style.setProperty('--reward-lift', hasDamage && Math.abs(rewardX - damageX) < 192 ? '106px' : '24px');
   }
 
-  private animate = () => {
-    if (this.disposed) {
+  /** 遮罩暂停渲染循环期间，调试单步/开关操作仍可即时刷新单帧静帧预览而不重启 60fps 空转。 */
+  private renderPausedPreviewFrame(): void {
+    if (!this.renderingPaused || this.disposed) return;
+    this.renderFrame(performance.now(), 0);
+  }
+
+  /** 遮罩只控制渲染循环，战斗暂停、选择协议和结算仍由模拟器管理。 */
+  setRenderingPaused(paused: boolean): void {
+    if (this.disposed || this.renderingPaused === paused) return;
+    this.renderingPaused = paused;
+    if (paused) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = 0;
       this.activeRafCount = 0;
       return;
     }
+    this.lastRafMs = -1;
+    this.animate();
+  }
+
+  private animate(): void {
+    if (this.disposed || this.renderingPaused) return;
     this.activeRafCount = 1;
     this.rafId = requestAnimationFrame(this.animate);
     this.syncViewportSize();
@@ -2160,6 +2339,10 @@ export class PlayableFirstScene {
     const frameStart = performance.now();
     const rawMs = this.lastRafMs >= 0 ? Math.max(0, frameStart - this.lastRafMs) : 16.67;
     this.lastRafMs = frameStart;
+    this.renderFrame(frameStart, rawMs);
+  }
+
+  private renderFrame(frameStart: number, rawMs: number): void {
     // 透传真实 rawSec 给固定步长引擎，由 M1CoreSimulation.step 区分低帧率补步（<=0.35s）与切后台恢复（>0.35s）
     const stepDt = rawMs / 1000;
     const dt = Math.min(0.05, rawMs / 1000);
@@ -2169,7 +2352,7 @@ export class PlayableFirstScene {
     const visualDt = Math.min(0.08, dt * visualScale);
     if (this.debugOpts.animPlaying) {
       this.simTime += visualDt;
-      snap = this.advanceSimulationStep(stepDt, visualDt);
+      snap = this.advanceSimulationStep(stepDt);
       this.impactPunch = Math.max(0, this.impactPunch - visualDt * 5.2);
       this.fovKick = Math.max(0, this.fovKick - visualDt * 13.0);
     }
@@ -2219,11 +2402,10 @@ export class PlayableFirstScene {
       const ray = pitch + Math.atan((2 * this.homeBottom - 1) * Math.tan(fov / 2));
       const rearZ = baseZ - baseY / Math.tan(Math.max(0.26, ray));
       this.squadRig.group.position.z = Math.min(0, rearZ - 3.25);
-      this.homeX = THREE.MathUtils.damp(this.homeX, this.homeTarget, 12, dt);
+      lean = this.advanceHomeSlide(dt, reduced);
       this.advanceHomeFire(frameStart);
       const entry = Math.max(0, 1 - (t - this.homeEntryAt) / 0.54);
-      lean = reduced ? 0 : THREE.MathUtils.clamp((this.homeX - this.homeTarget) * 0.29, -0.38, 0.38);
-      boost = reduced ? 0 : Math.min(1, Math.abs(lean) * 2 + entry);
+      boost = reduced ? 0 : Math.max(this.homeSlideBoost, Math.min(1, Math.abs(lean) * 2 + entry));
       if (!reduced && frameStart - this.lastRadioMs < 640) {
         const response = Math.sin((frameStart - this.lastRadioMs) / 640 * Math.PI);
         if (this.startingSquadId === 'couriers') lean += 0.18 * response;
@@ -2231,10 +2413,12 @@ export class PlayableFirstScene {
       }
     } else {
       this.endHomeDrive();
+      this.homeVelocity = this.homeSlideBoost = 0;
     }
+    const activeX = atHome ? this.homeX : snap.playerX;
     this.squadRig.sync(
       t,
-      atHome ? this.homeX : snap.playerX,
+      activeX,
       lean,
       snap.formation.soldiers,
       snap.formation.mechs > 0,
@@ -2249,6 +2433,7 @@ export class PlayableFirstScene {
       critical,
       pulse,
       snap.aegisCharges,
+      Boolean(reduced),
     );
     this.homeDiorama.group.visible = atHome;
     this.combatGroup.visible = !atHome;
@@ -2296,7 +2481,7 @@ export class PlayableFirstScene {
     const alarmPulse = snap.bossAlarm > 0 ? 0.55 + 0.45 * Math.sin(t * 5.8) : 0;
     this.watcherPointLight.intensity = this.actBiomeRig ? 0 : lib > 0.1 ? 22 * (1 - lib) : 22 + alarmPulse * 14;
 
-    this.muzzleBounceLight.position.x = atHome ? this.homeX : snap.playerX;
+    this.muzzleBounceLight.position.x = activeX;
     this.muzzleBounceLight.intensity = 2.4 + Math.max(this.motion.primary, this.motion.mech) * 4.4;
 
     // 视觉触感第 1 层 + ROUTE-01 三阶段与解放终结实时电影运镜（零黑屏！）
@@ -2322,16 +2507,17 @@ export class PlayableFirstScene {
       this.camera.updateProjectionMatrix();
     }
 
-    const camX = THREE.MathUtils.lerp(snap.playerX * 0.14, 0, cineZoom) + shakeX;
+    const followX = atHome && reduced ? 0 : activeX;
+    const camX = THREE.MathUtils.lerp(followX * (atHome ? 0.12 : 0.14), 0, cineZoom) + shakeX;
     const camY = baseY - cineZoom * 0.95 + shakeY;
     const camZ = baseZ - cineZoom * 3.2 + kick * 0.25;
     this.camera.position.set(camX, camY, camZ);
 
-    const lookX = THREE.MathUtils.lerp(snap.playerX * 0.08, 0, cineZoom) + shakeX * 0.35;
+    const lookX = THREE.MathUtils.lerp(followX * (atHome ? 0.06 : 0.08), 0, cineZoom) + shakeX * 0.35;
     const lookY = THREE.MathUtils.lerp(atHome ? homeLookY : isPortrait ? 1.42 : 1.75, 2.65, cineZoom);
     const lookZ = THREE.MathUtils.lerp(baseLookZ, snap.boss?.z ?? -12.6, cineZoom);
     this.camera.lookAt(lookX, lookY, lookZ);
-    this.camera.rotation.z += shakeRoll + snap.playerTilt * 0.016;
+    this.camera.rotation.z += shakeRoll + lean * (atHome ? 0.014 : 0.016);
 
     // 视觉触感第 3 层：色散脉冲 + 受伤红边 + Boss 警报压迫 + 3 秒暖阳解放调色！
     this.gradePass.uniforms.uImpactPunch!.value = reduced ? 0 : Math.max(this.impactPunch * 0.52, snap.dashFlash * 0.32, cineZoom * 0.48);
@@ -2384,11 +2570,11 @@ export class PlayableFirstScene {
       this.callbacks.onFirstRender?.();
     }
 
-    // 实战态以 ~15Hz 节流同步 HUD；待机/暂停/检查站/结算等静止态仅在状态切换时同步一次，杜绝 60fps 无意义重绘与弹窗抖动
+    // 实战态以 ~15Hz 节流同步 HUD（3-3 物理总闸拉动期保持每帧同步以获得跟手反馈）
     this.hudSyncAccum += dt;
     const shouldPushHud =
       snap.status === 'playing'
-        ? this.hudSyncAccum >= 0.065
+        ? this.hudSyncAccum >= 0.065 || Boolean(snap.boss?.masterSwitch?.active)
         : this.lastSyncedNonPlayingStatus !== snap.status;
     if (shouldPushHud) {
       this.hudSyncAccum = 0;
@@ -2428,6 +2614,7 @@ export class PlayableFirstScene {
       const fps = (this.fpsFrames * 1000) / Math.max(1, this.fpsAccumMs);
       this.fpsFrames = 0;
       this.fpsAccumMs = 0;
+      if (this.callbacks.metricsNeeded?.() === false) return;
       this.callbacks.onMetrics?.({
         fps,
         frameMs: this.frameMsSmooth,
@@ -2439,7 +2626,7 @@ export class PlayableFirstScene {
         renderPools: this.collectRenderPoolStats(),
       });
     }
-  };
+  }
 
   dispose(): void {
     this.endHomeDrive();

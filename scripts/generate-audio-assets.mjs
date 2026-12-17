@@ -1218,7 +1218,7 @@ function buildV2SfxPack() {
     encodeM4a(buf, 'sfx_plaque_smash', '128k');
   }
 
-  // 35) 亲手撞下人类文明实体红总闸（master_switch_pulled）
+  // 35) 亲手拉下人类文明实体红总闸（master_switch_pulled）
   {
     const buf = createStereo(1.25);
     // 重型铁闸猛撞到底 + 机械棘轮锁死 + 温暖电源复位和弦

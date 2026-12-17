@@ -75,8 +75,29 @@ function overcontrolBuildMetaPlugin(rootDir: string, initialMeta: BuildMetaPaylo
       writeFileSync(join(outDir, '__build_meta.json'), JSON.stringify(payload, null, 2));
       // 直接读取本次输出，离线安装包含按需面板，运行时仍由 React.lazy 在打开时执行。
       const shell = Object.keys(bundle).filter(path => /^assets\/.*\.(js|css)$/.test(path)).sort();
+      const entryScript =
+        Object.values(bundle).find((item) => item.type === 'chunk' && item.isEntry)?.fileName ?? '';
+      if (!entryScript) {
+        throw new Error('overcontrol-build-meta: 无法从构建产物定位入口脚本');
+      }
+      const readBundleBytes = (relPath: string): Buffer => {
+        const item = bundle[relPath];
+        if (item) {
+          if (item.type === 'chunk') return Buffer.from(item.code, 'utf8');
+          return typeof item.source === 'string' ? Buffer.from(item.source, 'utf8') : Buffer.from(item.source);
+        }
+        return readFileSync(join(outDir, relPath));
+      };
+      const entryHtmlSha256 = createHash('sha256').update(readBundleBytes('index.html')).digest('hex');
+      const assetDigests: Record<string, string> = {};
+      for (const relPath of shell) {
+        assetDigests[relPath] = createHash('sha256').update(readBundleBytes(relPath)).digest('hex');
+      }
       const worker = readFileSync(join(rootDir, 'public/sw.js'), 'utf8')
         .replace('__BUILD_HASH__', payload.buildHash)
+        .replace('__ENTRY_SCRIPT__', entryScript)
+        .replace('__ENTRY_HTML_SHA256__', entryHtmlSha256)
+        .replace('/* BUILD_ASSET_DIGESTS */ {}', JSON.stringify(assetDigests))
         .replace('/* BUILD_SHELL */', JSON.stringify(shell).slice(1, -1));
       writeFileSync(join(outDir, 'sw.js'), worker);
     },

@@ -5,6 +5,7 @@ export interface OvercontrolRunIntermissionProps {
   run: OvercontrolRunSave;
   ultimateModChoices: readonly UltimateModId[];
   isDebugPreview?: boolean;
+  submitting?: boolean;
   persistenceState?: CheckpointPersistenceState;
   saveWarning?: string | null;
   onMitigatePatch: () => void;
@@ -25,6 +26,7 @@ export function OvercontrolRunIntermission(props: OvercontrolRunIntermissionProp
     run,
     ultimateModChoices,
     isDebugPreview = false,
+    submitting = false,
     persistenceState = 'persisted',
     saveWarning = null,
     onMitigatePatch,
@@ -104,12 +106,13 @@ export function OvercontrolRunIntermission(props: OvercontrolRunIntermissionProp
         ) : (
           <div className="v2-protocol-list">
             {run.routeChoices.map((choice) => (
-              <button
-                key={`${choice.nodeIndex}-${choice.stageId}`}
-                type="button"
-                className={`v2-protocol-card ${choice.isBossNode ? 'is-accent-amber' : 'is-accent-cyan'}`}
-                onClick={(e) => onSelectRouteAndDeploy(choice.stageId, e.nativeEvent)}
-              >
+                <button
+                  key={`${choice.nodeIndex}-${choice.stageId}`}
+                  type="button"
+                  disabled={submitting}
+                  className={`v2-protocol-card ${choice.isBossNode ? 'is-accent-amber' : 'is-accent-cyan'}`}
+                  onClick={(e) => onSelectRouteAndDeploy(choice.stageId, e.nativeEvent)}
+                >
                 <div className="v2-protocol-head">
                   <span className="v2-protocol-code">{choice.stageId}</span>
                   <span className="v2-protocol-tag">{choice.riskTag}</span>

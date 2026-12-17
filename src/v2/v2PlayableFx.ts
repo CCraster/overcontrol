@@ -383,7 +383,7 @@ export class V2PlayableFxSystem {
     this.flashesMesh = new THREE.InstancedMesh(flashGeo, flashMat, 32 + GOLD_STARS);
     this.flashesMesh.frustumCulled = false;
 
-    // 《打啪叽》手绘粗黑墨线赛璐璐烟雾/尘团（磁浮漂移尘云 + 击杀爆烟 + 核爆漫画云团！）
+    // 战斗爆烟与小队漂移尘团共用贴图，各自管理实例。
     const puffGeo = new THREE.PlaneGeometry(1, 1);
     const puffMat = new THREE.MeshBasicMaterial({
       map: comicPuffTex,
@@ -708,13 +708,6 @@ export class V2PlayableFxSystem {
       pf.rotZ = (this.rand() - 0.5) * 1.4;
       pf.color.set(tintHex);
     }
-  }
-
-  /** 磁浮滑板剧烈压弯漂移时在板尾喷出《打啪叽》同款手绘漫画尘云与电青火花！ */
-  emitCarveDust(x: number, z: number, tilt: number): void {
-    const dir = tilt >= 0 ? -1 : 1;
-    this.spawnComicPuffs(x + dir * 0.35, 0.26, z + 0.35, 1, 0.72, '#d8f6ff', 1.3);
-    this.spawnSparks(x + dir * 0.28, 0.16, z + 0.32, 2, 0.9, 0.72);
   }
 
   private spawnShockwave(x: number, z: number, colorHex: string, maxRadius: number, priority = false): void {

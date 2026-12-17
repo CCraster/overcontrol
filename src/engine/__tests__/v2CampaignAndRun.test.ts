@@ -49,7 +49,7 @@ import {
 import { getArcConduitBounds, Arena, type Lane, sweptGateTime } from '../encounters/arena';
 import { getEliteAttackBounds, eliteHitMultiplier } from '../encounters/elites';
 import { rotateTurbines } from '../encounters/volt02';
-import { offerPlaque, openSwitch, trySwitch } from '../encounters/omni99';
+import { offerPlaque, openSwitch, pullSwitch, releaseSwitch, trySwitch } from '../encounters/omni99';
 import {
   analyzeOmniBehavior,
   buildRunConfig,
@@ -180,7 +180,11 @@ function play(config: RunConfig, afk?: number) {
       checkpoints.push(s.scrollDistance);
       sim.selectProtocol(s.checkpointTier === 1 ? 'heavy_mech_flak' : 'chain_overload');
     }
-    sim.setTargetX(afk ?? steer(s));
+    if (afk === undefined && s.boss?.masterSwitch?.active && s.boss.masterSwitch.alignedAtCenter) {
+      sim.setMasterSwitchPull(1, true);
+    } else {
+      sim.setTargetX(afk ?? steer(s));
+    }
     const { snapshot, events } = sim.step(0.1);
     const recordedLoss = snapshot.damageSummary.totalActualLoss - s.damageSummary.totalActualLoss;
     // 同一帧可同时增兵和减员。任何观察到的净减员都必须有战损记录覆盖。
@@ -1054,6 +1058,19 @@ describe('OMNI v9.9 主动操作与终局', () => {
     expect(sw.pulled).toBe(false);
     expect(sw.displacementAccum).toBeGreaterThanOrEqual(0.45);
     sim.setTargetX(0);
+    // 纯归中停靠绝不代玩家拉下总闸（H-01）
+    step(60);
+    expect(sw.alignedAtCenter).toBe(true);
+    expect(sw.pulled).toBe(false);
+    expect(sw.pullProgress).toBe(0);
+    // 半途松手弹簧复位
+    expect(sim.setMasterSwitchPull(0.55, false)).toBe(false);
+    expect(sw.phase).toBe('pulling');
+    sim.releaseMasterSwitchPull();
+    expect(sw.pullProgress).toBe(0);
+    expect(sw.phase).toBe('ready_center');
+    // 亲手拉满并提交后正式断电解放
+    expect(sim.setMasterSwitchPull(1, true)).toBe(true);
     const events = step(300);
     expect(sw.pulled).toBe(true);
     expect(events.filter((e) => e.type === 'master_switch_pulled')).toHaveLength(1);
@@ -1061,7 +1078,7 @@ describe('OMNI v9.9 主动操作与终局', () => {
     expect(events).toContainEqual({ type: 'voice', lineId: 'omni99_epilogue' });
     expect(sim.getSnapshot().status).toBe('victory');
   });
-  it('120 种初始位置与帧间隔下挂机不触发，主动归中均可完成', () => {
+  it('120 种初始位置与帧间隔下挂机与纯归中不触发，主动归中后显式拉闸均可完成', () => {
     const rates = [1 / 6, 1 / 20, 1 / 30, 1 / 60, 1 / 90, 1 / 120, 0.25, 0.35, 5];
     for (let i = 0; i < 120; i++) {
       const { sim, f, encounter } = setup('3-3', { seed: 990000 + i * 17 });
@@ -1080,7 +1097,10 @@ describe('OMNI v9.9 主动操作与终局', () => {
         for (let n = 0; n < 22 && sw.needsExit; n++) sim.step(frame);
       }
       sim.setTargetX(0);
-      for (let n = 0; n < 40 && !sw.pulled; n++) sim.step(frame);
+      for (let n = 0; n < 40 && !sw.alignedAtCenter; n++) sim.step(frame);
+      expect(sw.alignedAtCenter, 'x=' + x).toBe(true);
+      expect(sw.pulled, '纯归中不自动拉闸 x=' + x).toBe(false);
+      expect(sim.setMasterSwitchPull(1, true), '显式拉闸 x=' + x).toBe(true);
       expect(sw.pulled, 'x=' + x).toBe(true);
       expect(sw.displacementAccum).toBeGreaterThanOrEqual(0.45);
       expect(Math.abs(sim.getSnapshot().playerX)).toBeLessThanOrEqual(0.55);
@@ -1508,6 +1528,12 @@ describe('R2 出击身份、世界坐标与主动交互', () => {
         expect(snap.boss?.masterSwitch?.phase).toBe('ready_center');
       }
       sim.setTargetX(0);
+      for (let n = 0; n < 15 && !snap.boss?.masterSwitch?.alignedAtCenter; n++) {
+        snap = sim.step(0.1).snapshot;
+      }
+      expect(snap.boss?.masterSwitch?.alignedAtCenter, String(key)).toBe(true);
+      expect(snap.boss?.masterSwitch?.pulled, String(key)).toBe(false);
+      expect(sim.setMasterSwitchPull(1, true), String(key)).toBe(true);
       let pulls = 0,
         victories = 0;
       for (let n = 0; n < 45 && snap.status === 'playing'; n++) {
@@ -1520,7 +1546,7 @@ describe('R2 出击身份、世界坐标与主动交互', () => {
     }
   }, 60000);
 
-  it('990357 同侧短滑后归中可拉闸，有效位移不足时不提前指示归中', () => {
+  it('990357 同侧短滑后归中对准才可显式拉闸，滑离正中立即复位', () => {
     const { encounter, f } = setup('3-3', { seed: 990357 });
     const x = 0.1911809425,
       b = encounter();
@@ -1528,21 +1554,30 @@ describe('R2 出击身份、世界坐标与主动交互', () => {
     const sw = b.masterSwitch!;
     expect(sw.phase).toBe('await_exit');
     trySwitch(sw, x + 0.4353093942, dt);
-    expect(sw).toMatchObject({ phase: 'await_displacement', needsExit: true, pullProgress: 0 });
+    expect(sw).toMatchObject({ phase: 'await_displacement', needsExit: true, pullProgress: 0, alignedAtCenter: false });
     expect(getBossHudDirective(b)).toContain('继续');
+    expect(pullSwitch(sw, 1, true)).toBe(false);
     trySwitch(sw, 0.68, dt);
-    expect(sw).toMatchObject({ phase: 'ready_center', needsExit: false, pullProgress: 0 });
+    expect(sw).toMatchObject({ phase: 'ready_center', needsExit: false, pullProgress: 0, alignedAtCenter: false });
     trySwitch(sw, 1.5, dt);
     trySwitch(sw, 0.481, dt);
-    expect(sw.pullProgress).toBe(0);
+    expect(sw.alignedAtCenter).toBe(false);
+    expect(pullSwitch(sw, 1, true)).toBe(false);
     trySwitch(sw, 0.48, dt);
-    expect(sw.phase).toBe('pulling');
-    for (let i = 0; i < 10; i++) trySwitch(sw, 0, dt);
-    expect(sw).toMatchObject({ phase: 'pulled', pullProgress: 1 });
+    expect(sw).toMatchObject({ phase: 'ready_center', alignedAtCenter: true, pullProgress: 0 });
+    expect(pullSwitch(sw, 0.5, false)).toBe(false);
+    expect(sw).toMatchObject({ phase: 'pulling', pullProgress: 0.5 });
+    releaseSwitch(sw);
+    expect(sw).toMatchObject({ phase: 'ready_center', pullProgress: 0 });
+    expect(pullSwitch(sw, 1, true)).toBe(true);
+    expect(sw).toMatchObject({ phase: 'pulled', pullProgress: 1, pulled: true });
     openSwitch(b, x, f.arena);
     const retry = b.masterSwitch!;
     trySwitch(retry, x + 0.4353093942, dt);
     for (let i = 0; i < 12; i++) trySwitch(retry, 0, dt);
+    expect(retry.alignedAtCenter).toBe(true);
+    expect(retry.pulled).toBe(false);
+    expect(pullSwitch(retry, 1, true)).toBe(true);
     expect(retry.pulled).toBe(true);
   });
   it('无货车关不会抽到高频冲锋，原 1-3 保留四种词条', () => {
@@ -2136,7 +2171,7 @@ describe('R3 连闯身份、总闸指令与损失建议', () => {
     };
     if (Math.abs(x) <= 0.55) {
       expect(sw.phase).toBe('await_exit');
-      check('await_exit', '先滑出中线，再归中拉闸！', '请先左右滑出中线，再亲手滑回正中撞下红总闸！');
+      check('await_exit', '先滑出中线，再归中拉闸！', '请先左右滑出中线，再滑回正中对准红总闸并下拉！');
       check(
         'await_displacement',
         '继续向侧道滑动，再归中拉闸！',
@@ -2144,17 +2179,24 @@ describe('R3 连闯身份、总闸指令与损失建议', () => {
       );
     } else {
       expect(sw.phase).toBe('await_displacement');
-      check('await_displacement', '主动滑向中线拉闸！', '主动滑向赛道正中，亲手撞下生锈红色总电闸！');
+      check('await_displacement', '主动滑向中线拉闸！', '主动滑向赛道正中，对准生锈红色总电闸并下拉！');
     }
     for (const level of [0, 1, 2] as const) {
       sw.promptLevel = level;
+      sw.alignedAtCenter = false;
       check(
         'ready_center',
-        ['归中拉下红色总电闸！', '滑向中线，撞下实体闸！', '对准正中红闸，滑回中线！'][level]!,
-        '单指滑向赛道正中，亲手撞下生锈红色总电闸！',
+        ['滑向中线，对准红色总电闸！', '对准中线实体闸，再亲手下拉！', '移回正中红闸，准备拉闸断电！'][level]!,
+        '单指滑到赛道正中对准红闸，再亲手把闸柄拉到底！',
       );
     }
-    check('pulling', '总电闸下压中 · 稳住正中！', '总电闸下压中！稳住正中一鼓作气拉到底！');
+    sw.alignedAtCenter = true;
+    check(
+      'ready_center',
+      '已对准总闸 · 下拉红闸断电！',
+      '已扣紧实体红闸！按住下方拉杆向下拉到底（桌面端可按 ↓ 或空格）',
+    );
+    check('pulling', '总电闸下压中 · 拉到底断电！', '继续向下拉到底！松手会回弹，亲手切断托管！');
     check('pulled', '实体总电闸已拉下！', '实体总电闸已拉下！');
   });
 
@@ -2203,8 +2245,12 @@ it.each(STAGES.slice(1))('$id 整关实测至少两组红门和对侧补给互�
     }
     const reward = s.props.find((p) => !p.destroyed && p.mutexGroupId !== undefined && p.z > -30);
     // 对侧补给出现前按普通战术识破幻觉门，补给进入射程后优先抢箱。
-    const target = decideBlindV2Target(s, 'heavy_mech_flak', tacticState).x;
-    sim.setTargetX(id === '1-3' ? target : (reward?.x ?? target));
+    if (s.boss?.masterSwitch?.active && s.boss.masterSwitch.alignedAtCenter) {
+      sim.setMasterSwitchPull(1, true);
+    } else {
+      const target = decideBlindV2Target(s, 'heavy_mech_flak', tacticState).x;
+      sim.setTargetX(id === '1-3' ? target : (reward?.x ?? target));
+    }
     const { snapshot, events } = sim.step(dt);
     for (const event of events) {
       if (
@@ -2285,7 +2331,7 @@ it('3-2 种子 100014 老周机甲与双重弹幕仅避险，关底停手后战�
   expect(s.rank).not.toBe('S');
 });
 
-type SteeringSample = { at: number; x: number };
+type SteeringSample = { at: number; x: number; pull?: boolean };
 
 /** 60 Hz 录制时才做决策。回放按渲染帧分批提交绝对时间戳，不能在不同帧率下重新计算目标。 */
 function replayBattle(config: RunConfig, hz: number, trace: SteeringSample[], record = false, hitch = 0) {
@@ -2302,10 +2348,14 @@ function replayBattle(config: RunConfig, hz: number, trace: SteeringSample[], re
     }
     const now = sim.getExactInputClockSec();
     const duration = hitch && frame % 31 === 13 ? hitch : 1 / hz;
-    if (record) trace.push({ at: now + dt * 0.6, x: steer(s) });
+    if (record) {
+      const shouldPull = Boolean(s.boss?.masterSwitch?.active && s.boss.masterSwitch.alignedAtCenter);
+      trace.push(shouldPull ? { at: now + dt * 0.6, x: 0, pull: true } : { at: now + dt * 0.6, x: steer(s) });
+    }
     while (cursor < trace.length && trace[cursor]!.at <= now + duration + 1e-9) {
       const sample = trace[cursor++]!;
       sim.scheduleTargetX(sample.x, sample.at);
+      if (sample.pull) sim.scheduleMasterSwitchPull(1, true, sample.at);
     }
     const result = sim.step(duration);
     for (const event of result.events) if (event.type === 'boss_phase') phases.push(event.phase);
@@ -2367,7 +2417,7 @@ it.each([100000, 990357])('OMNI %i 切换前的旧目标失效，切换后同帧
   expect(run(true, true).unlocked).toBe(true);
 });
 
-it('最后一个数据环破碎时禁止提前归中，同一帧稍后发出的手势仍可拉闸', () => {
+it('最后一个数据环破碎时禁止提前归中，同一帧稍后发出的手势仍可归中对准并拉闸', () => {
   const finish = (swipe: boolean, batch: boolean) => {
     const { sim, f, encounter, shoot } = setup('3-3', { seed: 990357 });
     const b = encounter();
@@ -2380,11 +2430,11 @@ it('最后一个数据环破碎时禁止提前归中，同一帧稍后发出的�
     sim.setTargetX(0);
     if (swipe) sim.scheduleTargetX(0, dt * 2.5);
     for (let frame = 0; frame < (batch ? 1 : 21); frame++) sim.step(batch ? 0.35 : dt);
-    return b.masterSwitch!.phase;
+    return { phase: b.masterSwitch!.phase, aligned: b.masterSwitch!.alignedAtCenter, pulled: b.masterSwitch!.pulled };
   };
-  expect(finish(false, true)).toBe('await_displacement');
-  expect(finish(true, false)).toBe('pulled');
-  expect(finish(true, true)).toBe('pulled');
+  expect(finish(false, true)).toEqual({ phase: 'await_displacement', aligned: false, pulled: false });
+  expect(finish(true, false)).toEqual({ phase: 'ready_center', aligned: true, pulled: false });
+  expect(finish(true, true)).toEqual({ phase: 'ready_center', aligned: true, pulled: false });
 });
 
 it('pointercancel 终止滑动采样，暂停恢复与新手势跨 250/350ms 卡顿保持一致', () => {

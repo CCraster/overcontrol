@@ -162,8 +162,8 @@ export class VoiceDirector {
     // 接力录音与救援提示同为优先级 9。终局接力已有画面和音效提示，声音计入普通战术配额。
     const urgent = tactical && line.priority >= 9 && !(finale && id.startsWith('relay_'));
     if (tactical) {
-      // 苏念的原录音提前揭示下一阶段的机关。保留接力画面和效果。
-      if (finale && id === 'relay_sunian' && !s.boss?.metaPlaque?.shattered) return;
+      // 苏念原录音提及“假牌匾”，在 3-3 实际击碎假牌匾前全程屏蔽（含 3-1/3-2，保留接力画面与特效，M-02）
+      if (id === 'relay_sunian' && !s.boss?.metaPlaque?.shattered) return;
       if (!urgent && !tutorial &&
           (this.tacticalCount >= (finale ? 4 : 8) || now - this.lastTactical < (finale ? 8.5 : 5))) return;
     } else {

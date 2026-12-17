@@ -5,7 +5,7 @@ export const RULESET_VERSION = '2.0.0';
 export const CONTENT_VERSION = '2.0.0';
 export const DAILY_CHALLENGE_VERSION = 'v2-daily-2';
 /** 独立评分规则版本（用于隔离不同评分规则下的每日异常最高分与评级记录，不改动当日题目本身） */
-export const SCORING_RULESET_VERSION = 's2';
+export const SCORING_RULESET_VERSION = 's3';
 
 export type ActId = 'act1' | 'act2' | 'act3';
 export type StageId = '1-1' | '1-2' | '1-3' | '2-1' | '2-2' | '2-3' | '3-1' | '3-2' | '3-3';

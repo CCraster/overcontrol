@@ -1,7 +1,7 @@
 import type { CheckpointPersistenceState } from '../storage/saveStore';
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
 import pkg from '../../package.json';
-import { createDailyBreachDefinition } from '../campaign/dailyChallenge';
+import { createDailyBreachDefinition, formatUtcDateKey } from '../campaign/dailyChallenge';
 import {
   ACTS,
   PLAYABLE_SQUAD_CONFIGS,
@@ -146,7 +146,7 @@ export function HomeScreen(props: HomeScreenProps) {
   } = props;
 
   const stageRef = useRef<HTMLDivElement>(null);
-  const gesture = useRef<{ id: number; x: number; y: number; dragging: boolean } | null>(null);
+  const gesture = useRef<{ id: number; x: number; y: number; dragging: boolean; captured: boolean } | null>(null);
   const pendingSquad = useRef<PlayableSquadId | null>(null);
   const unlocking = useRef(false);
   const disabled = hidden || props.controlsDisabled;
@@ -194,7 +194,8 @@ export function HomeScreen(props: HomeScreenProps) {
   const isFresh = save.completedStages.length === 0;
   const stageDef = STAGE_MAP[save.selectedStageId] ?? STAGE_MAP['1-1'];
   const squadDef = PLAYABLE_SQUAD_MAP[save.selectedSquadId] ?? PLAYABLE_SQUAD_MAP.engineers;
-  const dailyDef = createDailyBreachDefinition();
+  const dateUtc = formatUtcDateKey();
+  const dailyDef = useMemo(() => createDailyBreachDefinition(dateUtc), [dateUtc]);
   const campaign = save.selectedAscensionLevel === 0 && save.campaignProgress?.nextStageId === stageDef.id
     ? save.campaignProgress : null;
   const inherited = campaign?.squadId === save.selectedSquadId;
@@ -336,7 +337,7 @@ export function HomeScreen(props: HomeScreenProps) {
             alt="OVERCONTROL"
             width={960}
             height={324}
-            decoding="sync"
+            decoding="async"
           />
         </button>
         <div className="v2-home-ribbon">2048 · 全城离线手操反攻</div>
@@ -352,8 +353,14 @@ export function HomeScreen(props: HomeScreenProps) {
         aria-label="左右拖动开火 · 轻点接通手台"
         onPointerDown={e => {
           if (disabled || gesture.current || !e.isPrimary || e.button !== 0) return;
-          gesture.current = { id: e.pointerId, x: e.clientX, y: e.clientY, dragging: false };
-          e.currentTarget.setPointerCapture(e.pointerId);
+          let captured = false;
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+            captured = true;
+          } catch {
+            // 兼容合成指针或不支持 pointer capture 的环境
+          }
+          gesture.current = { id: e.pointerId, x: e.clientX, y: e.clientY, dragging: false, captured };
         }}
         onPointerMove={moveGesture}
         onPointerUp={e => {
@@ -362,6 +369,10 @@ export function HomeScreen(props: HomeScreenProps) {
           if (!g || g.id !== e.pointerId) return;
           cancelGesture(e);
           if (!g.dragging) handlePokeScene();
+        }}
+        onPointerLeave={e => {
+          const g = gesture.current;
+          if (g && g.id === e.pointerId && !g.captured) cancelGesture(e);
         }}
         onPointerCancel={cancelGesture}
         onLostPointerCapture={cancelGesture}
@@ -499,12 +510,28 @@ export function StoryIntroModal(props: StoryIntroModalProps) {
 
 /** 撕裂完成时才记录已读。指针中断可以重新拖动，按钮提供键盘与读屏操作。 */
 export function FirstRunTearNoticeModal({ onFinishToHome, onStartBattleNow, onTear }: StoryIntroModalProps) {
-  const drag = useRef<{ id: number; x: number; distance: number } | null>(null);
+  const drag = useRef<{ id: number; x: number; distance: number; captured: boolean } | null>(null);
   const timer = useRef<number | null>(null);
   const [progress, setProgress] = useState(0);
   const [torn, setTorn] = useState(false);
-  useEffect(() => () => {
-    if (timer.current !== null) window.clearTimeout(timer.current);
+  useEffect(() => {
+    const clearDrag = () => {
+      if (!drag.current) return;
+      drag.current = null;
+      setProgress(0);
+    };
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && document.hidden) clearDrag();
+    };
+    window.addEventListener?.('blur', clearDrag);
+    window.addEventListener?.('pagehide', clearDrag);
+    document?.addEventListener?.('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener?.('blur', clearDrag);
+      window.removeEventListener?.('pagehide', clearDrag);
+      document?.removeEventListener?.('visibilitychange', onVisibility);
+      if (timer.current !== null) window.clearTimeout(timer.current);
+    };
   }, []);
 
   function tear() {
@@ -543,8 +570,14 @@ export function FirstRunTearNoticeModal({ onFinishToHome, onStartBattleNow, onTe
             <div className="v2-tear-strip" aria-hidden="true"
               onPointerDown={e => {
                 if (!e.isPrimary || e.button !== 0 || torn) return;
-                e.currentTarget.setPointerCapture(e.pointerId);
-                drag.current = { id: e.pointerId, x: e.clientX, distance: e.currentTarget.clientWidth * .45 };
+                let captured = false;
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  captured = true;
+                } catch {
+                  // 兼容不支持 pointer capture 的环境
+                }
+                drag.current = { id: e.pointerId, x: e.clientX, distance: e.currentTarget.clientWidth * .45, captured };
               }}
               onPointerMove={e => {
                 const start = drag.current;
@@ -552,6 +585,10 @@ export function FirstRunTearNoticeModal({ onFinishToHome, onStartBattleNow, onTe
                 const ratio = Math.max(0, (e.clientX - start.x) / start.distance);
                 if (ratio >= 1) tear();
                 else setProgress(ratio);
+              }}
+              onPointerLeave={e => {
+                const start = drag.current;
+                if (start && start.id === e.pointerId && !start.captured) resetDrag(e);
               }}
               onLostPointerCapture={resetDrag} onPointerCancel={resetDrag} onPointerUp={resetDrag}>
               <i />按住向右撕开　›››

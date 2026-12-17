@@ -325,7 +325,7 @@ describe('M1 评分漏洞止血、安全时间缩放、空档遥测与全 9 关 
 
   it('每日异常 challengeId 携带独立评分规则版本以隔离新旧评分成绩且保留当日确定性题目', () => {
     const daily = createDailyBreachDefinition('2026-12-16');
-    expect(SCORING_RULESET_VERSION).toBe('s2');
+    expect(SCORING_RULESET_VERSION).toBe('s3');
     expect(daily.challengeId).toContain(`-${SCORING_RULESET_VERSION}`);
     expect(daily.seed).toBe(963115);
     expect(daily.stageId).toBe('3-3');

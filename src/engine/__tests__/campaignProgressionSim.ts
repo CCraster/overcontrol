@@ -116,9 +116,13 @@ function runRoute(job: RouteJob): RouteOutcome {
         s = sim.getSnapshot();
       }
       if (s.boss?.phase === 1 || s.boss?.phase === 2 || s.boss?.phase === 3) bossTicks++;
-      const d = decideTarget(s, core, mem);
-      if (d.dash) sim.nudgeTargetX(d.x >= s.playerX ? 1.8 : -1.8, sim.getExactInputClockSec());
-      sim.setTargetX(d.x);
+      if (s.boss?.masterSwitch?.active && s.boss.masterSwitch.alignedAtCenter) {
+        sim.setMasterSwitchPull(1, true);
+      } else {
+        const d = decideTarget(s, core, mem);
+        if (d.dash) sim.nudgeTargetX(d.x >= s.playerX ? 1.8 : -1.8, sim.getExactInputClockSec());
+        sim.setTargetX(d.x);
+      }
       s = sim.step(DT).snapshot;
     }
 

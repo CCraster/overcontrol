@@ -226,4 +226,18 @@ describe('每帧语音选择', () => {
     for (let i = 1; i <= 3; i++) expect(frame(123 + 12 * i, [camera], late)).toHaveLength(1);
     expect(frame(180, [camera], late)).toEqual([]);
   });
+
+  it('M-02：苏念接力语音在 3-1、3-2 与 3-3 击碎假牌匾前全程屏蔽，击碎后才允许播放', () => {
+    for (const stageId of ['3-1', '3-2', '3-3'] as const) {
+      const { frame } = frameRunner();
+      expect(frame(30, [voice('relay_sunian')], { stageId, actId: 'act3' })).toEqual([]);
+    }
+    const { frame } = frameRunner();
+    const afterShatter = {
+      stageId: '3-3' as const,
+      actId: 'act3' as const,
+      boss: { active: true, phase: 2 as const, railTelegraphLane: null, metaPlaque: { active: false, shattered: true } } as M1Snapshot['boss'],
+    };
+    expect(frame(30, [voice('relay_sunian')], afterShatter)).toEqual(['relay_sunian']);
+  });
 });

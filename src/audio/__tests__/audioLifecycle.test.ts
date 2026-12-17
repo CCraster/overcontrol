@@ -1272,4 +1272,82 @@ describe('iOS Safari / PWA 后台切换与 WebKit interrupted 音频恢复回归
 
     audio.dispose();
   });
+
+  it('3-3 戏剧静默在切回 run / overclock 强度时立即解除并恢复 BGM 增益', async () => {
+    const audio = new AudioEngine({
+      bgmVolume: 0.75,
+      sfxVolume: 0.75,
+      voiceVolume: 0.75,
+      hapticsEnabled: true,
+      ecoMode: false,
+    });
+    audio.unlock();
+    await flushPromises();
+
+    audio.setIntensity('boss2');
+    await flushPromises();
+    audio.setDramaticSilence(true);
+    const dramaticGain = (audio as unknown as { dramaticGain: { gain: FakeGainParam } }).dramaticGain;
+    expect(dramaticGain.gain.calls.at(-1)?.v).toBeCloseTo(0.025, 4);
+
+    audio.setIntensity('run');
+    await flushPromises();
+    expect(dramaticGain.gain.calls.at(-1)?.v).toBeCloseTo(1, 4);
+
+    audio.setIntensity('boss2');
+    await flushPromises();
+    audio.setDramaticSilence(true);
+    expect(dramaticGain.gain.calls.at(-1)?.v).toBeCloseTo(0.025, 4);
+
+    audio.setIntensity('overclock');
+    await flushPromises();
+    expect(dramaticGain.gain.calls.at(-1)?.v).toBeCloseTo(1, 4);
+
+    audio.dispose();
+  });
+
+  it('M-03：击碎假牌匾与拉下总闸立即打断过期旧广播，不让失效指令压住终局高潮', async () => {
+    const audio = new AudioEngine({
+      bgmVolume: 0.75,
+      sfxVolume: 0.75,
+      voiceVolume: 0.75,
+      hapticsEnabled: true,
+      ecoMode: false,
+    });
+    audio.unlock();
+    await flushPromises();
+
+    // 1) 正在播假牌匾邀请语音时，玩家击碎假牌匾 -> 立刻打断旧广播并切播击碎反馈
+    audio.triggerVoice('omni99_plaque_offer');
+    await flushPromises();
+    const ctx = FakeAudioContext.instances[0]!;
+    const offerSrc = [...ctx.sources].reverse().find((s) => !s.loop && !s.stopped && (s.buffer?.duration ?? 0) > 1);
+    expect(offerSrc).toBeTruthy();
+    expect(audio.getDebugState().activeVoiceLineId).toBe('omni99_plaque_offer');
+
+    audio.consumeEvents([
+      { type: 'meta_plaque_shattered', x: 0, z: -18 },
+      { type: 'voice', lineId: 'omni99_plaque_broken' },
+    ]);
+    await flushPromises();
+    expect(offerSrc!.stopped).toBe(true);
+    expect(audio.getDebugState().activeVoiceLineId).toBe('omni99_plaque_broken');
+
+    // 2) 正在播总闸指引语音时，玩家拉下总闸 -> 立刻打断拉闸指引并切播终章结语
+    audio.triggerVoice('omni99_switch_open');
+    await flushPromises();
+    const switchSrc = [...ctx.sources].reverse().find((s) => !s.loop && !s.stopped && (s.buffer?.duration ?? 0) > 1);
+    expect(switchSrc).toBeTruthy();
+    expect(audio.getDebugState().activeVoiceLineId).toBe('omni99_switch_open');
+
+    audio.consumeEvents([
+      { type: 'master_switch_pulled' },
+      { type: 'voice', lineId: 'omni99_epilogue' },
+    ]);
+    await flushPromises();
+    expect(switchSrc!.stopped).toBe(true);
+    expect(audio.getDebugState().activeVoiceLineId).toBe('omni99_epilogue');
+
+    audio.dispose();
+  });
 });

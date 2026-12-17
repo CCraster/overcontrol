@@ -95,7 +95,6 @@ function createPageSceneHarness(seed: number | RunConfig) {
     activePointerId: null,
     lastClientX: 0,
     victoryReportedForRun: false,
-    carveDustCooldown: 0,
     impactPunch: 0,
     fovKick: 0,
     motion: new CombatMotion(),
@@ -138,7 +137,6 @@ function createPageSceneHarness(seed: number | RunConfig) {
       setProtocolAct: vi.fn(),
       reset: () => {},
       consumeEvents: () => ({ impactPunch: 0 }),
-      emitCarveDust: () => {},
     },
     switchActBiome: () => {},
     scorchPool: { stamp: () => {} },
@@ -156,7 +154,10 @@ function createPageSceneHarness(seed: number | RunConfig) {
     'getIntraFrameSec',
     'advanceSimulationStep',
     'consumeCombatEvents',
+    'flushStepFeedback',
     'projectCallouts',
+    'setMasterSwitchPull',
+    'releaseMasterSwitchPull',
     'startGame',
     'loadStage',
     'returnToHub',
@@ -298,6 +299,71 @@ beforeEach(() => setStorageLockProvider(createMemoryStorageLockProvider()));
 afterEach(() => setStorageLockProvider(null));
 
 describe('PlayableFirstScene 真实页面输入时间戳、暂停事件与 Boss 浮字时效回归（P1-07 / P1-20 / P1-16）', () => {
+  it('首页快速起滑与反向触发独立冲量，减弱动态效果时保留移动并取消压弯', () => {
+    const scene: PlayableFirstScene = Object.assign(Object.create(PlayableFirstScene.prototype), {
+      homeX: 0, homeTarget: 1.5, homeVelocity: 0, homeSlideBoost: 0,
+    });
+    const slide = (reduced = false) => scene['advanceHomeSlide'](1 / 60, reduced);
+    expect(slide()).toBeLessThan(0);
+    expect(scene['homeSlideBoost']).toBe(1);
+    slide();
+    expect(scene['homeSlideBoost']).toBeLessThan(1);
+    scene['homeTarget'] = -1.5;
+    expect(slide()).toBeGreaterThan(0);
+    expect(scene['homeSlideBoost']).toBe(1);
+    for (let i = 0; i < 60; i++) slide();
+    expect(scene['homeSlideBoost']).toBe(0);
+    scene['homeTarget'] = 1;
+    expect(slide(true)).toBe(0);
+    expect(scene['homeX']).toBeGreaterThan(-1.4);
+    expect(scene['homeSlideBoost']).toBe(0);
+  });
+
+  it('遮罩停掉唯一 RAF，恢复首帧跳过等待时间，销毁后不会重新启动', () => {
+    const frames = new Map<number, FrameRequestCallback>();
+    let id = 0;
+    vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => {
+      frames.set(++id, fn);
+      return id;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (key: number) => frames.delete(key));
+    let now = 120;
+    vi.stubGlobal('performance', { now: () => now });
+    const renderFrame = vi.fn();
+    const scene: PlayableFirstScene = Object.assign(Object.create(PlayableFirstScene.prototype), {
+      lastRafMs: -1, renderingPaused: false, syncViewportSize: vi.fn(), renderFrame,
+    });
+    try {
+      scene['animate'] = scene['animate'].bind(scene);
+      scene['animate']();
+      expect(frames.size).toBe(1);
+      const stale = frames.get(id)!;
+      scene.setRenderingPaused(true);
+      scene.setRenderingPaused(true);
+      stale(now);
+      expect(frames.size).toBe(0);
+      expect(scene['activeRafCount']).toBe(0);
+      expect(renderFrame).toHaveBeenCalledOnce();
+      now += 15000;
+      scene.setRenderingPaused(false);
+      scene.setRenderingPaused(false);
+      expect(frames.size).toBe(1);
+      expect(scene['activeRafCount']).toBe(1);
+      expect(renderFrame).toHaveBeenLastCalledWith(now, 16.67);
+      const next = frames.get(id)!;
+      frames.delete(id);
+      now += 21;
+      next(now);
+      expect(renderFrame).toHaveBeenLastCalledWith(now, 21);
+      scene.setRenderingPaused(true);
+      scene['disposed'] = true;
+      scene.setRenderingPaused(false);
+      expect(frames.size).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('战斗事件驱动独立收获牌与 220ms 边缘脉冲，连续掉落依次显示，普通归队不打断', () => {
     const clock = vi.spyOn(performance, 'now').mockReturnValue(100);
     try {
@@ -3055,7 +3121,7 @@ describe('R6 页面真实结算和突击承接回调', () => {
   });
 
   // Node 下只替换 Hook 调度、计时器及渲染场景。事件、按钮、存档事务和模拟终局均使用正式代码。
-  async function mountPage(firstErrorKey?: string) {
+  async function mountPage(firstErrorKey?: string, search = '') {
     vi.resetModules();
     const slots: unknown[] = [];
     let index = 0;
@@ -3067,6 +3133,8 @@ describe('R6 页面真实结算和突击承接回调', () => {
     const loadStage = vi.fn();
     const applySettings = vi.fn();
     const setStartingSquad = vi.fn();
+    const setRenderingPaused = vi.fn();
+    const stateWrite = vi.fn();
     const playInterfaceVoice = vi.fn();
     let { snap, profile } = playForSettlement({
       ...createDefaultRunConfig('1-1', 'engineers', 100000),
@@ -3136,7 +3204,7 @@ describe('R6 页面真实结算和突击承接回调', () => {
     vi.stubGlobal('navigator', { locks: { request: lock } });
     vi.stubGlobal('indexedDB', pageIndexedDB());
     vi.stubGlobal('window', {
-      location: { search: '' },
+      location: { search },
       localStorage: {
         getItem,
         setItem,
@@ -3169,6 +3237,7 @@ describe('R6 页面真实结算和突击承接回调', () => {
         applyStageLighting() {}
         applySettings = applySettings;
         setStartingSquad = setStartingSquad;
+        setRenderingPaused = setRenderingPaused;
         playInterfaceVoice = playInterfaceVoice;
         endHomeDrive() {}
         togglePause() {
@@ -3193,6 +3262,7 @@ describe('R6 页面真实结算和突击承接回调', () => {
         return [
           slots[key],
           (next: unknown) => {
+            stateWrite(next);
             slots[key] = typeof next === 'function' ? next(slots[key]) : next;
           },
         ];
@@ -3229,6 +3299,7 @@ describe('R6 页面真实结算和突击承接回调', () => {
       onClearAllSaves?: () => void;
       onDeployCampaign?: (stage: '1-1', squad: 'engineers', asc: 0, ev: undefined, opts: { nakedChallenge: boolean }) => void;
       onOpenHub?: () => void;
+      onBackHome?: () => void;
       onClose?: () => void;
       onResumeOvercontrolRun?: () => Promise<void>;
       activeRun?: OvercontrolRunState | null;
@@ -3297,6 +3368,8 @@ describe('R6 页面真实结算和突击承接回调', () => {
       lock,
       applySettings,
       setStartingSquad,
+      setRenderingPaused,
+      stateWrite,
       playInterfaceVoice,
       get callbacks() { return callbacks; },
       battle(snapshot: M1Snapshot, reward: Parameters<NonNullable<PlayableCallbacks['onReward']>>[0] = null) {
@@ -3316,6 +3389,71 @@ describe('R6 页面真实结算和突击承接回调', () => {
       },
     };
   }
+
+  it('首页首帧后才预热中枢，撕单、中枢、车间和设置仅在最后一层关闭后恢复渲染', async () => {
+    const page = await mountPage();
+    vi.stubGlobal('document', { getElementById: () => null });
+    const first = page.render();
+    expect(page.timers.has(350)).toBe(false);
+    page.callbacks.onFirstRender!();
+    expect(page.timers.has(350)).toBe(true);
+    expect(page.setRenderingPaused).toHaveBeenLastCalledWith(true);
+    first.components.find(c => c.onFinishToHome)!.onFinishToHome!();
+    const home = page.render().home!;
+    expect(page.setRenderingPaused).toHaveBeenLastCalledWith(false);
+    for (const open of [home.onOpenHub, home.onOpenWorkshop]) {
+      open();
+      const hub = page.render().components.find(c => c.onBackHome)!;
+      expect(page.setRenderingPaused).toHaveBeenLastCalledWith(true);
+      page.setRenderingPaused.mockClear();
+      hub.onOpenSettings!();
+      page.render().components.find(c => c.onClose)!.onClose!();
+      page.render();
+      expect(page.setRenderingPaused).not.toHaveBeenCalled();
+      hub.onBackHome!();
+      page.render();
+      expect(page.setRenderingPaused).toHaveBeenLastCalledWith(false);
+    }
+    home.onOpenSettings();
+    const settings = page.render().components.find(c => c.onClose)!;
+    expect(page.setRenderingPaused).toHaveBeenLastCalledWith(true);
+    settings.onClose!();
+    page.render();
+    expect(page.setRenderingPaused).toHaveBeenLastCalledWith(false);
+  });
+
+  it('暂停、三选一与胜败结算停止渲染，3-3 结案证明与解放演出继续运行', async () => {
+    const page = await mountPage();
+    page.render().components.find(c => c.onFinishToHome)!.onFinishToHome!();
+    page.render();
+    const sim = new M1CoreSimulation(createDefaultRunConfig('3-3', 'engineers', 100002));
+    sim.jumpToBossPhase2();
+    const snap = sim.getSnapshot();
+    for (const status of ['paused', 'choosing', 'defeat', 'victory'] as const) {
+      page.battle({ ...snap, status });
+      page.render();
+      expect(page.setRenderingPaused).toHaveBeenLastCalledWith(true);
+      page.battle(status === 'victory' ? { ...snap, boss: { ...snap.boss!, phase: 'liberating' } } : snap);
+      page.render();
+      expect(page.setRenderingPaused).toHaveBeenLastCalledWith(false);
+    }
+  });
+
+  it('关闭调试显示时指标不会写入 React 状态，打开后同一回调开始更新', async () => {
+    const page = await mountPage();
+    const home = page.render().home!;
+    const { onMetrics, metricsNeeded } = page.callbacks;
+    const metrics = { fps: 49, frameMs: 20, drawCalls: 60, triangles: 2000, width: 390, height: 844, dpr: 1 };
+    expect(metricsNeeded!()).toBe(false);
+    page.stateWrite.mockClear();
+    onMetrics!(metrics);
+    expect(page.stateWrite).not.toHaveBeenCalled();
+    for (let i = 0; i < 7; i++) home.onLogoTap!();
+    page.render();
+    expect(metricsNeeded!()).toBe(true);
+    onMetrics!(metrics);
+    expect(page.stateWrite).toHaveBeenLastCalledWith(metrics);
+  });
 
   it('暂停页保留最近六句无线电通讯，忽略待机播报，新局清空', async () => {
     const page = await mountPage();
@@ -3346,7 +3484,7 @@ describe('R6 页面真实结算和突击承接回调', () => {
     mp.elapsedSec = 5.99;
     page.battle(hud);
     const view = page.render();
-    for (const value of ['托管结案证明', 'RANK S+', '19183', '142', '98s', '签收 S+ 永久休假', '第 99 条']) {
+    for (const value of ['托管结案证明', 'RANK S', '19183', '142', '98s', '签收 S 级永久休假', '第 99 条']) {
       expect(view.modal).toContain(value);
     }
     expect(view.text + view.modal).not.toMatch(/滑向|签字封印|轰碎|紧急通讯|牌匾|总闸|异常脉动/);
@@ -3663,6 +3801,7 @@ describe('R6 页面真实结算和突击承接回调', () => {
 
     const handoff = page.render();
     expect(handoff.text).toContain('5 秒后自动切入');
+    expect(page.setRenderingPaused).toHaveBeenLastCalledWith(true);
     expect(handoff.text).toContain('轻点屏幕暂停倒计时');
     expect(page.timers.has(5000)).toBe(true);
     expect(page.intervals.has(200)).toBe(true);
@@ -3707,8 +3846,8 @@ describe('R6 页面真实结算和突击承接回调', () => {
     expect((page.loadStage.mock.calls[1]![0] as RunConfig).stageId).toBe('1-3');
   });
 
-  async function startTrial(memoryOnly = false) {
-    const page = await mountPage();
+  async function startTrial(memoryOnly = false, search = '') {
+    const page = await mountPage(undefined, search);
     page.env.disk = parseCampaignSaveV2({ completedStages: ['1-1', '1-2', '1-3'] });
     page.render().components.find((c) => c.onFinishToHome)?.onFinishToHome!();
     await flush();
@@ -4214,6 +4353,7 @@ describe('R6 页面真实结算和突击承接回调', () => {
     await flush();
     dbgPage.render().click('重新开启');
     expect(dbgPage.render().components.find((c) => c.onSelectRouteAndDeploy)).toBeDefined();
+    expect(dbgPage.setRenderingPaused).toHaveBeenLastCalledWith(true);
 
     // 8) loadStage 仅单次读取 options.runId 自有字段，且 lockSettlementSnapshot 忽略继承的 challengeId
     const proto = Object.prototype as Record<string, unknown>;
@@ -4263,5 +4403,846 @@ describe('R6 页面真实结算和突击承接回调', () => {
       delete proto.runId;
       delete proto.challengeId;
     }
+  });
+
+  it('暂停渲染循环期间触发 Debug 单步或状态修改应渲染单帧预览而不重启 RAF', () => {
+    const proto = PlayableFirstScene.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+    const p = createPageSceneHarness(20260601);
+    const renderFrame = vi.fn();
+    p.harness.renderingPaused = true;
+    p.harness.disposed = false;
+    p.harness.activeRafCount = 0;
+    p.harness.simTime = 0;
+    (p.harness.fx as Record<string, unknown>).update = vi.fn();
+    (p.harness.camera as Record<string, unknown>).position = { x: 0, y: 6.5, z: 15.2 };
+    p.harness.renderFrame = renderFrame;
+    p.harness.renderPausedPreviewFrame = proto.renderPausedPreviewFrame!.bind(p.harness);
+    p.harness.stepSingleDebugTick = proto.stepSingleDebugTick!.bind(p.harness);
+    p.harness.debugSetAegis = proto.debugSetAegis!.bind(p.harness);
+
+    (p.harness.startGame as () => void)();
+    (p.harness.stepSingleDebugTick as () => void)();
+    expect(renderFrame).toHaveBeenCalledTimes(1);
+    expect(renderFrame.mock.calls[0]?.[1]).toBe(0);
+    expect(p.harness.activeRafCount).toBe(0);
+
+    (p.harness.debugSetAegis as (n: number) => void)(2);
+    expect(renderFrame).toHaveBeenCalledTimes(2);
+    expect(renderFrame.mock.calls[1]?.[1]).toBe(0);
+
+    p.harness.disposed = true;
+    (p.harness.debugSetAegis as (n: number) => void)(1);
+    expect(renderFrame).toHaveBeenCalledTimes(2);
+  });
+
+  it('M-05 & P1-09 & P1-03 & H-01：武器箱奖励即时弹出、检查站浮字不丢、全局快捷键屏蔽控件与修饰键、键盘拉闸经时钟入队', () => {
+    const proto = PlayableFirstScene.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+    const p = createPageSceneHarness(createDefaultRunConfig('2-2', 'engineers', 20260705));
+    p.harness.flushStepFeedback = proto.flushStepFeedback!.bind(p.harness);
+    (p.harness.startGame as () => void)();
+    const sim = p.harness.sim as M1CoreSimulation;
+    const crateProp = (
+      sim as unknown as {
+        spawnProp: (kind: string, lane: number, z: number, hp: number, weaponId: string) => Record<string, unknown>;
+      }
+    ).spawnProp('weapon_crate', 0, -10, 1, 'arc_coil');
+    (sim as unknown as { openWeaponCrate: (prop: Record<string, unknown>) => void }).openWeaponCrate(crateProp);
+    (p.harness.selectProtocol as (choice: string) => void)('extract_module');
+    const motion = p.harness.motion as CombatMotion;
+    const reward = motion.currentReward(1000);
+    expect(reward).toMatchObject({ title: '焊接模块 · 电弧链闪', tone: 'cyan' });
+
+    // P1-09：选择检查站协议时零步产生的炮台上线浮字必须被投影而不被吞掉
+    const p13 = createPageSceneHarness(createDefaultRunConfig('1-3', 'engineers', 20260707));
+    p13.harness.flushStepFeedback = proto.flushStepFeedback!.bind(p13.harness);
+    (p13.harness.startGame as () => void)();
+    const sim13 = p13.harness.sim as M1CoreSimulation;
+    for (let i = 0; i < 60 * 40 && sim13.getSnapshot().status === 'playing'; i++) sim13.step(1 / 60);
+    expect(sim13.getSnapshot().status).toBe('choosing');
+    p13.projectedBatches.length = 0;
+    (p13.harness.selectProtocol as (choice: string) => void)('missile_turrets');
+    expect(p13.projectedBatches.length).toBeGreaterThan(0);
+
+    // P1-01 & P1-03：键盘驱动 3-3 总闸经由逻辑时钟入队，聚焦按钮、Ctrl+S 与渲染暂停时忽略全局热键
+    const p33 = createPageSceneHarness(createDefaultRunConfig('3-3', 'engineers', 20260706));
+    p33.harness.setMasterSwitchPull = proto.setMasterSwitchPull!.bind(p33.harness);
+    p33.harness.renderingPaused = false;
+    const sim33 = p33.harness.sim as M1CoreSimulation;
+    sim33.jumpToBossPhase3(20260706);
+    sim33.setTargetX(1.65);
+    for (let i = 0; i < 30; i++) sim33.step(1 / 60);
+    sim33.setTargetX(0);
+    for (let i = 0; i < 30; i++) sim33.step(1 / 60);
+    expect(sim33.getSnapshot().boss?.masterSwitch?.alignedAtCenter).toBe(true);
+    expect(sim33.getSnapshot().boss?.masterSwitch?.pulled).toBe(false);
+    const keyDown = p33.harness.handleKeyDown as (e: Record<string, unknown>) => void;
+    // 聚焦在按钮上或带修饰键均不穿透
+    keyDown({ key: 'Enter', timeStamp: 100, target: { closest: () => ({}) } });
+    keyDown({ key: 's', timeStamp: 110, ctrlKey: true });
+    sim33.step(1 / 60);
+    expect(sim33.getSnapshot().boss?.masterSwitch?.pullProgress).toBe(0);
+    // 正常按键按逻辑时钟分步拉满
+    keyDown({ key: 'ArrowDown', timeStamp: 120 });
+    sim33.step(1 / 60);
+    expect(sim33.getSnapshot().boss?.masterSwitch?.phase).toBe('pulling');
+    keyDown({ key: 'ArrowDown', timeStamp: 140 });
+    sim33.step(1 / 60);
+    keyDown({ key: ' ', timeStamp: 160 });
+    sim33.step(1 / 60);
+    expect(sim33.getSnapshot().boss?.masterSwitch?.pulled).toBe(true);
+  });
+
+  it('M-08 & P1-10 & P1-11：选路期间真正持锁双击复用在途事务正常出击，离场时新开/续玩/选路异步均不倒灌打开页面或战斗', async () => {
+    const holdNextLock = (page: Awaited<ReturnType<typeof mountPage>>) => {
+      let release!: () => void;
+      let markEntered!: () => void;
+      const entered = new Promise<void>((r) => (markEntered = r));
+      const held = new Promise<void>((r) => (release = r));
+      page.lock.mockImplementationOnce(async (_name: string, _mode: unknown, run: () => unknown) => {
+        markEntered();
+        await held;
+        return run();
+      });
+      return { entered, release };
+    };
+
+    // 1) 选路真正持锁写盘期间双击按钮 -> 复用同一在途 Promise，只出击一次且绝不卡死在整备页（P1-10）
+    const dblPage = await startTrial();
+    const dblLock = holdNextLock(dblPage);
+    const dblIntermission = dblPage.render().components.find((c) => c.onSelectRouteAndDeploy)!;
+    const p1 = dblIntermission.onSelectRouteAndDeploy!('1-1');
+    await dblLock.entered;
+    const p2 = dblIntermission.onSelectRouteAndDeploy!('1-1');
+    expect(p2).toBe(p1);
+    dblLock.release();
+    await p1;
+    await flush();
+    expect(dblPage.loadStage).toHaveBeenCalledTimes(1);
+
+    // 2) 选路真正持锁期间玩家返回中枢 -> 不拉起过期战斗（M-08）
+    const leavePage = await startTrial();
+    const leaveLock = holdNextLock(leavePage);
+    const leaveIntermission = leavePage.render().components.find((c) => c.onSelectRouteAndDeploy)!;
+    const leavePromise = leaveIntermission.onSelectRouteAndDeploy!('1-1');
+    await leaveLock.entered;
+    (leaveIntermission as { onSaveAndReturnHub?: () => void }).onSaveAndReturnHub!();
+    leaveLock.release();
+    await leavePromise;
+    await flush();
+    expect(leavePage.loadStage).not.toHaveBeenCalled();
+
+    // 3) 新开连闯真正持锁期间返回首页 -> 落盘后不强行弹开整备页（P1-11）
+    const startPage = await mountPage();
+    startPage.env.disk = parseCampaignSaveV2({
+      completedStages: ['1-1', '1-2', '1-3'],
+      unlockedStages: ['1-1', '1-2', '1-3', '2-1'],
+      campaignFlags: { act1TrialUnlocked: true },
+    });
+    startPage.render().components.find((c) => c.onFinishToHome)?.onFinishToHome!();
+    await flush();
+    startPage.render().components.find((c) => c.onOpenHub)!.onOpenHub!();
+    const startLock = holdNextLock(startPage);
+    const hub = startPage.render().components.find((c) => c.onStartOvercontrolRun)!;
+    const startPromise = hub.onStartOvercontrolRun!('engineers', 0, undefined, 'act1');
+    await startLock.entered;
+    (hub as { onBackHome?: () => void }).onBackHome!();
+    startLock.release();
+    await startPromise;
+    await flush();
+    expect(startPage.render().components.find((c) => c.onSelectRouteAndDeploy)).toBeUndefined();
+    expect(startPage.loadStage).not.toHaveBeenCalled();
+  });
+
+  it('P0-R2-01 & P1-R2-01：跨多帧 HUD 刷新持续拖动红闸绝不被提前取消，聚焦拉杆连按三下与失焦复位准确生效', async () => {
+    // 1) 验证 V2FirstSceneView 跨多次 HUD 更新传给 MasterSwitchLever 的回调引用保持稳定
+    const page = await mountPage();
+    page.render();
+    await flush();
+    const sim33 = new M1CoreSimulation(createDefaultRunConfig('3-3', 'engineers', 20260723));
+    sim33.jumpToBossPhase3(20260723);
+    sim33.setTargetX(1.65);
+    for (let i = 0; i < 30; i++) sim33.step(1 / 60);
+    sim33.setTargetX(0);
+    for (let i = 0; i < 30; i++) sim33.step(1 / 60);
+    const snap0 = sim33.getSnapshot();
+    expect(snap0.boss?.masterSwitch?.alignedAtCenter).toBe(true);
+    page.callbacks.onHudUpdate?.(snap0);
+    const lever1 = page.render().components.find((c) => 'sw' in (c as object)) as
+      | { onPull?: unknown; onStep?: unknown; onRelease?: unknown }
+      | undefined;
+    expect(lever1?.onPull).toBeTypeOf('function');
+    expect(lever1?.onStep).toBeTypeOf('function');
+    expect(lever1?.onRelease).toBeTypeOf('function');
+    sim33.step(1 / 60);
+    page.callbacks.onHudUpdate?.(sim33.getSnapshot());
+    const lever2 = page.render().components.find((c) => 'sw' in (c as object)) as
+      | { onPull?: unknown; onStep?: unknown; onRelease?: unknown }
+      | undefined;
+    expect(lever2?.onPull).toBe(lever1?.onPull);
+    expect(lever2?.onStep).toBe(lever1?.onStep);
+    expect(lever2?.onRelease).toBe(lever1?.onRelease);
+
+    // 2) 用真实 Hook 生命周期（useEffect 依赖比较 + 清理 + blur 监听）驱动 MasterSwitchLever 跨 300ms / 600ms / 1s 多帧 HUD 刷新持续拖拽
+    vi.resetModules();
+    const hookSlots: unknown[] = [];
+    let hookIdx = 0;
+    const pendingEffects: Array<() => void> = [];
+    const winListeners = new Map<string, Set<() => void>>();
+    const docListeners = new Map<string, Set<() => void>>();
+    vi.stubGlobal('window', {
+      addEventListener: (name: string, fn: () => void) => {
+        if (!winListeners.has(name)) winListeners.set(name, new Set());
+        winListeners.get(name)!.add(fn);
+      },
+      removeEventListener: (name: string, fn: () => void) => winListeners.get(name)?.delete(fn),
+    });
+    vi.stubGlobal('document', {
+      hidden: false,
+      addEventListener: (name: string, fn: () => void) => {
+        if (!docListeners.has(name)) docListeners.set(name, new Set());
+        docListeners.get(name)!.add(fn);
+      },
+      removeEventListener: (name: string, fn: () => void) => docListeners.get(name)?.delete(fn),
+    });
+    vi.doMock('react', async () => {
+      const actual = await vi.importActual<typeof import('react')>('react');
+      return {
+        ...actual,
+        useRef<T>(init: T) {
+          const k = hookIdx++;
+          if (!(k in hookSlots)) hookSlots[k] = { current: init };
+          return hookSlots[k];
+        },
+        useEffect(fn: () => void | (() => void), deps?: unknown[]) {
+          const k = hookIdx++;
+          const prev = hookSlots[k] as { deps?: unknown[]; close?: () => void } | undefined;
+          if (prev && deps && prev.deps && deps.length === prev.deps.length && deps.every((d, i) => d === prev.deps![i])) {
+            return;
+          }
+          pendingEffects.push(() => {
+            prev?.close?.();
+            hookSlots[k] = { deps, close: fn() || undefined };
+          });
+        },
+      };
+    });
+    const { MasterSwitchLever } = await import('../V2FirstSceneView');
+    type SliderProps = {
+      role?: string;
+      children?: unknown;
+      onPointerDown?: (e: unknown) => void;
+      onPointerMove?: (e: unknown) => void;
+      onPointerUp?: (e: unknown) => void;
+      onKeyDown?: (e: unknown) => void;
+    };
+    const findSlider = (node: unknown): SliderProps | undefined => {
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          const hit = findSlider(item);
+          if (hit) return hit;
+        }
+        return undefined;
+      }
+      if (!isValidElement<SliderProps>(node)) return undefined;
+      if (node.props.role === 'slider') return node.props;
+      return findSlider(node.props.children);
+    };
+    const renderLever = (
+      sw: NonNullable<NonNullable<M1Snapshot['boss']>['masterSwitch']>,
+      onPull: (p: number, c: boolean, ev?: Event) => void,
+      onStep: (d: number, ev?: Event) => void,
+      onRelease: (ev?: Event) => void,
+    ) => {
+      hookIdx = 0;
+      const tree = MasterSwitchLever({ sw, onPull, onStep, onRelease });
+      pendingEffects.splice(0).forEach((fn) => fn());
+      return findSlider(tree)!;
+    };
+
+    const pulls: Array<[number, boolean]> = [];
+    const steps: number[] = [];
+    const releases = vi.fn();
+    let swState: NonNullable<NonNullable<M1Snapshot['boss']>['masterSwitch']> = {
+      ...snap0.boss!.masterSwitch!,
+      pullProgress: 0,
+      phase: 'ready_center',
+    };
+    // 故意每次传入新函数身份，验证内部不因父组件 HUD 刷新错误中断拖拽
+    let slider = renderLever(
+      swState,
+      (p, c) => {
+        pulls.push([p, c]);
+        swState = { ...swState, pullProgress: p, phase: c ? 'pulled' : 'pulling', pulled: c };
+      },
+      (d) => steps.push(d),
+      () => releases(),
+    );
+    slider.onPointerDown!({
+      isPrimary: true,
+      button: 0,
+      pointerId: 7,
+      pointerType: 'touch',
+      clientY: 300,
+      stopPropagation: () => {},
+      currentTarget: { setPointerCapture: () => {} },
+    });
+    // 模拟 300ms / 600ms / 1s 期间多次 HUD 刷新（每次传入新 onRelease 闭包）
+    for (const y of [320, 345, 370, 392]) {
+      slider = renderLever(
+        swState,
+        (p, c) => {
+          pulls.push([p, c]);
+          swState = { ...swState, pullProgress: p, phase: c ? 'pulled' : 'pulling', pulled: c };
+        },
+        (d) => steps.push(d),
+        () => releases(),
+      );
+      slider.onPointerMove!({
+        pointerId: 7,
+        pointerType: 'touch',
+        buttons: 1,
+        clientY: y,
+        stopPropagation: () => {},
+      });
+    }
+    expect(releases).not.toHaveBeenCalled();
+    expect(swState.pulled).toBe(true);
+    expect(pulls[pulls.length - 1]).toEqual([1, true]);
+
+    // 3) 聚焦拉杆在单次 HUD 刷新前连续按三次 ArrowDown -> 必须派发 3 次独立 0.36 步进并接入引擎提交
+    steps.length = 0;
+    swState = { ...snap0.boss!.masterSwitch!, pullProgress: 0, phase: 'ready_center' as const, pulled: false };
+    slider = renderLever(
+      swState,
+      () => {},
+      (d) => steps.push(d),
+      () => releases(),
+    );
+    for (let i = 0; i < 3; i++) {
+      slider.onKeyDown!({ key: 'ArrowDown', preventDefault: () => {}, stopPropagation: () => {} });
+    }
+    expect(steps).toEqual([0.36, 0.36, 0.36]);
+
+    // 4) 键盘推进至 36% 后窗口失焦（无拖拽）-> 必须触发复位回调
+    swState = { ...swState, pullProgress: 0.36, phase: 'pulling' as const };
+    renderLever(swState, () => {}, () => {}, () => releases());
+    winListeners.get('blur')?.forEach((fn) => fn());
+    expect(releases).toHaveBeenCalledTimes(1);
+    vi.doUnmock('react');
+  });
+
+  it('P1-R2-03：续玩真正持锁期间放弃本局或打开设置不拉起战斗，新开连闯双击只创建一代事务', async () => {
+    const holdNextLock = (page: Awaited<ReturnType<typeof mountPage>>) => {
+      let release!: () => void;
+      let markEntered!: () => void;
+      const entered = new Promise<void>((r) => (markEntered = r));
+      const held = new Promise<void>((r) => (release = r));
+      page.lock.mockImplementationOnce(async (_name: string, _mode: unknown, run: () => unknown) => {
+        markEntered();
+        await held;
+        return run();
+      });
+      return { entered, release };
+    };
+
+    // 1) 续玩真正持锁期间点击「放弃本局」-> 绝不启动已放弃的战斗，且磁盘断点被清除
+    const abandonPage = await startTrial();
+    abandonPage.render().components.find((c) => c.onSelectRouteAndDeploy)!.onSelectRouteAndDeploy!('1-1');
+    await flush();
+    expect(abandonPage.env.run?.phase).toBe('in_battle');
+    abandonPage.loadStage.mockClear();
+
+    const readySnap1: M1Snapshot = {
+      ...new M1CoreSimulation(createDefaultRunConfig('1-1', 'engineers', 100001)).getSnapshot(),
+      status: 'ready',
+    };
+    abandonPage.callbacks.onHudUpdate?.(readySnap1);
+    abandonPage.render().components.find((c) => c.onOpenHub)?.onOpenHub!();
+    const hub1 = abandonPage.render().components.find(
+      (c) => c.onResumeOvercontrolRun && (c as { onAbandonOvercontrolRun?: () => Promise<void> }).onAbandonOvercontrolRun,
+    ) as {
+      onResumeOvercontrolRun?: () => Promise<void>;
+      onAbandonOvercontrolRun?: () => Promise<void>;
+    };
+    const lock1 = holdNextLock(abandonPage);
+    const resumeP1 = hub1.onResumeOvercontrolRun!();
+    await lock1.entered;
+    const abandonP1 = hub1.onAbandonOvercontrolRun!();
+    lock1.release();
+    await Promise.all([resumeP1, abandonP1]);
+    await flush();
+    expect(abandonPage.loadStage).not.toHaveBeenCalled();
+    expect(abandonPage.env.run).toBeNull();
+
+    // 2) 续玩真正持锁期间打开设置 -> 不在设置弹窗背后拉起战斗
+    const settingsPage = await startTrial();
+    settingsPage.render().components.find((c) => c.onSelectRouteAndDeploy)!.onSelectRouteAndDeploy!('1-1');
+    await flush();
+    settingsPage.loadStage.mockClear();
+    const readySnap2: M1Snapshot = {
+      ...new M1CoreSimulation(createDefaultRunConfig('1-1', 'engineers', 100002)).getSnapshot(),
+      status: 'ready',
+    };
+    settingsPage.callbacks.onHudUpdate?.(readySnap2);
+    settingsPage.render().components.find((c) => c.onOpenHub)?.onOpenHub!();
+    const hub2 = settingsPage.render().components.find((c) => c.onResumeOvercontrolRun && c.onOpenSettings)!;
+    const lock2 = holdNextLock(settingsPage);
+    const resumeP2 = hub2.onResumeOvercontrolRun!();
+    await lock2.entered;
+    hub2.onOpenSettings!();
+    lock2.release();
+    await resumeP2;
+    await flush();
+    expect(settingsPage.loadStage).not.toHaveBeenCalled();
+
+    // 3) 新开连闯真正持锁期间双击 -> 复用同一 Promise，runGeneration 仅递增一次
+    const startDblPage = await mountPage();
+    startDblPage.env.disk = parseCampaignSaveV2({
+      completedStages: ['1-1', '1-2', '1-3'],
+      unlockedStages: ['1-1', '1-2', '1-3', '2-1'],
+      campaignFlags: { act1TrialUnlocked: true },
+    });
+    startDblPage.render().components.find((c) => c.onFinishToHome)?.onFinishToHome!();
+    await flush();
+    startDblPage.render().components.find((c) => c.onOpenHub)!.onOpenHub!();
+    const hub3 = startDblPage.render().components.find((c) => c.onStartOvercontrolRun)!;
+    const lock3 = holdNextLock(startDblPage);
+    const sp1 = hub3.onStartOvercontrolRun!('engineers', 0, undefined, 'act1');
+    await lock3.entered;
+    const sp2 = hub3.onStartOvercontrolRun!('engineers', 0, undefined, 'act1');
+    expect(sp2).toBe(sp1);
+    lock3.release();
+    await sp1;
+    await flush();
+    expect(startDblPage.env.run?.runGeneration).toBe(1);
+  });
+
+  it('P2-R2-02：LazyPanelErrorBoundary 从加载态转为失败态时保持阻塞暂停，绝不恢复底层战斗', async () => {
+    const { LazyPanelErrorBoundary } = await import('../V2FirstSceneView');
+    const changes: boolean[] = [];
+    const boundary = new LazyPanelErrorBoundary({
+      panel: { Panel: (() => null) as never, preload: async () => ({ default: (() => null) as never }), retry: () => {} },
+      panelProps: {},
+      onHome: () => {},
+      onBlockingChange: (b) => changes.push(b),
+    });
+    boundary.componentDidMount();
+    // 1) Suspense fallback 挂载 -> loadingBlocked = true -> 通知 true
+    (boundary as unknown as { setLoadingBlocked: (b: boolean) => void }).setLoadingBlocked(true);
+    expect(changes).toEqual([true]);
+    // 2) 加载失败触发 getDerivedStateFromError -> componentDidUpdate -> 随后旧 fallback 卸载调用 setLoadingBlocked(false)
+    boundary.state = { failed: true };
+    boundary.componentDidUpdate();
+    (boundary as unknown as { setLoadingBlocked: (b: boolean) => void }).setLoadingBlocked(false);
+    // 阻塞状态必须仍保持 true，绝不可在失败页露出时发 false 恢复战斗
+    expect(changes).toEqual([true]);
+    // 3) 面板卸载时清理回 false
+    boundary.componentWillUnmount();
+    expect(changes).toEqual([true, false]);
+
+    // 4) 首次渲染即同步报错时，componentDidMount 也必须立即通知阻塞
+    const syncChanges: boolean[] = [];
+    const syncBoundary = new LazyPanelErrorBoundary({
+      panel: { Panel: (() => null) as never, preload: async () => ({ default: (() => null) as never }), retry: () => {} },
+      panelProps: {},
+      onHome: () => {},
+      onBlockingChange: (b) => syncChanges.push(b),
+    });
+    syncBoundary.state = { failed: true };
+    syncBoundary.componentDidMount();
+    expect(syncChanges).toEqual([true]);
+  });
+
+  it('P2-R2-03：DispatchHub 在 UTC 午夜自动切换次日种子，且跨日未刷新时点击出击先刷新而不误发旧种', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-17T23:59:55.000Z'));
+      vi.resetModules();
+      const hookSlots: unknown[] = [];
+      let hookIdx = 0;
+      const pendingEffects: Array<() => void> = [];
+      vi.stubGlobal('window', {
+        setTimeout: globalThis.setTimeout.bind(globalThis),
+        clearTimeout: globalThis.clearTimeout.bind(globalThis),
+        setInterval: globalThis.setInterval.bind(globalThis),
+        clearInterval: globalThis.clearInterval.bind(globalThis),
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      });
+      vi.stubGlobal('document', {
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      });
+      vi.doMock('react', async () => {
+        const actual = await vi.importActual<typeof import('react')>('react');
+        return {
+          ...actual,
+          memo: (fn: unknown) => fn,
+          useState<T>(init: T | (() => T)) {
+            const k = hookIdx++;
+            if (!(k in hookSlots)) hookSlots[k] = typeof init === 'function' ? (init as () => T)() : init;
+            return [
+              hookSlots[k] as T,
+              (v: T | ((prev: T) => T)) => {
+                hookSlots[k] = typeof v === 'function' ? (v as (prev: T) => T)(hookSlots[k] as T) : v;
+              },
+            ];
+          },
+          useMemo<T>(fn: () => T) {
+            return fn();
+          },
+          useEffect(fn: () => void | (() => void), deps?: unknown[]) {
+            const k = hookIdx++;
+            const prev = hookSlots[k] as { deps?: unknown[]; close?: () => void } | undefined;
+            if (prev && deps && prev.deps && deps.length === prev.deps.length && deps.every((d, i) => d === prev.deps![i])) {
+              return;
+            }
+            pendingEffects.push(() => {
+              prev?.close?.();
+              hookSlots[k] = { deps, close: fn() || undefined };
+            });
+          },
+        };
+      });
+      const { DispatchHub } = await import('../DispatchHub');
+      const { createDailyBreachDefinition } = await import('../../campaign/dailyChallenge');
+      const deployDaily = vi.fn();
+      const saveEndgame = parseCampaignSaveV2({
+        completedStages: ['1-1', '1-2', '1-3', '2-1', '2-2', '2-3', '3-1', '3-2', '3-3'],
+        unlockedStages: ['1-1', '1-2', '1-3', '2-1', '2-2', '2-3', '3-1', '3-2', '3-3'],
+        campaignFlags: { endgameModesUnlocked: true },
+      });
+      type BtnProps = { children?: unknown; className?: string; onClick?: (e: { nativeEvent: Event }) => void };
+      const findDeployBtn = (node: unknown): BtnProps | undefined => {
+        if (Array.isArray(node)) {
+          for (const item of node) {
+            const hit = findDeployBtn(item);
+            if (hit) return hit;
+          }
+          return undefined;
+        }
+        if (!isValidElement<BtnProps>(node)) return undefined;
+        if (node.type === 'button' && node.props.className?.includes('v2-hub-deploy-btn')) return node.props;
+        return findDeployBtn(node.props.children);
+      };
+      const renderHub = () => {
+        hookIdx = 0;
+        const tree = (DispatchHub as unknown as (p: Record<string, unknown>) => unknown)({
+          save: saveEndgame,
+          activeRun: null,
+          runPersistenceState: 'none',
+          saveWarning: null,
+          initialTab: 'daily',
+          selectedStageId: '3-3',
+          selectedSquadId: 'engineers',
+          selectedAscension: 0,
+          onSelectStage: () => {},
+          onSelectSquad: () => {},
+          onSelectAscension: () => {},
+          onDeployCampaign: () => {},
+          onDeployDaily: deployDaily,
+          onStartOvercontrolRun: () => {},
+          onResumeOvercontrolRun: () => {},
+          onAbandonOvercontrolRun: () => {},
+          onBuyWorkshop: () => {},
+          onToggleWorkshop: () => {},
+          onResetCampaignProgression: () => {},
+          onReconcileCampaignWorkshop: () => {},
+          onOpenSettings: () => {},
+          onBackHome: () => {},
+        });
+        pendingEffects.splice(0).forEach((fn) => fn());
+        return findDeployBtn(tree)!;
+      };
+
+      const seedDay1 = createDailyBreachDefinition('2026-12-17').seed;
+      const seedDay2 = createDailyBreachDefinition('2026-12-18').seed;
+      const seedDay3 = createDailyBreachDefinition('2026-12-19').seed;
+      expect(String(renderHub().children)).toContain(String(seedDay1));
+
+      // 1) 精准跨越 UTC 午夜（6 秒后为 00:00:01），无需等待 30 秒轮询即自动切换次日种子
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(String(renderHub().children)).toContain(String(seedDay2));
+
+      // 2) 若时钟跳变跨到第三天且定时器尚未回调，点击旧按钮必须先刷新至第三天且不误发出击
+      vi.setSystemTime(new Date('2026-12-19T00:00:01.000Z'));
+      renderHub().onClick!({ nativeEvent: new Event('click') });
+      expect(deployDaily).not.toHaveBeenCalled();
+      expect(String(renderHub().children)).toContain(String(seedDay3));
+      renderHub().onClick!({ nativeEvent: new Event('click') });
+      expect(deployDaily).toHaveBeenCalledTimes(1);
+      // P2-R3-03：出击回调显式携带已校验的 dateUtc，避免二次读钟跨日产生预览与实战种子错配
+      expect(deployDaily).toHaveBeenCalledWith(expect.any(Event), '2026-12-19');
+      vi.doUnmock('react');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('P1-R3-01 & P2-R3-04：红闸在 HUD 更新前失焦立即清空队列、Escape 同步废除当前拖拽，且常规推进每帧仅消费一次语音', () => {
+    // 1) 真实 PlayableFirstScene + M1CoreSimulation：HUD 更新前按 1 次 / 3 次 ↓ 再失焦 -> 立即清空，绝不残留或提交
+    for (const presses of [1, 3]) {
+      const sim = new M1CoreSimulation(createDefaultRunConfig('3-3', 'engineers', 20260731));
+      sim.jumpToBossPhase3(20260731);
+      sim.setTargetX(1.65);
+      for (let i = 0; i < 30; i++) sim.step(1 / 60);
+      sim.setTargetX(0);
+      for (let i = 0; i < 30; i++) sim.step(1 / 60);
+      expect(sim.getSnapshot().boss?.masterSwitch?.alignedAtCenter).toBe(true);
+      const hudPush = vi.fn();
+      const fakeScene = {
+        sim,
+        lastRafMs: 0,
+        lastCombatSettledMs: 0,
+        lastSwitchPullProgress: 0,
+        hudSyncAccum: 0,
+        callbacks: { onHudUpdate: hudPush },
+        getIntraFrameSec: () => 0.001,
+        resolveEventTimeMs: () => 1,
+      };
+      const stepPull = PlayableFirstScene.prototype.stepMasterSwitchPull.bind(fakeScene as never);
+      const releasePull = PlayableFirstScene.prototype.releaseMasterSwitchPull.bind(fakeScene as never);
+      for (let i = 0; i < presses; i++) stepPull(0.36, 1);
+      // 模拟尚未推进到下一逻辑帧时窗口失焦（无事件参数触发同步清空）
+      releasePull();
+      sim.step(1 / 60);
+      expect(sim.getSnapshot().boss?.masterSwitch?.pullProgress, `presses=${presses}`).toBe(0);
+      expect(sim.getSnapshot().boss?.masterSwitch?.pulled, `presses=${presses}`).toBe(false);
+    }
+
+    // 2) P2-R3-04：advanceSimulationStep 每帧严格仅调用一次 VoiceDirector.consume
+    const simVoice = new M1CoreSimulation(createDefaultRunConfig('1-1', 'engineers', 20260732));
+    const consumeSpy = vi.fn();
+    const projectCallouts = vi.fn();
+    const fakeAdvance = {
+      sim: simVoice,
+      lastRafMs: 16,
+      lastCombatSettledMs: 0,
+      lastSwitchPullProgress: 0,
+      hudSyncAccum: 0,
+      lastBossTacticKey: 'none',
+      victoryReportedForRun: false,
+      defeatReportedForRun: false,
+      pointerDown: false,
+      activePointerId: null,
+      audio: { playUiClick: vi.fn(), consumeEvents: vi.fn(), triggerVoice: vi.fn(), setIntensity: vi.fn() },
+      voiceDirector: { consume: consumeSpy },
+      motion: { receive: vi.fn() },
+      squadRig: { triggerHurt: vi.fn() },
+      callbacks: { onHudUpdate: vi.fn() },
+      muted: true,
+      lastAudioSettings: { sfxVolume: 0 },
+      impactPunch: 0,
+      fovKick: 0,
+      damageAnchorUntil: 0,
+      consumeCombatEvents: PlayableFirstScene.prototype['consumeCombatEvents'],
+      projectCallouts,
+    };
+    PlayableFirstScene.prototype['advanceSimulationStep'].call(fakeAdvance as never, 1 / 60);
+    expect(consumeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('P1-R3-01：拖至 45% 后按 Escape 必须废除当前指针并释放捕获，继续拖至底部松手绝不提交', async () => {
+    vi.resetModules();
+    const hookSlots: unknown[] = [];
+    let hookIdx = 0;
+    const pendingEffects: Array<() => void> = [];
+    const winListeners = new Map<string, Set<(e?: unknown) => void>>();
+    vi.stubGlobal('window', {
+      addEventListener: (name: string, fn: (e?: unknown) => void) => {
+        if (!winListeners.has(name)) winListeners.set(name, new Set());
+        winListeners.get(name)!.add(fn);
+      },
+      removeEventListener: (name: string, fn: (e?: unknown) => void) => winListeners.get(name)?.delete(fn),
+    });
+    vi.stubGlobal('document', { hidden: false, addEventListener: () => {}, removeEventListener: () => {} });
+    vi.doMock('react', async () => {
+      const actual = await vi.importActual<typeof import('react')>('react');
+      return {
+        ...actual,
+        useRef<T>(init: T) {
+          const k = hookIdx++;
+          if (!(k in hookSlots)) hookSlots[k] = { current: init };
+          return hookSlots[k];
+        },
+        useEffect(fn: () => void | (() => void), deps?: unknown[]) {
+          const k = hookIdx++;
+          const prev = hookSlots[k] as { deps?: unknown[]; close?: () => void } | undefined;
+          if (prev && deps && prev.deps && deps.length === prev.deps.length && deps.every((d, i) => d === prev.deps![i])) {
+            return;
+          }
+          pendingEffects.push(() => {
+            prev?.close?.();
+            hookSlots[k] = { deps, close: fn() || undefined };
+          });
+        },
+      };
+    });
+    const { MasterSwitchLever } = await import('../V2FirstSceneView');
+    const sim33 = new M1CoreSimulation(createDefaultRunConfig('3-3', 'engineers', 20260733));
+    sim33.jumpToBossPhase3(20260733);
+    sim33.setTargetX(1.65);
+    for (let i = 0; i < 30; i++) sim33.step(1 / 60);
+    sim33.setTargetX(0);
+    for (let i = 0; i < 30; i++) sim33.step(1 / 60);
+    const swBase = { ...sim33.getSnapshot().boss!.masterSwitch!, pullProgress: 0, phase: 'ready_center' as const, pulled: false };
+    type SliderProps = {
+      role?: string;
+      children?: unknown;
+      onPointerDown?: (e: unknown) => void;
+      onPointerMove?: (e: unknown) => void;
+      onPointerUp?: (e: unknown) => void;
+      onKeyDown?: (e: unknown) => void;
+    };
+    const findSlider = (node: unknown): SliderProps | undefined => {
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          const hit = findSlider(item);
+          if (hit) return hit;
+        }
+        return undefined;
+      }
+      if (!isValidElement<SliderProps>(node)) return undefined;
+      if (node.props.role === 'slider') return node.props;
+      return findSlider(node.props.children);
+    };
+    const pulls = vi.fn();
+    const releases = vi.fn();
+    const releasePointerCapture = vi.fn();
+    const targetStub = { setPointerCapture: vi.fn(), releasePointerCapture };
+    hookIdx = 0;
+    const slider = findSlider(MasterSwitchLever({ sw: swBase, onPull: pulls, onRelease: releases }))!;
+    pendingEffects.splice(0).forEach((fn) => fn());
+    slider.onPointerDown!({
+      isPrimary: true,
+      button: 0,
+      pointerId: 5,
+      pointerType: 'mouse',
+      clientY: 300,
+      stopPropagation: () => {},
+      currentTarget: targetStub,
+    });
+    slider.onPointerMove!({ pointerId: 5, pointerType: 'mouse', buttons: 1, clientY: 340, stopPropagation: () => {} });
+    pulls.mockClear();
+    // 按下 Escape（同步清拖拽并释放捕获）
+    slider.onKeyDown!({
+      key: 'Escape',
+      preventDefault: () => {},
+      stopPropagation: () => {},
+      currentTarget: targetStub,
+    });
+    expect(releases).toHaveBeenCalledWith();
+    expect(releasePointerCapture).toHaveBeenCalledWith(5);
+    // 沿同一指针继续拖到底并松开 -> 必须被完全忽略，绝不提交
+    slider.onPointerMove!({ pointerId: 5, pointerType: 'mouse', buttons: 1, clientY: 420, stopPropagation: () => {} });
+    slider.onPointerUp!({ pointerId: 5, pointerType: 'mouse', clientY: 420, stopPropagation: () => {} });
+    expect(pulls).not.toHaveBeenCalled();
+    vi.doUnmock('react');
+  });
+
+  it('P1-R3-02 & P1-R3-03：结算页重开持锁期间点系统设置不弹整备页，旧放弃事务完成后不关调试预览也不清新战局结算', async () => {
+    const holdNextLock = (page: Awaited<ReturnType<typeof mountPage>>) => {
+      let release!: () => void;
+      let markEntered!: () => void;
+      const entered = new Promise<void>((r) => (markEntered = r));
+      const held = new Promise<void>((r) => (release = r));
+      page.lock.mockImplementationOnce(async (_name: string, _mode: unknown, run: () => unknown) => {
+        markEntered();
+        await held;
+        return run();
+      });
+      return { entered, release };
+    };
+
+    // 1a) P1-R3-03 & P2-R4-02：放弃本局持锁期间打开调试连闯预览 -> 释放锁后预览仍保持打开（isDebugPreview === true）
+    const previewPage = await startTrial(false, '?debug=1');
+    previewPage.render().components.find((c) => c.onSelectRouteAndDeploy)!.onSelectRouteAndDeploy!('1-1');
+    await flush();
+    const readySnap: M1Snapshot = {
+      ...new M1CoreSimulation(createDefaultRunConfig('1-1', 'engineers', 100003)).getSnapshot(),
+      status: 'ready',
+    };
+    previewPage.callbacks.onHudUpdate?.(readySnap);
+    previewPage.render().components.find((c) => c.onOpenHub)?.onOpenHub!();
+    const hubA = previewPage.render().components.find(
+      (c) => (c as { onAbandonOvercontrolRun?: () => Promise<void> }).onAbandonOvercontrolRun,
+    ) as { onAbandonOvercontrolRun?: () => Promise<void> };
+    const debugOverlay = previewPage.render().components.find((c) => c.onJumpOvercontrolRunPreview)!;
+    expect(debugOverlay?.onJumpOvercontrolRunPreview).toBeTypeOf('function');
+    const abandonLockA = holdNextLock(previewPage);
+    const abandonPA = hubA.onAbandonOvercontrolRun!();
+    await abandonLockA.entered;
+    debugOverlay.onJumpOvercontrolRunPreview!();
+    const beforeReleasePreview = previewPage.render().components.find(
+      (c) => (c as { isDebugPreview?: boolean }).isDebugPreview === true,
+    );
+    expect(beforeReleasePreview).toBeDefined();
+    abandonLockA.release();
+    await abandonPA;
+    await flush();
+    const afterReleasePreview = previewPage.render().components.find(
+      (c) => (c as { isDebugPreview?: boolean }).isDebugPreview === true,
+    );
+    expect(afterReleasePreview).toBeDefined();
+
+    // 1b) P1-R3-03 & P2-R4-02：放弃本局持锁期间部署新战役并完成结算 -> 释放锁后新战役结算奖励摘要与磁盘增量完全一致
+    const settlePage = await startTrial();
+    settlePage.render().components.find((c) => c.onSelectRouteAndDeploy)!.onSelectRouteAndDeploy!('1-1');
+    await flush();
+    settlePage.callbacks.onHudUpdate?.(readySnap);
+    settlePage.render().components.find((c) => c.onOpenHub)?.onOpenHub!();
+    const scrapBefore = settlePage.env.disk.offlineScrap;
+    settlePage.loadStage.mockClear();
+    const hubB = settlePage.render().components.find(
+      (c) => c.onDeployCampaign && (c as { onAbandonOvercontrolRun?: () => Promise<void> }).onAbandonOvercontrolRun,
+    ) as {
+      onDeployCampaign: (stage: '1-1', squad: 'engineers', asc: 0, ev: undefined, opts: { nakedChallenge: boolean }) => void;
+      onAbandonOvercontrolRun: () => Promise<void>;
+    };
+    const abandonLockB = holdNextLock(settlePage);
+    const abandonPB = hubB.onAbandonOvercontrolRun();
+    await abandonLockB.entered;
+    hubB.onDeployCampaign('1-1', 'engineers', 0, undefined, { nakedChallenge: false });
+    expect(settlePage.loadStage).toHaveBeenCalledTimes(1);
+    const newCampCfg = settlePage.loadStage.mock.calls[0]![0] as ReturnType<typeof createDefaultRunConfig>;
+    const newCampSnap: M1Snapshot = {
+      ...new M1CoreSimulation(newCampCfg).getSnapshot(),
+      status: 'defeat',
+      elapsed: 48,
+      kills: 20,
+      progress: 0.45,
+    };
+    settlePage.callbacks.onHudUpdate?.(newCampSnap);
+    settlePage.callbacks.onRunDefeat?.(newCampSnap);
+    abandonLockB.release();
+    await abandonPB;
+    await flush();
+    await flush();
+    const scrapDelta = settlePage.env.disk.offlineScrap - scrapBefore;
+    expect(scrapDelta).toBeGreaterThan(0);
+    const settlementRender = settlePage.render();
+    expect(settlementRender.modal).toContain(`+${scrapDelta}`);
+
+    // 2) P1-R3-02：结算页重开持锁期间点击「系统设置」-> 释放锁后设置保持打开且不弹出整备页
+    const defeatPage = await startTrial();
+    defeatPage.render().components.find((c) => c.onSelectRouteAndDeploy)!.onSelectRouteAndDeploy!('1-1');
+    await flush();
+    const deployedCfg = defeatPage.loadStage.mock.calls.at(-1)?.[0] as ReturnType<typeof createDefaultRunConfig>;
+    const simDefeat = new M1CoreSimulation(deployedCfg);
+    const defeatSnap: M1Snapshot = { ...simDefeat.getSnapshot(), status: 'defeat', elapsed: 45, kills: 12 };
+    defeatPage.callbacks.onHudUpdate?.(defeatSnap);
+    defeatPage.callbacks.onRunDefeat?.(defeatSnap);
+    await flush();
+    await flush();
+    const restartLock = holdNextLock(defeatPage);
+    defeatPage.render().click('重新开启');
+    await restartLock.entered;
+    defeatPage.render().click('系统设置');
+    restartLock.release();
+    await flush();
+    await flush();
+    const afterTree = defeatPage.render();
+    expect(afterTree.components.find((c) => c.onUpdateSettings)).toBeDefined();
+    expect(afterTree.components.find((c) => c.onSelectRouteAndDeploy)).toBeUndefined();
   });
 });

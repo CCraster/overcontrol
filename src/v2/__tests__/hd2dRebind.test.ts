@@ -220,6 +220,63 @@ describe('P1-11 & P1-04 HD-2D 跨幕冷启动重绑与电弧带几何尺标校�
     hd.dispose();
   });
 
+  it.each(['engineers', 'couriers', 'electricians'] as const)('%s 首页与实战共用漂移尘烟，静止后清空并单次释放', squad => {
+    const hd = loadHd2dSpritePack(4, 'act1');
+    const mats = createV2Materials();
+    const rig = createDynamicEngineerSquadRig(mats, hd);
+    const trail = rig.group.getObjectByName('SquadTrail') as THREE.InstancedMesh;
+    const dust = rig.group.getObjectByName('SquadHoverDust') as THREE.InstancedMesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
+    const sync = (x: number, tilt = 0, boost = 0, playing = false, mech = false) =>
+      rig.sync(0, x, tilt, 5, mech, 0, playing, 0, squad, boost);
+    sync(0);
+    expect([dust.visible, dust.count, trail.visible]).toEqual([false, 0, false]);
+    const textures = loadedUrls.length;
+    sync(0.4, -0.32, 1);
+    expect(dust.visible).toBe(true);
+    expect(dust.count).toBe(3);
+    expect(loadedUrls).toHaveLength(textures);
+    const color = new THREE.Color();
+    trail.getColorAt(0, color);
+    expect(color.getHexString()).toBe({ engineers: 'ffdd76', couriers: 'ceffff', electricians: '9563ff' }[squad]);
+    expect(trail.count).toBe((squad === 'couriers' ? 6 : 10) + 6);
+    const matrix = new THREE.Matrix4();
+    dust.getMatrixAt(0, matrix);
+    const start = new THREE.Vector3().setFromMatrixPosition(matrix);
+    const scale = new THREE.Vector3().setFromMatrixScale(matrix);
+    const alpha = dust.geometry.getAttribute('aOpacity');
+    const initialOpacity = alpha.getX(0);
+    expect(start.x).toBeLessThan(0.4);
+    expect(start.y).toBeGreaterThanOrEqual(0.16);
+    expect(start.y).toBeLessThanOrEqual(0.38);
+    expect(start.z).toBeGreaterThan(PLAYER_Z);
+    for (let i = 0; i < 8; i++) sync(0.4);
+    dust.getMatrixAt(0, matrix);
+    expect(matrix.elements[13]).toBeGreaterThan(start.y);
+    expect(matrix.elements[14]).toBeGreaterThan(start.z);
+    expect(new THREE.Vector3().setFromMatrixScale(matrix).x).toBeGreaterThan(scale.x);
+    expect(alpha.getX(0)).toBeLessThan(initialOpacity);
+    for (let i = 0; i < 90; i++) sync(0.4);
+    expect([dust.visible, dust.count, trail.visible]).toEqual([false, 0, false]);
+    sync(0.6);
+    expect(dust.visible).toBe(true);
+    sync(0, 0, 0, true);
+    expect(dust.count).toBe(0);
+    for (let i = 0; i < 120; i++) {
+      sync(i % 2 ? 1 : -1, 0.3, 1, true);
+      expect(dust.count).toBeGreaterThan(0);
+      expect(dust.count).toBeLessThanOrEqual(dust.instanceMatrix.count);
+      expect(trail.count).toBeLessThanOrEqual(trail.instanceMatrix.count);
+    }
+    sync(0, 0.35, 1, true, true);
+    expect([dust.visible, dust.count, trail.visible]).toEqual([false, 0, false]);
+    expect(dust.material.uniforms.uPuff.value).toBe(rig.comicPuffTexture);
+    const releases = [dust, dust.geometry, dust.material, rig.comicPuffTexture].map(item => vi.spyOn(item, 'dispose'));
+    rig.dispose();
+    hd.dispose();
+    mats.dispose();
+    for (const release of releases) expect(release).toHaveBeenCalledOnce();
+  });
+
   it('常驻护盾弧最多三段，一次绘制，暂停、空盾和临时保护时隐藏，并完整释放', () => {
     const hd = loadHd2dSpritePack(4, 'act1');
     const mats = createV2Materials();
@@ -339,6 +396,49 @@ describe('P1-11 & P1-04 HD-2D 跨幕冷启动重绑与电弧带几何尺标校�
     texture.dispose();
   });
 
+  it('巡检光锥、蜘蛛光扇和地面光斑同步瞄准并随警戒加速，独立发光资源只释放一次', () => {
+    const hd = loadHd2dSpritePack(4, 'act1');
+    const mats = createV2Materials();
+    const rig = createHomeDioramaRig(mats, hd);
+    const light = (name: string) => rig.group.getObjectByName(name) as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
+    const cone = light('ScanCone'), fan = light('ScanFan'), halo = light('ScanHalo');
+    rig.update(1, 'act1', 0);
+    expect(cone.geometry).toBeInstanceOf(THREE.ConeGeometry);
+    expect(fan.geometry.getAttribute('position').count).toBe(3);
+    expect(halo.geometry).toBeInstanceOf(THREE.CircleGeometry);
+    expect(halo.parent!.name).toBe('ScanTarget');
+    const origin = (mesh: THREE.Object3D) => mesh.getWorldPosition(new THREE.Vector3());
+    expect(origin(cone)).toEqual(origin(light('PatrolDrone')));
+    expect(origin(fan)).toEqual(origin(light('PatrolRight')));
+    expect(cone.localToWorld(new THREE.Vector3(0, -1, 0)).distanceTo(origin(halo))).toBeLessThan(1e-6);
+    const releases = [cone, fan, halo].flatMap(mesh => {
+      expect(mesh.layers.mask).toBe(1 << 1);
+      expect(mesh.material).toMatchObject({ transparent: true, depthWrite: false, toneMapped: false,
+        side: THREE.DoubleSide, blending: THREE.AdditiveBlending, forceSinglePass: true });
+      return [vi.spyOn(mesh.geometry, 'dispose'), vi.spyOn(mesh.material, 'dispose')];
+    });
+    const { uPhase, uPower } = fan.material.uniforms;
+    const start = uPhase.value;
+    rig.update(1.05, 'act1', 0);
+    const idle = uPhase.value - start;
+    const normal = uPower.value;
+    rig.reactToRadio(1.05, 'engineers');
+    rig.update(1.1, 'act1', 0);
+    expect(uPhase.value - start - idle).toBeGreaterThan(idle);
+    expect(uPower.value).toBeGreaterThan(normal);
+    rig.update(3, 'act3', 0);
+    expect(fan.parent!.visible).toBe(false);
+    expect(halo.material.uniforms.uColor.value).toEqual(mats.glowGold.color);
+    rig.fire(3, 'engineers', 0);
+    rig.update(3.24, 'act3', 0);
+    expect(cone.parent!.visible).toBe(false);
+    expect(halo.parent!.visible).toBe(false);
+    rig.dispose();
+    hd.dispose();
+    mats.dispose();
+    for (const release of releases) expect(release).toHaveBeenCalledOnce();
+  });
+
   it.each([
     ['engineers', 'PracticeRivet', 0.165, 0.22],
     ['couriers', 'PracticePulse', 0.145, 0.18],
@@ -347,7 +447,10 @@ describe('P1-11 & P1-04 HD-2D 跨幕冷启动重绑与电弧带几何尺标校�
     const hd = loadHd2dSpritePack(4, 'act3');
     hd.ensurePatrolLoaded();
     const mats = createV2Materials();
-    const rig = createHomeDioramaRig(mats, hd);
+    const team = createDynamicEngineerSquadRig(mats, hd);
+    team.group.position.z = -0.7;
+    team.sync(0, 1, 0, 5, false, 0, false, 0, squad);
+    const rig = createHomeDioramaRig(mats, hd, team.getMuzzlePosition);
     const mesh = (name: string) => rig.group.getObjectByName(name) as THREE.InstancedMesh;
     const card = (side: string) => rig.group.getObjectByName('Patrol' + side) as THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
     const right = card('Right');
@@ -357,13 +460,36 @@ describe('P1-11 & P1-04 HD-2D 跨幕冷启动重绑与电弧带几何尺标校�
     const initial = rig.group.children.length;
     update(0);
     rig.fire(0, squad, 1);
+    update(0.02);
+    expect(mesh('PracticeSparks').count).toBe(3);
+    const muzzle = new THREE.Matrix4();
+    const checkMuzzle = (side: number) => {
+      mesh('PracticeSparks').getMatrixAt(0, muzzle);
+      const pose = new THREE.Matrix4();
+      if (squad === 'engineers') {
+        (team.group.getObjectByName('SquadMembers') as THREE.InstancedMesh).getMatrixAt(0, pose);
+      } else {
+        pose.copy(team.group.getObjectByName(squad === 'couriers' ? 'CourierLead' : 'ElectricianLead')!.matrix);
+      }
+      const local = new THREE.Vector3().setFromMatrixPosition(muzzle).sub(team.group.position).applyMatrix4(pose.invert());
+      expect(local.x * side).toBeCloseTo(0.29, 1);
+      expect(local.y).toBeGreaterThan(1.59);
+      expect(local.y).toBeLessThan(1.68);
+      expect(local.z).toBeGreaterThan(0);
+    };
+    checkMuzzle(1);
+    team.sync(0.08, 0.6, -0.34, 5, false, 0.4, false, 0, squad, 1);
     update(0.08);
+    checkMuzzle(1);
     expect(mesh(name).visible).toBe(true);
     const position = new THREE.Matrix4();
     mesh(name).getMatrixAt(0, position);
     expect(position.elements[12]).toBeGreaterThan(0);
+    update(0.1);
+    expect(mesh('PracticeSparks').visible).toBe(false);
     rig.fire(interval, squad, -1);
     update(interval + 0.005);
+    checkMuzzle(squad === 'couriers' ? -1 : 1);
     if (travel > interval) expect(mesh(name).count).toBe(2);
     expect(mesh('PracticeCrescent').visible).toBe(squad === 'couriers');
     update(Math.max(interval + 0.01, travel + 0.01));
@@ -397,6 +523,7 @@ describe('P1-11 & P1-04 HD-2D 跨幕冷启动重绑与电弧带几何尺标校�
     expect(rig.group.children).toHaveLength(initial);
     const release = vi.spyOn(mesh(name), 'dispose');
     rig.dispose();
+    team.dispose();
     expect(release).toHaveBeenCalledTimes(1);
     mats.dispose();
     hd.dispose();
