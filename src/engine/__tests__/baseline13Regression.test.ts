@@ -575,8 +575,8 @@ it.each(['engineers', 'couriers'] as const)(
   30000,
 );
 
-// v2.3.0 黄金基线保留 Round 6 的种子、决策与序列化顺序，覆盖基础闪避、金门超频与构筑联动。
-it('v2.3.0 战术 900 局逐比特回归及 142 次失败归因', async () => {
+// v2.6.0 黄金基线保留 Round 6 的种子、决策与序列化顺序，在 v2.3.0 基础上接入全 9 类机制怪触发前锁血、精确 1.55x 易伤与伤害源穿透矩阵。
+it('v2.6.0 战术 900 局逐比特回归及 135 次失败归因', async () => {
   losses.clear();
   const results: RunResult[] = [];
   for (const core of CORES) {
@@ -591,13 +591,13 @@ it('v2.3.0 战术 900 局逐比特回归及 142 次失败归因', async () => {
   const sha = createHash('sha256').update(JSON.stringify(results)).digest('hex');
   const wins = results.filter((r) => r.status === 'victory').length;
   const sRanks = results.filter((r) => r.rank === 'S').length;
-  console.info('v2.3.0 900 SHA-256', sha, { wins, sRanks, losses });
+  console.info('v2.6.0 900 SHA-256', sha, { wins, sRanks, losses });
   expect(wins / results.length).toBeGreaterThanOrEqual(0.70);
   expect(wins / results.length).toBeLessThanOrEqual(0.88);
   expect(sRanks / results.length).toBeGreaterThanOrEqual(0.08);
   expect(sRanks / results.length).toBeLessThanOrEqual(0.28);
-  expect(sha).toBe('e2ff8d20c5f35da7298e721c4970d8df90d4d50e246a72127a5f069a3d399789');
-  expect(wins).toBe(758);
-  expect(sRanks).toBe(133);
-  expect(Object.fromEntries(losses)).toEqual({ 'drone/drone': 115, 'healer_bot/red_gate': 27 });
+  expect(sha).toBe('6e5a48f996d983d03eda5918ef4604d4f92645bfc6547c3c275daba44d4c8576');
+  expect(wins).toBe(765);
+  expect(sRanks).toBe(129);
+  expect(Object.fromEntries(losses)).toEqual({ 'drone/drone': 108, 'healer_bot/red_gate': 27 });
 }, 300000);

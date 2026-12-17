@@ -1024,6 +1024,13 @@ export const FORMAL_WEAPON_MAP: Record<FormalWeaponId, FormalWeaponConfig> = Obj
   FORMAL_WEAPON_CONFIGS.map((w) => [w.id, w]),
 ) as Record<FormalWeaponId, FormalWeaponConfig>;
 
+/** 临时过载重武统一展示名称，HUD、军火箱三选一与 404 战术档案共享唯一定义（P2-R3-07）。 */
+export const OVERLOAD_GATLING_LABEL = '过载电弧炮';
+
+export function getWeaponDisplayName(weaponId: WeaponId): string {
+  return weaponId === 'overload_gatling' ? OVERLOAD_GATLING_LABEL : FORMAL_WEAPON_MAP[weaponId].label;
+}
+
 export const ALL_RELIC_CONFIGS: readonly ExtendedRelicDef[] = [
   // 原 5 件标准战役遗物（完全保留 1-3 基准）
   {

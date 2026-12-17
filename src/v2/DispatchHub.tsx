@@ -65,6 +65,7 @@ export interface DispatchHubProps {
   onDailyIntro?: () => void;
   onLogoTap?: () => void;
   onBackHome?: () => void;
+  onOpenArchive?: () => void;
   onOpenSettings?: () => void;
 }
 
@@ -99,6 +100,7 @@ export const DispatchHub = memo(function DispatchHub(props: DispatchHubProps) {
     onDeployDaily,
     onLogoTap,
     onBackHome,
+    onOpenArchive,
     onOpenSettings,
   } = props;
 
@@ -211,6 +213,11 @@ export const DispatchHub = memo(function DispatchHub(props: DispatchHubProps) {
             <div className="v2-hub-tagline">
               <div className="v2-hub-tagline-top">
                 <em>{save.completedStages.length}/9 解放</em>
+                {onOpenArchive ? (
+                  <button type="button" className="v2-hub-settings-btn is-archive" onClick={onOpenArchive}>
+                    图鉴/演练
+                  </button>
+                ) : null}
                 {onOpenSettings ? (
                   <button type="button" className="v2-hub-settings-btn" onClick={onOpenSettings}>
                     设置

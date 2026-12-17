@@ -557,6 +557,7 @@ export function createVolumetricShaftMaterial(): THREE.ShaderMaterial {
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
     uniforms: {
       uTime: { value: 0 },
     },
@@ -587,6 +588,7 @@ export function createAdaptiveShieldMaterial(): THREE.ShaderMaterial {
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
     uniforms: {
       uTime: { value: 0 },
     },
@@ -648,6 +650,7 @@ export function createHazardBlastRingMaterial(): THREE.ShaderMaterial {
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
     uniforms: {
       uTime: { value: 0 },
     },
@@ -727,6 +730,7 @@ export function createHologramScanGridMaterial(): THREE.ShaderMaterial {
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
     uniforms: {
       uTime: { value: 0 },
     },

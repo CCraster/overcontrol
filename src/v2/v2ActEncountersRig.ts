@@ -386,6 +386,7 @@ export function createV2ActEncountersRig(
       transparent: true,
       opacity: 0.85,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
       depthWrite: false,
       toneMapped: false,
     });

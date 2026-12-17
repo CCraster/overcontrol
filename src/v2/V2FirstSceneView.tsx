@@ -12,6 +12,7 @@ import {
   ASCENSION_PATCH_CONFIGS,
   CONTENT_VERSION,
   FORMAL_WEAPON_MAP,
+  getWeaponDisplayName,
   WEAPON_MODULES,
   OMNI_TARGETED_PATCH_MAP,
   PLAYABLE_SQUAD_MAP,
@@ -74,6 +75,21 @@ import {
 } from '../storage/saveStore';
 import { syncSceneChrome } from '../ui/sceneChrome';
 import { useUpdateCheck } from '../ui/useUpdateCheck';
+import {
+  scheduleMobileInstallHint,
+  toggleFullscreen,
+} from '../ui/mobileInstallHint';
+import { TRAINING_DRILLS, type TrainingDrillId } from '../content/tacticalArchive';
+import {
+  TRAINING_CLEAR_EPOCH_STORAGE_KEY,
+  TRAINING_PROGRESS_STORAGE_KEY,
+  clearCompletedDrillsLocked,
+  loadCompletedDrills,
+  markDrillCompletedLocked,
+  syncCompletedDrillsFromStorageEvent,
+} from '../storage/tacticalArchiveStore';
+import { MobileInstallGuideModal, useFullscreenControl } from './MobileInstallGuideModal';
+import { TacticalArchiveModal } from './TacticalArchiveModal';
 import type { DispatchHubProps, HubTabId } from './DispatchHub';
 import type { OvercontrolRunIntermissionProps } from './OvercontrolRunIntermission';
 import { RunPersistenceNotice } from './RunPersistenceNotice';
@@ -853,6 +869,12 @@ export function V2FirstSceneView() {
     ((stageId: StageId, squadId: PlayableSquadId, ascension: 0 | 1 | 2 | 3 | 4 | 5, ev?: Event) => void) | null
   >(null);
   const quickDeployBlockedRef = useRef<boolean>(false);
+  const topOverlayModalOpenRef = useRef<boolean>(false);
+  const prevTopOverlayOpenRef = useRef<boolean>(false);
+  const modalReturnFocusRef = useRef<HTMLElement | null>(null);
+  const drillHudRef = useRef<HTMLDivElement | null>(null);
+  const fullscreenRequestEpochRef = useRef<number>(0);
+  const onHomeReadyRef = useRef<boolean>(false);
   const logoTapRef = useRef<{ count: number; lastAt: number; timer: number }>({ count: 0, lastAt: 0, timer: 0 });
   const updateNotice = useUpdateCheck();
 
@@ -968,6 +990,12 @@ export function V2FirstSceneView() {
   const [storyIntroOpen, setStoryIntroOpen] = useState<boolean>(() => !save.campaignFlags.storyIntroSeen);
   const [storyIntroIsReplay, setStoryIntroIsReplay] = useState<boolean>(false);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [archiveModalTab, setArchiveModalTab] = useState<'bestiary' | 'drills' | null>(null);
+  const [installGuideMode, setInstallGuideMode] = useState<'first-visit' | 'fullscreen' | null>(null);
+  const [completedDrills, setCompletedDrills] = useState<TrainingDrillId[]>(() => loadCompletedDrills());
+  const [drillBannerDismissed, setDrillBannerDismissed] = useState<boolean>(false);
+  const completedDrillRecordedRef = useRef<TrainingDrillId | null>(null);
+  const fullscreenControl = useFullscreenControl();
   const [renderOpts, setRenderOpts] = useState<V2DebugOptions>({
     reflectorEnabled: true,
     bloomEnabled: true,
@@ -1139,10 +1167,24 @@ export function V2FirstSceneView() {
     runNavEpochRef.current += 1;
     setReadyScreen('home');
   }, []);
+  const captureModalReturnFocus = useCallback(() => {
+    if (topOverlayModalOpenRef.current || typeof document === 'undefined') return;
+    const active = document.activeElement as unknown;
+    const isFocusable =
+      typeof active === 'object' &&
+      active !== null &&
+      typeof (active as { focus?: unknown }).focus === 'function' &&
+      (typeof HTMLElement === 'undefined' || active instanceof HTMLElement);
+    if (isFocusable && active !== document.body) {
+      modalReturnFocusRef.current = active as HTMLElement;
+    }
+  }, []);
   const openSettings = useCallback(() => {
+    captureModalReturnFocus();
+    topOverlayModalOpenRef.current = true;
     runNavEpochRef.current += 1;
     setSettingsOpen(true);
-  }, []);
+  }, [captureModalReturnFocus]);
   const handleMasterSwitchPull = useCallback((progress: number, commit: boolean, ev?: Event) => {
     gameRef.current?.setMasterSwitchPull(progress, commit, ev);
   }, []);
@@ -1235,6 +1277,7 @@ export function V2FirstSceneView() {
       },
       onSquadBubble: (bubble) => setSquadBubble(bubble),
       onRunVictory: (rawSnap) => {
+        if (rawSnap.trainingDrill) return;
         const snap = lockSettlementSnapshot(rawSnap);
         const isTainted = Boolean(snap.debugTainted || game.isCurrentRunDebugTainted());
         const profile = game.getBehaviorProfile();
@@ -1295,6 +1338,7 @@ export function V2FirstSceneView() {
         void submit();
       },
       onRunDefeat: (rawSnap) => {
+        if (rawSnap.trainingDrill) return;
         const snap = lockSettlementSnapshot(rawSnap);
         const isTainted = Boolean(snap.debugTainted || game.isCurrentRunDebugTainted());
         setCarryOverChoices([]);
@@ -1464,29 +1508,45 @@ export function V2FirstSceneView() {
       setCallouts((prev) => (prev.some((c) => c.expiresAt <= now) ? prev.filter((c) => c.expiresAt > now) : prev));
     }, 250);
 
-    // 首屏同步和跨页事件仅读取已确认进度，主动继续时才尝试补写本页进度。
-    const handleStorageSync = (ev?: StorageEvent) => enqueueStorage(async () => {
-      if (ev?.key && ev.key !== STORAGE_KEY_V2 && ev.key !== RUN_STORAGE_KEY_V2) return;
-      const synced = await resolveResumeOvercontrolRun(saveRef.current, activeRunRef.current, persistedRunRef.current, undefined, false);
-      if (gameRef.current !== game) return;
-      const prevSettings = saveRef.current.settings;
-      const nextSettings = synced.latestSave.settings;
-      const volumesChanged =
-        prevSettings.bgmVolume !== nextSettings.bgmVolume ||
-        prevSettings.sfxVolume !== nextSettings.sfxVolume ||
-        prevSettings.voiceVolume !== nextSettings.voiceVolume;
-      const preserveQuickMute = !volumesChanged && mutedRef.current;
-      const preserveVolumeOverride = !volumesChanged && !mutedRef.current;
-      applyRunState(synced);
-      game.applySettings(nextSettings, { preserveQuickMute, preserveVolumeOverride });
-      syncMuted(
-        preserveQuickMute ||
-          (!preserveVolumeOverride &&
-            nextSettings.bgmVolume <= 0 &&
-            nextSettings.sfxVolume <= 0 &&
-            nextSettings.voiceVolume <= 0),
-      );
-    });
+    // 首屏同步和跨页事件仅读取已确认进度，主动继续时才尝试补写本页进度；同步演练进度与清档版本跨页变化（P2-07 / P2-R3-02 / P2-R4-01）。
+    const handleStorageSync = (ev?: StorageEvent) => {
+      if (
+        ev &&
+        (ev.key === TRAINING_PROGRESS_STORAGE_KEY ||
+          ev.key === TRAINING_CLEAR_EPOCH_STORAGE_KEY ||
+          ev.key === null)
+      ) {
+        setCompletedDrills(
+          syncCompletedDrillsFromStorageEvent(
+            ev.key === null ? null : ev.newValue,
+            ev.key,
+          ),
+        );
+        if (ev.key === TRAINING_PROGRESS_STORAGE_KEY || ev.key === TRAINING_CLEAR_EPOCH_STORAGE_KEY) return;
+      }
+      return enqueueStorage(async () => {
+        if (ev?.key && ev.key !== STORAGE_KEY_V2 && ev.key !== RUN_STORAGE_KEY_V2) return;
+        const synced = await resolveResumeOvercontrolRun(saveRef.current, activeRunRef.current, persistedRunRef.current, undefined, false);
+        if (gameRef.current !== game) return;
+        const prevSettings = saveRef.current.settings;
+        const nextSettings = synced.latestSave.settings;
+        const volumesChanged =
+          prevSettings.bgmVolume !== nextSettings.bgmVolume ||
+          prevSettings.sfxVolume !== nextSettings.sfxVolume ||
+          prevSettings.voiceVolume !== nextSettings.voiceVolume;
+        const preserveQuickMute = !volumesChanged && mutedRef.current;
+        const preserveVolumeOverride = !volumesChanged && !mutedRef.current;
+        applyRunState(synced);
+        game.applySettings(nextSettings, { preserveQuickMute, preserveVolumeOverride });
+        syncMuted(
+          preserveQuickMute ||
+            (!preserveVolumeOverride &&
+              nextSettings.bgmVolume <= 0 &&
+              nextSettings.sfxVolume <= 0 &&
+              nextSettings.voiceVolume <= 0),
+        );
+      });
+    };
     void handleStorageSync();
     window.addEventListener('storage', handleStorageSync);
 
@@ -1503,13 +1563,69 @@ export function V2FirstSceneView() {
   }, [applyRunState, enqueueStorage, syncMuted]);
 
   const status = hud?.status ?? 'ready';
-  // 3-3 结案证明和解放演出仍在 playing 内运行，保留实时瞄准与演出。Debug 懒加载遮罩也同步暂停底层 3D（P2-05）。
+  const activeDrill = hud?.trainingDrill ?? null;
+  const drillCompletionReady = Boolean(
+    activeDrill?.completed && status !== 'choosing' && !hud?.pendingCrateChoice,
+  );
+  const modalBlockingBattle = Boolean(
+    settingsOpen || storyIntroOpen || archiveModalTab || installGuideMode || runIntermissionOpen,
+  );
+  const battleOverlayModalOpen = Boolean(settingsOpen || archiveModalTab || installGuideMode);
+  // 3-3 结案证明和解放演出仍在 playing 内运行，保留实时瞄准与演出。Debug 懒加载遮罩与图鉴/安装引导弹窗同步暂停底层 3D（P2-05）。
   const shouldPause3d = (status === 'ready' && readyScreen === 'hub') ||
-    settingsOpen || storyIntroOpen || runIntermissionOpen || Boolean(handoffState || handoffError) ||
+    modalBlockingBattle ||
+    Boolean(drillCompletionReady && !drillBannerDismissed) ||
+    Boolean(handoffState || handoffError) ||
     debugLazyBlocked || status === 'paused' || status === 'choosing' || status === 'victory' || status === 'defeat';
   useEffect(() => {
     gameRef.current?.setRenderingPaused(shouldPause3d);
   }, [shouldPause3d]);
+
+  const handleOpenInstallGuide = useCallback(
+    (mode: 'first-visit' | 'fullscreen') => {
+      captureModalReturnFocus();
+      // 失效尚未完成的异步连闯继续导航，防止安装引导弹窗背后意外拉起战斗（P2-R3-01）
+      topOverlayModalOpenRef.current = true;
+      runNavEpochRef.current += 1;
+      setSettingsOpen(false);
+      setArchiveModalTab(null);
+      setInstallGuideMode(mode);
+    },
+    [captureModalReturnFocus],
+  );
+
+  // 移动端普通浏览器在首页空闲时按 0/3/7 天节奏弹出「添加到主屏幕」引导；后台自动取消计时防误记已读。
+  const homeIdleForInstallHint =
+    status === 'ready' &&
+    readyScreen === 'home' &&
+    !storyIntroOpen &&
+    !settingsOpen &&
+    !archiveModalTab &&
+    !installGuideMode &&
+    !runIntermissionOpen &&
+    !drawerOpen;
+  useEffect(() => {
+    if (!homeIdleForInstallHint) return;
+    return scheduleMobileInstallHint(() => {
+      handleOpenInstallGuide('first-visit');
+    });
+  }, [homeIdleForInstallHint, handleOpenInstallGuide]);
+
+  // 演练课程真正达成且无待处理军火箱/协议选择时才记录独立完成徽标，并走跨页独占锁落盘（P1-07 / P2-R5-03）
+  useEffect(() => {
+    if (!drillCompletionReady || !activeDrill) return;
+    if (completedDrillRecordedRef.current === activeDrill.drillId) return;
+    const drillId = activeDrill.drillId;
+    const activeGame = gameRef.current;
+    completedDrillRecordedRef.current = drillId;
+    setCompletedDrills((prev) => (prev.includes(drillId) ? prev : [...prev, drillId]));
+    void enqueueStorage(async () => {
+      const result = await markDrillCompletedLocked(drillId);
+      if (gameRef.current === activeGame) {
+        setCompletedDrills(result.drills);
+      }
+    });
+  }, [drillCompletionReady, activeDrill?.drillId, enqueueStorage]);
 
   // 返回大厅、切队和跨页同步后，预览均跟随首页的待命小队。
   useEffect(() => {
@@ -1562,6 +1678,7 @@ export function V2FirstSceneView() {
       explicitCarryOver?: ActCarryOverSupply | null,
       options?: { nakedChallenge?: boolean },
     ) => {
+      if (topOverlayModalOpenRef.current) return false;
       if (!gameRef.current || !saveRef.current.unlockedStages.includes(stageId) || !saveRef.current.unlockedSquads.includes(squadId)) {
         setSaveWarning('所选关卡或小队尚未解锁，无法出击。');
         return false;
@@ -1644,8 +1761,40 @@ export function V2FirstSceneView() {
     [handleDeployCampaign],
   );
   quickDeployBlockedRef.current = Boolean(
-    storyIntroOpen || settingsOpen || runIntermissionOpen || handoffState || handoffError || drawerOpen,
+    storyIntroOpen ||
+      settingsOpen ||
+      archiveModalTab ||
+      installGuideMode ||
+      runIntermissionOpen ||
+      handoffState ||
+      handoffError ||
+      drawerOpen,
   );
+  const topOverlayModalOpen = Boolean(archiveModalTab || installGuideMode || settingsOpen);
+  topOverlayModalOpenRef.current = topOverlayModalOpen;
+  onHomeReadyRef.current =
+    status === 'ready' && readyScreen === 'home' && !storyIntroOpen && !runIntermissionOpen;
+  // 先解除演练 HUD 的 inert 再执行下方焦点归还 effect，确保从 HUD「选课」打开档案后按 Esc 可恢复原按钮焦点（P2-R4-04）
+  useEffect(() => {
+    const el = drillHudRef.current as (HTMLDivElement & { inert?: boolean }) | null;
+    if (el) el.inert = battleOverlayModalOpen;
+  }, [battleOverlayModalOpen]);
+  // 父组件 effect 晚于 HomeScreen 与演练 HUD 解除 inert 执行，确保高层模态关闭后键盘焦点可靠回到原触发按钮（P2-R3-06 / P2-R4-04）
+  useEffect(() => {
+    const wasOpen = prevTopOverlayOpenRef.current;
+    prevTopOverlayOpenRef.current = topOverlayModalOpen;
+    if (wasOpen && !topOverlayModalOpen) {
+      const returnEl = modalReturnFocusRef.current;
+      modalReturnFocusRef.current = null;
+      if (returnEl && returnEl.isConnected) {
+        try {
+          returnEl.focus();
+        } catch {
+          // 忽略元素不可聚焦时的异常
+        }
+      }
+    }
+  }, [topOverlayModalOpen]);
 
   // 手动切入和倒计时使用同一份会话授权，部署失败也立即退出承接卡。
   const deployHandoff = useCallback((h: StageHandoffState, ev?: Event) => {
@@ -1777,19 +1926,20 @@ export function V2FirstSceneView() {
 
   const handleResumeOvercontrolRun = useCallback(
     (ev?: Event) => {
+      if (topOverlayModalOpenRef.current) return Promise.resolve();
       if (resumeRunInFlightRef.current && resumeRunInFlightRef.current.epoch === runNavEpochRef.current) {
         return resumeRunInFlightRef.current.promise;
       }
       const navEpoch = ++runNavEpochRef.current;
       const pending = enqueueStorage(async () => {
-        if (navEpoch !== runNavEpochRef.current) return;
+        if (navEpoch !== runNavEpochRef.current || topOverlayModalOpenRef.current) return;
         const synced = await resolveResumeOvercontrolRun(
           saveRef.current,
           activeRunRef.current,
           persistedRunRef.current,
         );
         applyRunState(synced);
-        if (navEpoch !== runNavEpochRef.current) return;
+        if (navEpoch !== runNavEpochRef.current || topOverlayModalOpenRef.current) return;
         if (synced.warning) showDebugToast(synced.warning, 2400);
         const run = synced.run;
         if (!run) return;
@@ -1947,6 +2097,7 @@ export function V2FirstSceneView() {
   );
 
   const handleReturnToHub = useCallback(() => {
+    modalReturnFocusRef.current = null;
     runNavEpochRef.current += 1;
     clearBattleSession();
     openHandoff(null);
@@ -1955,11 +2106,16 @@ export function V2FirstSceneView() {
     setRunIntermissionOpen(false);
     setVictoryInfo(null);
     setSettingsOpen(false);
+    setArchiveModalTab(null);
+    setInstallGuideMode(null);
+    setDrillBannerDismissed(false);
+    completedDrillRecordedRef.current = null;
     setReadyScreen('hub');
     gameRef.current?.returnToHub({ preserveCriticalVoice: true });
   }, [clearBattleSession, openHandoff, setRunIntermissionOpen]);
 
   const handleReturnToHome = useCallback(() => {
+    modalReturnFocusRef.current = null;
     runNavEpochRef.current += 1;
     clearBattleSession();
     openHandoff(null);
@@ -1968,9 +2124,78 @@ export function V2FirstSceneView() {
     setRunIntermissionOpen(false);
     setVictoryInfo(null);
     setSettingsOpen(false);
+    setArchiveModalTab(null);
+    setInstallGuideMode(null);
+    setDrillBannerDismissed(false);
+    completedDrillRecordedRef.current = null;
     setReadyScreen('home');
     gameRef.current?.returnToHub({ preserveCriticalVoice: true });
   }, [clearBattleSession, openHandoff, setRunIntermissionOpen]);
+
+  const handleOpenArchive = useCallback(
+    (initialTab: 'bestiary' | 'drills' = 'bestiary') => {
+      captureModalReturnFocus();
+      // 失效尚未完成的异步连闯继续导航，防止关闭档案后后台意外切页（P2-06）
+      topOverlayModalOpenRef.current = true;
+      runNavEpochRef.current += 1;
+      setSettingsOpen(false);
+      setInstallGuideMode(null);
+      setArchiveModalTab(initialTab);
+    },
+    [captureModalReturnFocus],
+  );
+
+  const handleStartTrainingDrill = useCallback(
+    (drillId: TrainingDrillId, ev?: Event, focusEntryId?: string) => {
+      modalReturnFocusRef.current = null;
+      runNavEpochRef.current += 1;
+      clearBattleSession();
+      openHandoff(null);
+      setHandoffError(null);
+      activeDailyRef.current = null;
+      setRunIntermissionOpen(false);
+      setVictoryInfo(null);
+      setSettingsOpen(false);
+      setArchiveModalTab(null);
+      setInstallGuideMode(null);
+      setDrillBannerDismissed(false);
+      completedDrillRecordedRef.current = null;
+      gameRef.current?.startTrainingDrill(drillId, ev, focusEntryId);
+    },
+    [clearBattleSession, openHandoff, setRunIntermissionOpen],
+  );
+
+  const handleFullscreenAction = useCallback(() => {
+    if (fullscreenControl === 'enter' || fullscreenControl === 'exit') {
+      const reqEpoch = ++fullscreenRequestEpochRef.current;
+      const navEpoch = runNavEpochRef.current;
+      void toggleFullscreen(fullscreenControl).catch(() => {
+        // 仅当本次全屏请求仍有效、仍在首页就绪态、未发生切页导航且当前没有其他高层模态时，才降级展示安装引导（P2-R4-03）
+        if (
+          reqEpoch !== fullscreenRequestEpochRef.current ||
+          navEpoch !== runNavEpochRef.current ||
+          topOverlayModalOpenRef.current ||
+          !onHomeReadyRef.current
+        ) {
+          return;
+        }
+        handleOpenInstallGuide('fullscreen');
+      });
+      return;
+    }
+    if (fullscreenControl === 'guide') {
+      handleOpenInstallGuide('fullscreen');
+    }
+  }, [fullscreenControl, handleOpenInstallGuide]);
+
+  const fullscreenButtonLabel =
+    fullscreenControl === 'exit'
+      ? '退出全屏'
+      : fullscreenControl === 'enter'
+        ? '全屏'
+        : fullscreenControl === 'guide'
+          ? '加桌面'
+          : null;
 
   const handleFinishStoryIntro = useCallback(() => {
     setStoryIntroOpen(false);
@@ -2034,6 +2259,17 @@ export function V2FirstSceneView() {
       setSelectedCarryOverKind(null);
       openHandoff(null);
       setHandoffError(null);
+      const drillClear = await clearCompletedDrillsLocked();
+      if (drillClear.ok) {
+        setCompletedDrills([]);
+      } else {
+        setCompletedDrills(loadCompletedDrills());
+      }
+      modalReturnFocusRef.current = null;
+      setArchiveModalTab(null);
+      setInstallGuideMode(null);
+      setDrillBannerDismissed(false);
+      completedDrillRecordedRef.current = null;
       setSettingsOpen(false);
       setReadyScreen('home');
       gameRef.current?.applySettings(res.next.settings);
@@ -2045,7 +2281,15 @@ export function V2FirstSceneView() {
       gameRef.current?.setStartingSquad('engineers');
       gameRef.current?.applyStageLighting('1-1');
       gameRef.current?.returnToHub({ preserveCriticalVoice: false });
-      showDebugToast(res.warning ?? '✓ 已清除全部本地档案，进度已重置为全新初始状态', 2400);
+      const combinedWarn = !drillClear.ok
+        ? `${res.warning ? `${res.warning}；` : ''}${drillClear.warning ?? '演练进度清理失败，请重试。'}`
+        : res.warning;
+      if (!drillClear.ok) {
+        setSaveWarning(combinedWarn);
+        showDebugToast(combinedWarn ?? '主档已清除，但演练进度清理未确认，请在设置中重试', 3200);
+      } else {
+        showDebugToast(res.warning ?? '✓ 已清除全部本地档案，进度已重置为全新初始状态', 2400);
+      }
     });
   }, [clearBattleSession, enqueueStorage, openHandoff, showDebugToast, syncMuted]);
 
@@ -2442,9 +2686,9 @@ export function V2FirstSceneView() {
         </header>
       ) : null}
 
-      {/* 状态带与 Boss 血条、机关引导、字幕依次排列。只有武装按钮接收触控。 */}
-      <div className="v2-top-stack">
-        {hud && !plaque && status === 'playing' && (
+      {/* 状态带与演练目标条、Boss 血条、机关引导、字幕在纵向流中依次排列，彻底消除 375px 重叠与触控冲突（P2-01）。 */}
+      <div className={`v2-top-stack${battleOverlayModalOpen ? ' is-muted-behind' : ''}`}>
+        {hud && !plaque && status === 'playing' && !battleOverlayModalOpen && (
           <div className="v2-survival-strip">
             <span key={hud.aegisCharges} className={`v2-aegis-badge${hud.aegisCharges ? ' is-active' : ''}`}>
               <svg viewBox="0 0 16 18" aria-hidden="true">
@@ -2471,6 +2715,41 @@ export function V2FirstSceneView() {
             </button>
           </div>
         )}
+        {activeDrill && status === 'playing' && !plaque ? (
+          <div
+            ref={drillHudRef}
+            className={`v2-drill-hud${battleOverlayModalOpen ? ' is-hidden' : ''}`}
+            aria-hidden={battleOverlayModalOpen}
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <div className="v2-drill-hud-head">
+              <span className="v2-drill-hud-code">
+                {activeDrill.code} ({activeDrill.order}/{TRAINING_DRILLS.length})
+              </span>
+              <strong>{activeDrill.title}</strong>
+              <div className="v2-drill-hud-btns">
+                <button
+                  type="button"
+                  onClick={(e) => handleStartTrainingDrill(activeDrill.drillId, e.nativeEvent, activeDrill.focusEntryId)}
+                >
+                  重练
+                </button>
+                <button type="button" onClick={() => handleOpenArchive('drills')}>
+                  选课
+                </button>
+              </div>
+            </div>
+            <ul className="v2-drill-hud-list">
+              {activeDrill.objectives.map((obj) => (
+                <li key={obj.id} className={obj.done ? 'is-done' : ''}>
+                  <i>{obj.done ? '✓' : '○'}</i>
+                  <span>{obj.label}</span>
+                </li>
+              ))}
+            </ul>
+            <p className="v2-drill-hud-tip">{activeDrill.coachTip}</p>
+          </div>
+        ) : null}
         {boss?.active && !plaque && status === 'playing' ? (
           <div
             className={`v2-boss-bar ${boss.stunTimer > 0 ? 'is-stunned' : ''} ${
@@ -2679,7 +2958,7 @@ export function V2FirstSceneView() {
           hidden={readyScreen !== 'home'}
           onLogoTap={handleLogoTap}
           onSelectSquad={handleSelectSquad}
-          controlsDisabled={settingsOpen || storyIntroOpen || drawerOpen}
+          controlsDisabled={settingsOpen || storyIntroOpen || Boolean(archiveModalTab) || Boolean(installGuideMode) || drawerOpen}
           onUnlockAudio={() => gameRef.current?.unlockAudioOnly()}
           onPokeLobby={switchedTo => gameRef.current?.pokeHomeLobby(
             STAGE_MAP[save.selectedStageId].actId, save.completedStages.length === 9, switchedTo,
@@ -2700,7 +2979,10 @@ export function V2FirstSceneView() {
             setHubInitialTab('workshop');
             setReadyScreen('hub');
           }}
+          onOpenArchive={() => handleOpenArchive('bestiary')}
           onOpenSettings={openSettings}
+          onFullscreenAction={handleFullscreenAction}
+          fullscreenLabel={fullscreenButtonLabel}
           onToggleMute={handleToggleMute}
         />
       ) : null}
@@ -2731,6 +3013,7 @@ export function V2FirstSceneView() {
           onDailyIntro={handleDailyIntro}
           onLogoTap={handleLogoTap}
           onBackHome={backToHomeScreen}
+          onOpenArchive={() => handleOpenArchive('bestiary')}
           onOpenSettings={openSettings}
         />
       ) : null}
@@ -2746,7 +3029,7 @@ export function V2FirstSceneView() {
         />
       ) : null}
 
-      {/* 系统设置面板（三通道音量 / 省电档 / 重看开场背景故事介绍 / 清除本地档案） */}
+      {/* 系统设置面板（三通道音量 / 省电档 / 移动端添加桌面与本地记录提醒 / 重看开场背景故事 / 清除本地档案） */}
       {settingsOpen ? (
         <SettingsModal
           settings={save.settings}
@@ -2811,7 +3094,7 @@ export function V2FirstSceneView() {
                   crate.weaponId === hud.weaponId && crate.weaponId !== 'overload_gatling' ? 'OVERCLOCK WEAPON' : 'SWAP WEAPON',
                   crate.weaponId === hud.weaponId && crate.weaponId !== 'overload_gatling' ? '超频当前武器' : '换装主武器',
                   crate.weaponId === 'overload_gatling'
-                    ? '临时装备过载电弧炮 20 秒'
+                    ? `临时装备${getWeaponDisplayName('overload_gatling')} 20 秒`
                     : crate.weaponId === hud.weaponId
                       ? `保留${FORMAL_WEAPON_MAP[crate.weaponId].label}并进入 20 秒全火力过载`
                       : '换上' + FORMAL_WEAPON_MAP[crate.weaponId].label,
@@ -2923,6 +3206,70 @@ export function V2FirstSceneView() {
         </div>
       ) : null}
 
+      {/* 实战演练场通关指引卡（仅在无军火箱/协议选择挂起时展示，绝不与选框叠压，P1-07） */}
+      {activeDrill && drillCompletionReady && status !== 'ready' && !archiveModalTab && !settingsOpen && (!drillBannerDismissed || status === 'victory') ? (
+        <div className="v2-result-overlay v2-drill-done-overlay" role="dialog" aria-modal="true" onPointerDown={(e) => e.stopPropagation()}>
+          <div className="v2-result-card v2-drill-done-card">
+            <div className="v2-result-head">
+              <div>
+                <div className="v2-result-eyebrow">DRILL CLEARED // {activeDrill.code}</div>
+                <h2 className="v2-result-title">演练目标已达成!</h2>
+              </div>
+              <span className="v2-pause-stamp is-drill-ok">已掌握</span>
+            </div>
+            <p className="v2-drill-done-copy">
+              已完成「{activeDrill.title}」全部核心操作（用时 {activeDrill.elapsedSec.toFixed(1)} 秒，演练进度不占用主档）。
+            </p>
+            <div className="v2-result-actions">
+              {activeDrill.order < TRAINING_DRILLS.length ? (
+                <button
+                  type="button"
+                  className="v2-primary-btn"
+                  onClick={(e) =>
+                    handleStartTrainingDrill(TRAINING_DRILLS[activeDrill.order]!.id, e.nativeEvent)
+                  }
+                >
+                  下一课：{TRAINING_DRILLS[activeDrill.order]!.title} →
+                </button>
+              ) : null}
+              <div className="v2-result-actions-pair">
+                <button
+                  type="button"
+                  className="v2-secondary-btn"
+                  onClick={(e) => handleStartTrainingDrill(activeDrill.drillId, e.nativeEvent, activeDrill.focusEntryId)}
+                >
+                  再练一次
+                </button>
+                {status !== 'victory' ? (
+                  <button
+                    type="button"
+                    className="v2-secondary-btn"
+                    onClick={() => setDrillBannerDismissed(true)}
+                  >
+                    留在场内继续试招
+                  </button>
+                ) : null}
+              </div>
+              <div className="v2-result-actions-pair">
+                <button
+                  type="button"
+                  className="v2-secondary-btn"
+                  onClick={() => {
+                    handleReturnToHome();
+                    handleOpenArchive('drills');
+                  }}
+                >
+                  返回演练目录
+                </button>
+                <button type="button" className="v2-secondary-btn" onClick={handleReturnToHome}>
+                  返回首页
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       {/* 暂停遮罩（含 10 秒元吐槽彩蛋与安全返回调度中枢） */}
       {status === 'paused' ? (
         <div className="v2-result-overlay" onPointerDown={(e) => e.stopPropagation()}>
@@ -2965,18 +3312,27 @@ export function V2FirstSceneView() {
                 <button
                   type="button"
                   className="v2-secondary-btn"
-                  onClick={(e) => gameRef.current?.restartGame(false, e.nativeEvent)}
+                  onClick={(e) =>
+                    activeDrill
+                      ? handleStartTrainingDrill(activeDrill.drillId, e.nativeEvent, activeDrill.focusEntryId)
+                      : gameRef.current?.restartGame(false, e.nativeEvent)
+                  }
                 >
-                  重新开局
+                  {activeDrill ? '重练本课' : '重新开局'}
                 </button>
                 <button type="button" className="v2-secondary-btn" onClick={openSettings}>
                   系统设置
                 </button>
               </div>
               <div className="v2-result-actions-pair">
+                <button type="button" className="v2-secondary-btn" onClick={() => handleOpenArchive('bestiary')}>
+                  战术档案
+                </button>
                 <button type="button" className="v2-secondary-btn" onClick={handleReturnToHub}>
                   返回调度中枢
                 </button>
+              </div>
+              <div className="v2-result-actions-pair">
                 <button type="button" className="v2-secondary-btn" onClick={handleReturnToHome}>
                   返回首页
                 </button>
@@ -2986,9 +3342,9 @@ export function V2FirstSceneView() {
         </div>
       ) : null}
 
-      {/* 战报归档单（通关剧情钩子与解锁 / P2-02 真实战损归因回执单） */}
+      {/* 战报归档单（通关剧情钩子与解锁 / P2-02 真实战损归因回执单；演练模式绝不弹正式战报） */}
       {settling ? <div className="v2-result-overlay">正在写入本地主档...</div> : null}
-      {!settling && !handoffError && !handoffState && (status === 'victory' || status === 'defeat') && !runIntermissionOpen ? (
+      {!settling && !handoffError && !handoffState && !activeDrill && (status === 'victory' || status === 'defeat') && !runIntermissionOpen ? (
         <div className="v2-result-overlay" onPointerDown={(e) => e.stopPropagation()}>
           <div className={`v2-result-card v2-settlement is-${status}`}>
             <div className="v2-result-head">
@@ -3423,6 +3779,25 @@ export function V2FirstSceneView() {
         onRestart={handleDebugRestart}
         onReturnToHub={handleReturnToHub}
       />
+
+      {/* 高层独立模态：404 战术档案与移动端主屏幕引导固定挂载在调度中枢与暂停页之后且 z-index 最高（P1-09） */}
+      {archiveModalTab ? (
+        <TacticalArchiveModal
+          initialTab={archiveModalTab}
+          completedDrills={completedDrills}
+          onStartDrill={handleStartTrainingDrill}
+          onClose={() => setArchiveModalTab(null)}
+          manageReturnFocusExternally
+        />
+      ) : null}
+
+      {installGuideMode ? (
+        <MobileInstallGuideModal
+          mode={installGuideMode}
+          onClose={() => setInstallGuideMode(null)}
+          manageReturnFocusExternally
+        />
+      ) : null}
 
       {status === 'playing' ? (
         <footer className={`v2-bottom-cue ${showFps ? 'with-fps' : ''}`} aria-hidden="true">

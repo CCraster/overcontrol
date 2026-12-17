@@ -12,6 +12,9 @@ import {
   type StageId,
 } from '../content/campaign';
 import { isWorkshopUpgradeUnlocked, type CampaignSaveV2, type OvercontrolRunSave, type PlayerSettings } from '../storage/saveStore';
+import { getDisplayMode, isMobileBrowser } from '../ui/mobileInstallHint';
+import { TRAINING_DRILLS } from '../content/tacticalArchive';
+import { LocalRecordNotice, MobileInstallGuideSteps, useFullscreenControl } from './MobileInstallGuideModal';
 
 const ASSET_BASE = (import.meta.env.BASE_URL || '/').replace(/\/?$/, '/');
 
@@ -105,7 +108,10 @@ export interface HomeScreenProps {
   onResumeOvercontrolRun: (ev?: Event) => void;
   onOpenHub: () => void;
   onOpenWorkshop: () => void;
+  onOpenArchive?: () => void;
   onOpenSettings: () => void;
+  onFullscreenAction?: () => void;
+  fullscreenLabel?: string | null;
   onToggleMute: () => void;
 }
 
@@ -141,7 +147,10 @@ export function HomeScreen(props: HomeScreenProps) {
     onResumeOvercontrolRun,
     onOpenHub,
     onOpenWorkshop,
+    onOpenArchive,
     onOpenSettings,
+    onFullscreenAction,
+    fullscreenLabel,
     onToggleMute,
   } = props;
 
@@ -337,10 +346,17 @@ export function HomeScreen(props: HomeScreenProps) {
     if (dx) onDrive(dx);
   };
 
+  const homeRootRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = homeRootRef.current as (HTMLDivElement & { inert?: boolean }) | null;
+    if (el) el.inert = Boolean(disabled);
+  }, [disabled]);
+
   return (
     <div
+      ref={homeRootRef}
       className={`v2-home-overlay ${hidden ? 'is-hidden' : ''}`}
-      aria-hidden={hidden}
+      aria-hidden={disabled}
       onPointerDown={(e) => e.stopPropagation()}
     >
       {/* 顶部轻量化状态、音频电台开关与设置 */}
@@ -373,6 +389,15 @@ export function HomeScreen(props: HomeScreenProps) {
             >
               {muted ? '静音' : audioUnlocked ? '电台开' : '点此开声'}
             </button>
+            {fullscreenLabel && onFullscreenAction ? (
+              <button
+                type="button"
+                className="v2-home-icon-btn is-fullscreen"
+                onClick={onFullscreenAction}
+              >
+                {fullscreenLabel}
+              </button>
+            ) : null}
             <button type="button" className="v2-home-icon-btn" onClick={onOpenSettings}>
               设置
             </button>
@@ -517,6 +542,7 @@ export function HomeScreen(props: HomeScreenProps) {
           <button
             type="button"
             className="v2-home-run-banner"
+            disabled={disabled}
             onClick={(e) => onResumeOvercontrolRun(e.nativeEvent)}
           >
             <div>
@@ -536,6 +562,7 @@ export function HomeScreen(props: HomeScreenProps) {
         <button
           type="button"
           className="v2-primary-btn v2-home-start-btn"
+          disabled={disabled}
           onClick={(e) =>
             onQuickDeploy(save.selectedStageId, save.selectedSquadId, save.selectedAscensionLevel, e.nativeEvent)
           }
@@ -547,14 +574,15 @@ export function HomeScreen(props: HomeScreenProps) {
           </small>
         </button>
 
-        <div className="v2-home-secondary-row is-triple">
-          <button type="button" className="v2-home-sec-btn is-hub" onClick={onOpenHub}>
+        <div className={`v2-home-secondary-row ${onOpenArchive ? 'is-quad' : 'is-triple'}`}>
+          <button type="button" className="v2-home-sec-btn is-hub" disabled={disabled} onClick={onOpenHub}>
             <strong>调度中枢</strong>
             <small>路线 · 越权 · 日常</small>
           </button>
           <button
             type="button"
             className={`v2-home-sec-btn is-workshop ${canAffordWorkshop ? 'has-badge' : ''}`}
+            disabled={disabled}
             onClick={onOpenWorkshop}
           >
             <strong>404 车间</strong>
@@ -562,7 +590,13 @@ export function HomeScreen(props: HomeScreenProps) {
               {save.offlineScrap ?? 0} 零件{canAffordWorkshop ? ' · 可改装' : ''}
             </small>
           </button>
-          <button type="button" className="v2-home-sec-btn" onClick={onOpenSettings}>
+          {onOpenArchive ? (
+            <button type="button" className="v2-home-sec-btn is-archive" disabled={disabled} onClick={onOpenArchive}>
+              <strong>战术档案</strong>
+              <small>图鉴 · {TRAINING_DRILLS.length} 课演练</small>
+            </button>
+          ) : null}
+          <button type="button" className="v2-home-sec-btn" disabled={disabled} onClick={onOpenSettings}>
             <strong>系统设置</strong>
             <small>音量 · 背景故事</small>
           </button>
@@ -903,6 +937,8 @@ const VOLUME_STEPS = [0, 0.25, 0.5, 0.75, 1] as const;
 export function SettingsModal(props: SettingsModalProps) {
   const { settings, onUpdateSettings, onReplayStoryIntro, onClearAllSaves, onClose } = props;
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const fullscreenControl = useFullscreenControl();
+  const showMobileInstallSteps = getDisplayMode() === 'browser' && (isMobileBrowser() || fullscreenControl === 'guide');
 
   const renderVolumeRow = (
     label: string,
@@ -1005,6 +1041,13 @@ export function SettingsModal(props: SettingsModalProps) {
             </button>
           </div>
         </div>
+
+        {/* 移动端添加到主屏幕全屏指引（仅浏览器态移动端展示，与独立引导弹窗复用同源步骤） */}
+        {showMobileInstallSteps ? (
+          <MobileInstallGuideSteps compact />
+        ) : (
+          <LocalRecordNotice compact />
+        )}
 
         {/* 清除本地档案（两步式内联确认，无浏览器原生弹窗） */}
         {onClearAllSaves ? (

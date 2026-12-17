@@ -21,6 +21,7 @@ import {
   type StageId,
 } from '../content/campaign';
 import type { SimEvent } from '../engine/types';
+import { TRAINING_DRILL_MAP, type TrainingDrillId } from '../content/tacticalArchive';
 import { criticalLevel } from '../engine/combatFeedback';
 import type { WeaponId } from '../content/types';
 import {
@@ -729,12 +730,12 @@ export class PlayableFirstScene {
    * 方案 A & M4 按具体关卡热切 3D 建筑群、跑道配色、光影与天空氛围（全 9 关一一对应）：
    * 同幕切关即时替换走廊建筑、雾色、主光、半球光、跑道着色与天空贴图并释放旧资源，零泄漏。
    */
-  applyStageLighting(stageId: StageId): void {
-    if (stageId !== this.lobbyStageId) this.endHomeDrive();
-    this.lobbyStageId = stageId;
+  applyStageLighting(stageId: StageId, updateLobby = true): void {
+    if (updateLobby && stageId !== this.lobbyStageId) this.endHomeDrive();
+    if (updateLobby) this.lobbyStageId = stageId;
     const stage = STAGE_MAP[stageId];
     if (stage.actId !== this.activeActId) {
-      this.switchActBiome(stage.actId, stageId);
+      this.switchActBiome(stage.actId, stageId, updateLobby);
       return;
     }
     if (this.activeLightingStageId === stageId && (stageId === '1-3' ? !this.actBiomeRig : this.actBiomeRig?.stageId === stageId)) {
@@ -754,12 +755,12 @@ export class PlayableFirstScene {
    * - 释放上一幕 3D 滚动生态、天空贴图、HD-2D 专属纹理与 AudioEngine 解码缓存；
    * - 绝不重复绑定任何全局事件或 RAF 循环。
    */
-  switchActBiome(actId: ActId, stageId?: StageId): void {
+  switchActBiome(actId: ActId, stageId?: StageId, updateLobby = false): void {
     const targetStageId = stageId ?? ACT_MAP[actId].stages[0]!;
     if (this.activeActId === actId) {
       if (this.sim.getSnapshot().status === 'ready') this.hd2d.ensurePatrolLoaded();
       if (stageId && (this.activeLightingStageId !== stageId || (stageId !== '1-3' && this.actBiomeRig?.stageId !== stageId))) {
-        this.applyStageLighting(stageId);
+        this.applyStageLighting(stageId, updateLobby);
       }
       return;
     }
@@ -866,6 +867,9 @@ export class PlayableFirstScene {
     this.fx?.reset();
     const lobbyStage = this.lobbyStageId ?? '1-1';
     this.sim.reset('ready', createDefaultRunConfig(lobbyStage, this.startingSquadId));
+    // 返回大厅/首页时完整恢复存档关卡对应的三幕场景、光照与音频域（防止从跨幕演练返回后残留错幕画面，P2-05）
+    this.applyStageLighting?.(lobbyStage, true);
+    this.audio.setActAudioScope?.(STAGE_MAP[lobbyStage].actId);
     this.hd2d?.ensurePatrolLoaded();
     const readySnap = this.sim.getSnapshot();
     this.lastSyncedNonPlayingStatus = readySnap.status;
@@ -1660,6 +1664,56 @@ export class PlayableFirstScene {
     this.lastScrollDist = this.sim.getSnapshot().scrollDistance;
     this.lastSyncedNonPlayingStatus = null;
     this.callbacks.onHudUpdate?.(this.sim.getSnapshot());
+  }
+
+  /** 启动全机制演练场课程（复用真实三幕场景与战斗仿真，隔离正式战绩与存档） */
+  startTrainingDrill(
+    drillId: TrainingDrillId,
+    eventOrMs?: number | { timeStamp?: number },
+    focusEntryId?: string,
+  ): void {
+    this.endHomeDrive();
+    const def = TRAINING_DRILL_MAP[drillId];
+    const stageDef = STAGE_MAP[def.stageId];
+    const resolvedRunId = createUniqueRunId();
+    const cfg = createDefaultRunConfig(def.stageId, def.squadId, 404000 + def.order);
+    const effectiveConfig: RunConfig = Object.assign(Object.create(null), cfg, {
+      runId: resolvedRunId,
+      debugTainted: true,
+    });
+    this.currentRunDebugTainted = true;
+    this.currentRunId = resolvedRunId;
+    this.activeRunConfig = effectiveConfig;
+    this.startingSquadId = def.squadId;
+    this.voiceDirector = this.voiceDirector.nextRun();
+    this.callbacks.onRunStart?.();
+    this.switchActBiome(stageDef.actId, stageDef.id, false);
+    this.hd2d?.ensureSquadTexture(def.squadId);
+    this.hd2d?.ensureCombatBaseLoaded();
+    this.hd2d?.ensureEncounterLoaded(stageDef.encounterId);
+
+    const fromGesture = isUserGestureEvent(eventOrMs);
+    const anchorMs = this.resolveEventTimeMs(eventOrMs);
+    this.ensureCombatPoolsReady?.();
+    this.audio.unlock(fromGesture);
+    this.audio.resetVoices({ preserveCriticalStory: false });
+    this.motion = new CombatMotion();
+    this.fx?.reset();
+    this.pointerDown = false;
+    this.activePointerId = null;
+    this.activeBubble = null;
+    this.victoryReportedForRun = false;
+    this.defeatReportedForRun = false;
+    this.lastScrollDist = 0;
+
+    this.sim.startTrainingDrill(drillId, focusEntryId);
+    const snap = this.sim.getSnapshot();
+    this.anchorCombatClock(anchorMs, true);
+    this.lastBossTacticKey = getBossTacticStateKey(snap.boss);
+    this.lastSyncedNonPlayingStatus = null;
+    this.audio.setIntensity(snap.boss ? 'boss2' : 'run');
+    this.audio.playUiClick(true);
+    this.callbacks.onHudUpdate?.(snap);
   }
 
   /** Debug 统一合法阶段直达（覆盖全部三幕九关检查站、精英 P1/P2 与 Boss 全阶段） */

@@ -131,7 +131,15 @@ export function stepElite(
     b.phase = 2;
     arena.api.emit({ type: 'boss_phase', phase: 2 });
   }
-  if (e.guardedLane != null && !isPlayerInLaneHazard(x, e.guardedLane)) e.guardedLane = undefined;
+  if (b.hp > 0 && b.phase !== 'liberating' && e.guardedLane != null && !isPlayerInLaneHazard(x, e.guardedLane)) {
+    e.guardedLane = undefined;
+    arena.api.emit({
+      type: 'elite_shield_broken',
+      bossInstanceId: b.bossInstanceId,
+      variant: e.variant,
+      reason: 'lane_escape',
+    });
+  }
   if (b.stunTimer > 0) return;
   b.attackTimer -= dt;
   const lane = laneOf(x);
@@ -170,6 +178,14 @@ export function stepElite(
         e.phaseTag = '撞击过载';
         arena.api.emit({ type: 'barrel_exploded', x: obstacle.x, z: obstacle.z, radius: 6 });
         arena.api.emit({ type: 'boss_stunned', x: b.x, z: b.z });
+        arena.api.emit({
+          type: 'elite_attack_resolved',
+          bossInstanceId: b.bossInstanceId,
+          variant: e.variant,
+          hitPlayer: false,
+          dodged: true,
+          stunnedByObstacle: true,
+        });
         return;
       }
     }
@@ -183,13 +199,29 @@ export function stepElite(
       const impact = e.variant === 'elite_3_1_holo_sentinel' ? (b.phase === 1 ? 24 : 30) : (b.phase === 1 ? 14 : 18);
       arena.api.hurt(impact, profile.role, b.bossInstanceId);
       if (e.variant === 'elite_2_2_spider_broodmother') arena.slowTimer = 1.5;
+      arena.api.emit({
+        type: 'elite_attack_resolved',
+        bossInstanceId: b.bossInstanceId,
+        variant: e.variant,
+        hitPlayer: true,
+        dodged: false,
+      });
     } else {
       arena.api.dodge();
-      if (e.variant === 'elite_3_2_mirror_engineers' && e.lastLockStartLane === target) {
+      const stunnedByMiss = e.variant === 'elite_3_2_mirror_engineers' && e.lastLockStartLane === target;
+      if (stunnedByMiss) {
         b.stunTimer = 1.15;
         e.phaseTag = '预判落空';
         e.weakpointExposed = true;
       }
+      arena.api.emit({
+        type: 'elite_attack_resolved',
+        bossInstanceId: b.bossInstanceId,
+        variant: e.variant,
+        hitPlayer: false,
+        dodged: true,
+        stunnedByMiss,
+      });
     }
   }
   if (e.variant === 'elite_1_1_twin_shield' && e.weakpointExposed && b.attackTimer < 0.9) {

@@ -78,6 +78,8 @@ function avoidRoadHazards(s: M1Snapshot): number | undefined {
   for (const enemy of s.enemies) {
     if (enemy.sniperTargetLane !== null && enemy.sniperLockProgress > 0.68)
       hazards.push({ x: -laneX(enemy.sniperTargetLane), priority: 0.6 });
+    if (enemy.auditTargetLane != null && (enemy.auditLockProgress ?? 0) > 0.55)
+      hazards.push({ x: -laneX(enemy.auditTargetLane), priority: 1 + enemy.auditLockProgress! });
     if (
       enemy.role === 'cargo_truck' &&
       (enemy.charging || enemy.truckState === 'locked') &&
@@ -381,6 +383,8 @@ interface Scene {
     chain: boolean,
     kind?: M1Projectile['kind'],
     shot?: M1Projectile,
+    visualKindOverride?: M1Projectile['visualKind'],
+    damageSource?: string,
   ): void;
   grantRelic(label: string, x: number, z: number): void;
   relay(hero: RelayHero): void;
@@ -2557,7 +2561,7 @@ describe('v2.1 分幕普通敌人与检查站协议', () => {
     expect(sim.getSnapshot().callouts.map((c) => c.text)).toContain('蓄能过载链爆！');
   });
 
-  it('棱镜真身和对侧分身一一配对，真身击破只清除自己的分身并返还滑步冷却', () => {
+  it('棱镜真身和对侧分身一一配对，幻影存活时普通弹受折射锁血，破甲穿透击破真身只清除自己的分身并返还滑步冷却', () => {
     const { f } = setup('3-1');
     f.spawnSpecialEnemy('prism_weaver', 0, -20);
     f.spawnSpecialEnemy('prism_weaver', 1, -12);
@@ -2565,7 +2569,12 @@ describe('v2.1 分幕普通敌人与检查站协议', () => {
     expect(copy).toMatchObject({ isHoloDecoy: true, pairedWeaverId: real!.id, x: -real!.x });
     expect(real!.pairedWeaverId).toBe(copy!.id);
     f.dashCooldown = 1;
+    // v2.6.0：幻影存活期间，普通直射被折射锁血防提前蒸发
     f.damageEnemy(real!, 500, false, false);
+    expect(real!.dead).toBe(false);
+    expect(copy!.dead).toBe(false);
+    // 破甲穿透源（如急停/油桶/接力）击破真身时，仍精确清除配对分身并返还 0.35s 滑步冷却
+    f.damageEnemy(real!, 500, false, false, undefined, undefined, undefined, 'estop');
     expect(copy!.dead).toBe(true);
     expect(f.enemies[3]!.dead).toBe(false);
     expect(f.dashCooldown).toBeCloseTo(0.65);

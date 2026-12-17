@@ -10,7 +10,7 @@ import {
   ASCENSION_PATCH_CONFIGS,
   CONTENT_VERSION,
   RULESET_VERSION,
-  FORMAL_WEAPON_MAP,
+  getWeaponDisplayName,
   type WeaponModuleId,
   OMNI_TARGETED_PATCH_MAP,
   PLAYABLE_SQUAD_MAP,
@@ -110,6 +110,15 @@ import {
   type MasterSwitch,
 } from './encounters/omni99';
 import type { WeaponId } from '../content/types';
+import { TRAINING_DRILL_MAP, type TrainingDrillId } from '../content/tacticalArchive';
+import {
+  createTrainingDrillRuntime,
+  getTrainingDrillSnapshot,
+  stepTrainingDrill,
+  type TrainingDrillRuntime,
+  type TrainingDrillSimHost,
+  type TrainingDrillSnapshot,
+} from './trainingDrills';
 import {
   M1_ALL_PROTOCOLS,
   DAM_PROTOCOL,
@@ -295,7 +304,27 @@ export interface M1Enemy {
   truckLockProgress: number;
   hitFlash: number;
   dead: boolean;
+  /** 特殊机制怪招牌动作是否已触发（用于防秒杀重甲解除与演练/统计判定） */
+  mechanicTriggered?: boolean;
+  /** 特殊机制施放后的破招易伤窗口（>0 时承受 1.55x 暴击反杀伤害） */
+  mechanicExposedTimer?: number;
+  /** 200 维修机累计有效治疗友军时长（达到 0.45s 视为已现形触发机制并解除护膜） */
+  healActiveSec?: number;
+  /** 401 狙击无人机本实体累计开火次数（用于演练场逐次校验狙击闪避） */
+  sniperShotCount?: number;
 }
+
+type EnemyDamageSource =
+  | 'projectile'
+  | 'missile_splash'
+  | 'chain'
+  | 'kill_burst'
+  | 'support_aoe'
+  | 'barrel'
+  | 'truck_ram'
+  | 'estop'
+  | 'relay'
+  | 'pylon_emp';
 
 export type M1PropKind =
   | 'fuel_barrel'
@@ -631,6 +660,8 @@ export interface M1Snapshot {
   debugTimeScale: DebugTimeScale;
   debugGodMode: boolean;
   debugDamageBoost: boolean;
+  /** 全机制演练模式只读状态（非演练局恒为 null，绝不写入任何正式主档） */
+  trainingDrill: TrainingDrillSnapshot | null;
 }
 
 const RELAY_NAMES: Record<RelayHero, string> = {
@@ -655,7 +686,7 @@ export function buildIntraActCarryOverOptions(snap: M1Snapshot): ActCarryOverSup
     snap.weaponId === PLAYABLE_SQUAD_MAP[snap.startingSquadId].weaponId
       ? (stage.recommendedWeaponCrate ?? (stage.indexInAct === 1 ? 'micro_missiles' : 'breach_shotgun'))
       : snap.weaponId;
-  const weapon = weaponId === 'overload_gatling' ? '过载电弧炮' : FORMAL_WEAPON_MAP[weaponId].label;
+  const weapon = getWeaponDisplayName(weaponId);
   return [
     {
       ...source,
@@ -1064,6 +1095,10 @@ export class M1CoreSimulation {
   private get liberationDuration() {
     return this.isRoute ? BOSS_LIBERATE_DURATION : 3;
   }
+  /** 演练首领解放演出缩短为 1.0 秒，初始化计时与进度归一化统一读取同一时长（P2-R3-05） */
+  private get activeLiberationDuration() {
+    return this.trainingDrill ? 1.0 : this.liberationDuration;
+  }
   private patch(id: OmniTargetedPatchId) {
     return !this.patches.includes(id) ? 0 : this.config.mitigatedPatch === id ? 0.5 : 1;
   }
@@ -1128,6 +1163,7 @@ export class M1CoreSimulation {
   private debugTimeScale: DebugTimeScale = 1;
   private debugGodMode = false;
   private debugDamageBoost = false;
+  private trainingDrill: TrainingDrillRuntime | null = null;
   private debugBypassGodMode = false;
   private latestDamageFeedback: CombatDamageFeedback | null = null;
   private telemetry = new BattleTelemetryTracker();
@@ -1217,6 +1253,8 @@ export class M1CoreSimulation {
   private boss: M1BossState | null = null;
   private callouts: M1Callout[] = [];
   private pendingEvents: SimEvent[] = [];
+  /** 记录当前渲染帧中演练判定已消费到的 pendingEvents 游标，杜绝补帧子步重复消费事件（P1-R3-01） */
+  private trainingEventCursor = 0;
 
   constructor(seed?: number | RunConfig, startingSquadId: M1StartingSquadId = 'engineers') {
     this.startingSquadId = startingSquadId;
@@ -1277,6 +1315,7 @@ export class M1CoreSimulation {
     this.startingSquadId = this.config.squadId;
     this.debugTainted = Boolean(this.config.debugTainted || (this.isRun && mutatorOverride));
     this.breakersCut = this.miragesRevealed = this.playerMiragesRevealed = 0;
+    this.trainingDrill = null;
     this.gateHeat = this.intercepted = this.discharges = this.auditStreak = this.formatScore = 0;
     this.carryOverBadge = null;
     this.pouchRelicGrants = undefined;
@@ -1341,7 +1380,8 @@ export class M1CoreSimulation {
         },
         prop: (kind, lane, z, hp) => this.spawnProp(kind, lane, z, hp),
         hurt: (loss, role, id) => this.damageSquad(loss, this.playerX, PLAYER_Z, 'enemy_swarm', id, role),
-        strike: (enemy, damage) => this.damageEnemy(enemy, damage, true, false),
+        strike: (enemy, damage) =>
+          this.damageEnemy(enemy, damage, true, false, undefined, undefined, undefined, 'pylon_emp'),
         dodge: () => this.recordDodge(),
         breakPart: () => this.recycleArmor(),
       },
@@ -1456,6 +1496,7 @@ export class M1CoreSimulation {
     this.boss = null;
     this.callouts = [];
     this.pendingEvents = [];
+    this.trainingEventCursor = 0;
 
     const carry = this.config.carryOver;
     this.pendingCrateChoice = null;
@@ -1732,7 +1773,13 @@ export class M1CoreSimulation {
     this.volley = null;
   }
 
-  private reveal(g: M1Gate, prismAssisted = false, byPlayer = true) {
+  private reveal(
+    g: M1Gate,
+    prismAssisted = false,
+    byPlayer = true,
+    shotOriginX?: number,
+    revealedBy?: 'player' | 'turret' | 'auto' | 'relay',
+  ) {
     if (g.revealState !== 'disguised') return;
     g.revealState = 'revealed';
     g.value = g.initialValue = g.displayedValue = g.actualValue!;
@@ -1757,7 +1804,14 @@ export class M1CoreSimulation {
     }
     Object.assign(g, this.formatGateLabels(g));
     this.pendingEvents.push(
-      { type: 'mirage_revealed', x: g.x, z: g.z },
+      {
+        type: 'mirage_revealed',
+        x: g.x,
+        z: g.z,
+        playerX: this.playerX,
+        ...(shotOriginX !== undefined ? { shotOriginX } : {}),
+        revealedBy: revealedBy ?? (byPlayer ? 'player' : 'relay'),
+      },
       { type: 'voice', lineId: 'act3_mirage_broken' },
     );
   }
@@ -1777,11 +1831,11 @@ export class M1CoreSimulation {
     if (hero === 'linggong')
       for (const e of this.enemies) {
         e.stunTimer = 1.8;
-        this.damageEnemy(e, 170, true, false);
+        this.damageEnemy(e, 170, true, false, undefined, undefined, undefined, 'relay');
       }
     if (hero === 'tieshu') this.launchMissileSalvo(12, 'auto');
     if (hero === 'sunian') {
-      for (const g of this.gates) this.reveal(g, false, false);
+      for (const g of this.gates) this.reveal(g, false, false, undefined, 'relay');
       if (this.boss) dispelDecoy(this.boss, this.props);
     }
   }
@@ -1820,7 +1874,8 @@ export class M1CoreSimulation {
     if (protocolColor) this.protocolWave(x, z, protocolColor, radius);
     else this.pendingEvents.push({ type: 'shockwave', x, z, radius, color: '#77deff' });
     for (const e of this.enemies)
-      if (!e.dead && Math.hypot(e.x - x, e.z - z) <= radius) this.damageEnemy(e, amount, true, false);
+      if (!e.dead && Math.hypot(e.x - x, e.z - z) <= radius)
+        this.damageEnemy(e, amount, true, false, undefined, undefined, undefined, 'support_aoe');
   }
 
   private recordDodge() {
@@ -1863,10 +1918,19 @@ export class M1CoreSimulation {
     this.criticalTimer = Math.max(0, this.criticalTimer - dt);
     if (this.mods.includes('mod_turret_tesla_grid') && this.turrets.length >= 2) {
       const [l, r] = this.turrets;
-      if (this.tick % 6 === 0) this.pendingEvents.push({ type: 'chain_arc', x1: l!.x, z1: l!.z, x2: r!.x, z2: r!.z });
+      if (this.tick % 6 === 0) {
+        this.pendingEvents.push({
+          type: 'chain_arc',
+          x1: l!.x,
+          z1: l!.z,
+          x2: r!.x,
+          z2: r!.z,
+          source: 'turret_grid',
+        });
+      }
       for (const e of this.enemies)
         if (!e.dead && Math.abs(e.z - TURRET_FLANK_Z) < 1.5 && Math.abs(e.x) <= TURRET_FLANK_X)
-          this.damageEnemy(e, 1300 * dt, false, false);
+          this.damageEnemy(e, 1300 * dt, false, false, undefined, undefined, undefined, 'support_aoe');
     }
     const v = this.volley;
     if (v && (v.timer -= dt) <= 0) {
@@ -1899,8 +1963,15 @@ export class M1CoreSimulation {
       z = PLAYER_Z - 2;
     a.drone = { active: true, x, z, aimX: target?.x ?? x, aimZ: target?.z ?? -12 };
     if (target && this.tick % 20 === 0) {
-      this.pendingEvents.push({ type: 'chain_arc', x1: x, z1: z, x2: target.x, z2: target.z });
-      this.damageEnemy(target, 100, true, false);
+      this.pendingEvents.push({
+        type: 'chain_arc',
+        x1: x,
+        z1: z,
+        x2: target.x,
+        z2: target.z,
+        source: 'arc_drone',
+      });
+      this.damageEnemy(target, 100, true, false, undefined, undefined, undefined, 'support_aoe');
     }
   }
 
@@ -1988,6 +2059,7 @@ export class M1CoreSimulation {
         SCROLL_SPEED,
       );
       if (
+        !this.trainingDrill &&
         b.encounterId === 'elite_3_1_holo_sentinel' &&
         b.p2Attacks === 1 &&
         b.eliteState?.decoySide != null &&
@@ -2066,13 +2138,63 @@ export class M1CoreSimulation {
       return true;
     }
     if (b.masterSwitch || b.phase === 'liberating') return true;
+    const prevDecoySide = b.eliteState?.decoySide;
     let mult = b.eliteState ? eliteHitMultiplier(b, p, this.props) : b.stunTimer > 0 ? 1.5 : 1;
+    if (prevDecoySide !== undefined && b.eliteState && b.eliteState.decoySide === undefined) {
+      this.pendingEvents.push({
+        type: 'elite_shield_broken',
+        bossInstanceId: b.bossInstanceId,
+        variant: b.eliteState.variant,
+        reason: 'decoy_dispel',
+        playerX: this.playerX,
+        shotOriginX: p.originX ?? p.x,
+        attackSource: p.source,
+        decoySide: prevDecoySide,
+      });
+    }
     if (!mult) return true;
     // 全息卫士真身的常规命中也有 1.15 倍伤害，只有破幻后暴露的核心才吃调谐器加成。
     const weakpoint =
       b.eliteState?.variant === 'elite_3_1_holo_sentinel'
         ? b.eliteState.weakpointExposed && mult > 1
         : mult > 1 || (b.eliteState?.variant === 'elite_1_2_crusher_rig' && mult === 1);
+    let eliteWindowOpen: boolean | undefined;
+    const shotOriginX = p.originX ?? p.x;
+    if (b.eliteState) {
+      const es = b.eliteState;
+      const side = laneOf(p.x);
+      const originSide = laneOf(shotOriginX);
+      const inExplicitLane = Math.abs(shotOriginX) >= 0.55;
+      switch (es.variant) {
+        case 'elite_1_1_twin_shield':
+          eliteWindowOpen =
+            es.weakpointExposed ||
+            (inExplicitLane && side !== laneOf(b.shieldVisualX) && originSide !== laneOf(b.shieldVisualX));
+          break;
+        case 'elite_1_2_crusher_rig':
+          eliteWindowOpen =
+            es.guardedLane == null &&
+            (b.stunTimer > 0 ||
+              (inExplicitLane && side === laneOf(es.weakpointX) && originSide === laneOf(es.weakpointX)));
+          break;
+        case 'elite_2_1_arc_sweeper':
+          eliteWindowOpen = es.weakpointExposed;
+          break;
+        case 'elite_2_2_spider_broodmother':
+          eliteWindowOpen = es.guardedLane == null;
+          break;
+        case 'elite_3_1_holo_sentinel':
+          eliteWindowOpen =
+            es.weakpointExposed ||
+            (inExplicitLane && es.decoySide !== undefined && side !== es.decoySide && originSide !== es.decoySide);
+          break;
+        case 'elite_3_2_mirror_engineers':
+          eliteWindowOpen =
+            b.stunTimer > 0 ||
+            (inExplicitLane && side !== laneOf(b.shieldVisualX) && originSide !== laneOf(b.shieldVisualX));
+          break;
+      }
+    }
     if (weakpoint) mult *= this.weakpointBonus * (p.modules?.includes('sonic_reveal_mod') ? 1.15 : 1);
     const floor =
       b.isActBoss && b.phase === 1 ? b.maxHp * 0.66 : b.phase === 2 && b.bossKind === 'volt02' ? b.maxHp * 0.25 : 0;
@@ -2089,6 +2211,14 @@ export class M1CoreSimulation {
       crit: mult > 1 && actualDamage > 0,
       shielded: !actualDamage || mult < 0.5,
       visualKind: p.visualKind,
+      bossInstanceId: b.bossInstanceId,
+      eliteVariant: b.eliteState?.variant,
+      eliteWindowOpen,
+      eliteHitMult: mult,
+      shotOriginX,
+      attackSource: p.source,
+      decoySide: b.eliteState?.decoySide,
+      weakpointExposed: b.eliteState?.weakpointExposed,
     });
     if (b.hp <= 0) this.triggerBossLiberation();
     return true;
@@ -2199,6 +2329,7 @@ export class M1CoreSimulation {
       overclockExtended,
     });
     this.pendingEvents.push({ type: 'shockwave', x: this.playerX, z: PLAYER_Z, color: '#ffbe38', radius: 4.0 });
+    this.advanceTrainingDrill(0);
   }
 
   /**
@@ -2536,6 +2667,7 @@ export class M1CoreSimulation {
     this.afterimages = [];
     this.turrets = [];
     this.pendingEvents = [];
+    this.trainingEventCursor = 0;
     this.callouts = [];
     this.scrollDistance = this.stage.checkpointDistances[resolvedTier - 1] ?? this.stage.checkpointDistances[0]!;
     // 跳过检查站之前所有历史波次，避免退出检查站后一次倾泻整段前期波次
@@ -2596,6 +2728,7 @@ export class M1CoreSimulation {
       const events = this.pendingEvents;
       const callouts = this.callouts;
       this.pendingEvents = [];
+      this.trainingEventCursor = 0;
       this.callouts = [];
       return { snapshot: this.getSnapshot(callouts), events };
     }
@@ -2613,8 +2746,170 @@ export class M1CoreSimulation {
     const finalBossTacticKey = getBossTacticStateKey(this.boss);
     const callouts = this.callouts.filter((c) => c.category !== 'boss_tactic' || c.tacticKey === finalBossTacticKey);
     this.pendingEvents = [];
+    this.trainingEventCursor = 0;
     this.callouts = [];
     return { snapshot: this.getSnapshot(callouts), events };
+  }
+
+  /**
+   * 启动独立全机制实战演练课程：
+   * - 复用真实战斗引擎、物理与三幕场景，屏蔽随机剧情波次并按课程投放定向靶标；
+   * - 开启自动补员保护（永不战败）且标记 debugTainted 防止写入正式战绩与存档。
+   */
+  startTrainingDrill(drillId: TrainingDrillId, focusEntryId?: string): void {
+    const def = TRAINING_DRILL_MAP[drillId];
+    const cfg = createDefaultRunConfig(def.stageId, def.squadId, 404000 + def.order);
+    this.reset('playing', { ...cfg, debugTainted: true });
+    // 全部演练课统一从赛道中线 x=0 起步，避免 1-1 主线教学起始偏置导致 DRILL-01 完全无输入自动完课（P1-R2-03）
+    this.playerX = 0;
+    this.targetX = 0;
+    this.troopCount = 18;
+    this.peakTroops = 18;
+    this.aegisCharges = Math.max(this.aegisCharges, 2);
+    // 预留首拍站位缓冲，避免开课第 1 帧在道路正中 x=0 盲射宽幅声波误扫双侧靶标
+    this.fireCooldown = 0.2;
+    this.syncMechPromotion();
+    this.pendingEvents = [];
+    this.trainingEventCursor = 0;
+    this.callouts = [];
+    this.trainingDrill = createTrainingDrillRuntime(drillId, this.createTrainingDrillHost(), focusEntryId);
+    // 跳过开课初始化产生的 boss_entry / voice 等事件，让首批演练判定仅消费开课后产生的真实事件
+    this.trainingEventCursor = this.pendingEvents.length;
+  }
+
+  /** 单逻辑步增量消费演练事件：保留整帧 pendingEvents 供渲染与音频使用，杜绝多逻辑步重复累计伤害或重判过门（P1-R3-01） */
+  private advanceTrainingDrill(dt: number, forceBossRespawn = false): void {
+    if (!this.trainingDrill) return;
+    const start = Math.min(this.trainingEventCursor, this.pendingEvents.length);
+    const stepEvents = this.pendingEvents.slice(start);
+    this.trainingEventCursor = this.pendingEvents.length;
+    stepTrainingDrill(this.trainingDrill, this.createTrainingDrillHost(), stepEvents, dt, forceBossRespawn);
+    this.trainingEventCursor = this.pendingEvents.length;
+  }
+
+  private createTrainingDrillHost(): TrainingDrillSimHost {
+    const simRef = this;
+    return {
+      get elapsed() {
+        return simRef.elapsed;
+      },
+      get playerX() {
+        return simRef.playerX;
+      },
+      get enemies() {
+        return simRef.enemies;
+      },
+      get props() {
+        return simRef.props;
+      },
+      get gates() {
+        return simRef.gates;
+      },
+      get boss() {
+        return simRef.boss;
+      },
+      get ballLightnings() {
+        return simRef.arena.balls;
+      },
+      get friendlyFireKills() {
+        return simRef.friendlyFireKills;
+      },
+      get weaponId() {
+        return simRef.weaponId;
+      },
+      clearArena: () => this.clearArena(),
+      clearTurrets: () => {
+        this.turrets = [];
+      },
+      spawnGatePair: (z, left, right) => {
+        this.spawnGatePair(z, left, right);
+      },
+      spawnProp: (kind, lane, z, hp, rewardWeaponId, mutexGroupId) =>
+        this.spawnProp(kind, lane, z, hp, rewardWeaponId, mutexGroupId),
+      spawnSpecialEnemy: (role, lane, z, hpOverride) => {
+        this.spawnSpecialEnemy(role, lane, z, hpOverride);
+      },
+      spawnSpiderCluster: (lane, z, count, hp) => {
+        this.spawnSpiderCluster(lane, z, count, hp ?? 95);
+      },
+      spawnDamConduit: (lane, z) => {
+        this.arena.conduit(lane, z, SCROLL_SPEED);
+      },
+      spawnDamPylon: (lane, z) => {
+        this.arena.pylon(lane, z);
+      },
+      seedLaneChoices: (lane, count) => {
+        for (let i = 0; i < count; i += 1) {
+          this.arena.recordChoice(LANE_X[lane]);
+        }
+      },
+      triggerTrainingRelay: (hero) => {
+        this.relay(hero);
+      },
+      spawnTrainingBoss: (kind) => {
+        // 显式清空旧首领、炮台、解放进度与场景机关，确保演练场每次补发都生成全新 bossInstanceId 实例（P1-R2-01）
+        this.boss = null;
+        this.turrets = [];
+        this.liberateBurstStage = 0;
+        this.clearArena();
+        this.status = 'playing';
+        this.spawnRoute01Boss(1.0);
+        const b = this.boss as M1BossState | null;
+        if (!b) return;
+        b.entryProgress = 1;
+        b.z = -12.6;
+        if (kind === 'elite') {
+          b.phase = 1;
+          b.phaseTimer = 0;
+          b.phaseProgress = 1;
+          const drillMaxHp = Math.min(b.maxHp, 7600);
+          b.maxHp = drillMaxHp;
+          b.hp = Math.round(drillMaxHp * 0.56);
+          b.attackTimer = 0.55;
+        } else if (kind === 'route01') {
+          b.phase = 2;
+          b.phaseTimer = 0;
+          b.phaseProgress = 1;
+          b.hp = Math.round(b.maxHp * 0.6);
+          b.capLeftHp = 480;
+          b.capLeftMaxHp = 480;
+          b.capRightHp = 480;
+          b.capRightMaxHp = 480;
+          b.attackTimer = 0.7;
+          this.pendingEvents.push({ type: 'boss_phase', phase: 2 });
+        } else if (kind === 'volt02') {
+          b.phase = 2;
+          b.phaseTimer = 0;
+          b.phaseProgress = 1;
+          b.hp = Math.round(b.maxHp * 0.6);
+          b.capLeftHp = 560;
+          b.capLeftMaxHp = 560;
+          b.capRightHp = 560;
+          b.capRightMaxHp = 560;
+          rotateTurbines(b, 0.35);
+          b.attackTimer = 0.6;
+          this.pendingEvents.push({ type: 'boss_phase', phase: 2 });
+        } else {
+          b.phase = 2;
+          b.phaseTimer = 0;
+          b.phaseProgress = 1;
+          b.hp = Math.round(b.maxHp * 0.52);
+          offerPlaque(b, this.playerX, this.arena);
+          if (b.metaPlaque) {
+            b.metaPlaque.hp = 420;
+            b.metaPlaque.maxHp = 420;
+          }
+          this.pendingEvents.push({ type: 'boss_phase', phase: 2 });
+        }
+      },
+      announce: (text, tone) => {
+        this.eventBanner = { text, tone };
+        this.eventBannerTimer = 3.4;
+      },
+      setWeapon: (weaponId) => {
+        this.weaponId = this.permanentWeapon = weaponId;
+      },
+    };
   }
 
   /** Debug 统一合法阶段直达入口（覆盖全部三幕九关的检查站、精英与三阶段 Boss） */
@@ -2692,6 +2987,7 @@ export class M1CoreSimulation {
     this.afterimages = [];
     this.turrets = [];
     this.pendingEvents = [];
+    this.trainingEventCursor = 0;
     this.callouts = [];
     this.beatsFired = Array(total).fill(false);
     for (let i = 0; i < clamped; i++) this.beatsFired[i] = true;
@@ -2721,7 +3017,7 @@ export class M1CoreSimulation {
       this.permanentWeapon = weaponId;
       this.setOverclock(0);
     }
-    const label = weaponId === 'overload_gatling' ? '过载电弧炮' : FORMAL_WEAPON_MAP[weaponId].label;
+    const label = getWeaponDisplayName(weaponId);
     this.addCallout(this.playerX, 2.05, PLAYER_Z - 0.6, `切换武器 · ${label}`, 'cyan');
   }
 
@@ -3089,6 +3385,7 @@ export class M1CoreSimulation {
     if (groupId === undefined) return true;
     if (this.resolvedMutexGroups.has(groupId)) return false;
     this.resolvedMutexGroups.add(groupId);
+    this.pendingEvents.push({ type: 'mutex_claimed', mutexGroupId: groupId, winner, playerX: this.playerX });
     if (winner === 'prop') {
       for (const g of this.gates) {
         if (g.mutexGroupId === groupId && !g.consumed) {
@@ -3203,6 +3500,7 @@ export class M1CoreSimulation {
           this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.42);
           this.pendingEvents.push({
             type: 'gate_flipped',
+            gateId: gate.id,
             x: gate.x,
             z: gate.z,
             newValue: gate.value,
@@ -3240,7 +3538,7 @@ export class M1CoreSimulation {
             });
             for (const e of this.enemies) {
               if (!e.dead && Math.hypot(e.x - gate.x, e.z - gate.z) < 9.0) {
-                this.damageEnemy(e, 140, true, false);
+                this.damageEnemy(e, 140, true, false, undefined, undefined, undefined, 'support_aoe');
               }
             }
           }
@@ -3411,7 +3709,7 @@ export class M1CoreSimulation {
     const x = LANE_X[lane];
     if (role === 'volt_leech' || role === 'capacitor_warden') {
       const armored = role === 'capacitor_warden';
-      const e = this.makeBaseEnemy(role, armored ? 'shieldbot' : 'drone', x, z, hpOverride ?? (armored ? 320 : 110));
+      const e = this.makeBaseEnemy(role, armored ? 'shieldbot' : 'drone', x, z, hpOverride ?? (armored ? 400 : 180));
       if (armored) {
         e.wardenPulseProgress = 0;
         e.radius = 1.1;
@@ -3426,8 +3724,8 @@ export class M1CoreSimulation {
       return;
     }
     if (role === 'prism_weaver') {
-      const real = this.makeBaseEnemy(role, 'drone', x, z, hpOverride ?? 230);
-      const echo = this.makeBaseEnemy(role, 'drone', -x, z, 48);
+      const real = this.makeBaseEnemy(role, 'drone', x, z, hpOverride ?? 260);
+      const echo = this.makeBaseEnemy(role, 'drone', -x, z, 64);
       real.isHoloDecoy = false;
       real.pairedWeaverId = echo.id;
       real.troopDamage = 4;
@@ -3437,7 +3735,7 @@ export class M1CoreSimulation {
       return;
     }
     if (role === 'audit_turret_drone') {
-      const e = this.makeBaseEnemy(role, 'drone', x, z, hpOverride ?? 210);
+      const e = this.makeBaseEnemy(role, 'drone', x, z, hpOverride ?? 260);
       e.auditTargetLane = null;
       e.auditLockProgress = 0;
       e.troopDamage = 5;
@@ -3445,7 +3743,7 @@ export class M1CoreSimulation {
       return;
     }
     if (role === 'patch_drone') {
-      const e = this.makeBaseEnemy(role, 'drone', x, z, hpOverride ?? 230);
+      const e = this.makeBaseEnemy(role, 'drone', x, z, hpOverride ?? 280);
       e.predictedLane = this.arena.predict();
       e.troopDamage = 3;
       this.enemies.push(e);
@@ -3478,7 +3776,7 @@ export class M1CoreSimulation {
       return;
     }
     if (role === 'sniper_drone') {
-      const e = this.makeBaseEnemy('sniper_drone', 'drone', x, z, hpOverride ?? 150);
+      const e = this.makeBaseEnemy('sniper_drone', 'drone', x, z, hpOverride ?? 220);
       e.radius = 0.85;
       e.speed = -2.2; // 悬停高空保持视野压迫
       e.troopDamage = 5;
@@ -3489,17 +3787,17 @@ export class M1CoreSimulation {
       return;
     }
     if (role === 'crane_builder') {
-      const e = this.makeBaseEnemy('crane_builder', 'shieldbot', x, z, hpOverride ?? 220);
+      const e = this.makeBaseEnemy('crane_builder', 'shieldbot', x, z, hpOverride ?? 310);
       e.radius = 1.15;
       e.speed = -1.6;
       e.troopDamage = 4;
       e.scale = 1.35;
-      e.craneDropTimer = 1.45;
+      e.craneDropTimer = 0.95;
       this.enemies.push(e);
       return;
     }
     if (role === 'healer_bot') {
-      const e = this.makeBaseEnemy('healer_bot', 'drone', x, z, hpOverride ?? 135);
+      const e = this.makeBaseEnemy('healer_bot', 'drone', x, z, hpOverride ?? 180);
       e.radius = 0.82;
       e.speed = 1.6;
       e.troopDamage = 2;
@@ -3508,7 +3806,7 @@ export class M1CoreSimulation {
       return;
     }
     if (role === 'cargo_truck') {
-      const e = this.makeBaseEnemy('cargo_truck', 'shieldbot', x, z, hpOverride ?? 520);
+      const e = this.makeBaseEnemy('cargo_truck', 'shieldbot', x, z, hpOverride ?? 1250);
       e.radius = 1.28;
       e.speed = 1.6;
       e.troopDamage = 7;
@@ -3845,7 +4143,7 @@ export class M1CoreSimulation {
     if (!b || b.phase === 'liberating') return;
     b.hp = 0;
     b.phase = 'liberating';
-    b.phaseTimer = this.liberationDuration;
+    b.phaseTimer = this.activeLiberationDuration;
     b.phaseProgress = 0;
     b.liberationBlend = 0;
     b.railTelegraphLane = null;
@@ -4053,7 +4351,7 @@ export class M1CoreSimulation {
       }
       for (const e of this.enemies) {
         if (!e.dead && Math.hypot(e.x - this.playerX, e.z - PLAYER_Z) < 12) {
-          this.damageEnemy(e, 140, true, false);
+          this.damageEnemy(e, 140, true, false, undefined, undefined, undefined, 'support_aoe');
         }
       }
     } else if (targetMechs < this.mechCount) {
@@ -4079,7 +4377,7 @@ export class M1CoreSimulation {
     if (this.status !== 'playing' || this.troopCount <= 0) return;
     const prevWeapon = this.weaponId;
     const weaponId = prop.rewardWeaponId ?? 'overload_gatling';
-    if (weaponId === 'overload_gatling' && !this.coreBuild) {
+    if (weaponId === 'overload_gatling' && !this.coreBuild && !this.trainingDrill) {
       this.weaponId = weaponId;
       this.setOverclock(20, true);
     } else {
@@ -4113,6 +4411,8 @@ export class M1CoreSimulation {
     byFriendlyFire = false,
     triggerSource: M1ProjectileSource | 'collision' = 'player',
     suppressGenericCallout = false,
+    shotOriginX?: number,
+    attackerEnemyId?: number,
   ): void {
     if (prop.destroyed) return;
     prop.destroyed = true;
@@ -4124,17 +4424,37 @@ export class M1CoreSimulation {
       (this.mutator.id === 'peak_shopping' ? 10.2 : 8.6) *
       (byFriendlyFire ? 1 + 0.2 * this.patch('patch_truck_early_shift') : 1);
     this.triggerBreakerKey(prop);
-    this.pendingEvents.push({ type: 'barrel_exploded', x: prop.x, z: prop.z, radius: blastRadius });
+    this.pendingEvents.push({
+      type: 'barrel_exploded',
+      x: prop.x,
+      z: prop.z,
+      radius: blastRadius,
+      playerX: this.playerX,
+      ...(shotOriginX !== undefined ? { shotOriginX } : {}),
+      ...(attackerEnemyId !== undefined ? { attackerEnemyId } : {}),
+      source: 'fuel_barrel',
+      triggerSource,
+    });
     this.pendingEvents.push({ type: 'shockwave', x: prop.x, z: prop.z, color: '#ff8e24', radius: blastRadius });
 
     let chainKills = 0;
     for (const e of this.enemies) {
       if (e.dead) continue;
       if (Math.hypot(e.x - prop.x, e.z - prop.z) <= blastRadius) {
-        this.damageEnemy(e, 290, true, false);
+        this.damageEnemy(e, 290, true, false, undefined, undefined, undefined, 'barrel');
         if (e.dead) {
           chainKills += 1;
-          if (byFriendlyFire) this.friendlyFireKills += 1;
+          if (byFriendlyFire) {
+            this.friendlyFireKills += 1;
+            if (attackerEnemyId !== undefined && e.id !== attackerEnemyId) {
+              this.pendingEvents.push({
+                type: 'truck_friendly_fire',
+                enemyId: attackerEnemyId,
+                victimRole: e.role,
+                playerX: this.playerX,
+              });
+            }
+          }
         }
       }
     }
@@ -4191,7 +4511,7 @@ export class M1CoreSimulation {
     for (const other of this.props) {
       if (!other.destroyed && other.id !== prop.id && other.kind === 'fuel_barrel') {
         if (Math.hypot(other.x - prop.x, other.z - prop.z) <= blastRadius) {
-          this.triggerBarrelExplosion(other, byFriendlyFire, triggerSource, true);
+          this.triggerBarrelExplosion(other, byFriendlyFire, triggerSource, true, shotOriginX, attackerEnemyId);
         }
       }
     }
@@ -4322,13 +4642,100 @@ export class M1CoreSimulation {
     }
   }
 
-  /** 每个目标独立计算装甲、幕别协议和易伤。弹射只传递基础伤害，不复制首击的弹道效果。 */
+  /**
+   * 全 9 类特殊机制怪防提前蒸发锁血与破招易伤判定：
+   * - 显式区分伤害来源：仅高爆橙核（barrel）、货车撞击（truck_ram）、急停清场（estop）、战友接力（relay）与大坝电容柱 EMP（pylon_emp）可穿透机制锁血；
+   * - 普通弹道、导弹溅射、链闪弹射、击杀爆裂与炮台/无人机范围伤害统一遵守阶段锁血保底（且仅约束向下扣血，绝不反向回血）；
+   * - 锁血范围按实际出生点、移速与蓄力耗时校准，确保机制 100% 触发并在触发后开放 1.8s–2.8s 的 1.55x 易伤反打窗口。
+   */
+  private evaluateMechanicArmor(
+    enemy: M1Enemy,
+    projKind?: M1Projectile['kind'],
+    damageSource: EnemyDamageSource = 'projectile',
+  ): { mult: number; hpFloor?: number } {
+    const bypassesMechanicArmor =
+      damageSource === 'barrel' ||
+      damageSource === 'truck_ram' ||
+      damageSource === 'estop' ||
+      damageSource === 'relay' ||
+      damageSource === 'pylon_emp';
+    if (bypassesMechanicArmor) return { mult: 1 };
+    const isHeavy = projKind === 'flak' || projKind === 'mech' || projKind === 'missile' || projKind === 'wave';
+    switch (enemy.role) {
+      case 'cargo_truck':
+        if (enemy.truckState !== 'charging') {
+          return { mult: isHeavy ? 0.55 : 0.35, hpFloor: Math.ceil(enemy.maxHp * 0.4) };
+        }
+        return { mult: 1 };
+      case 'healer_bot':
+        if (!enemy.mechanicTriggered && enemy.z <= -10) {
+          const hasNearbyAlly = this.enemies.some(
+            (a) => !a.dead && a.id !== enemy.id && Math.hypot(a.x - enemy.x, a.z - enemy.z) <= 16,
+          );
+          if (hasNearbyAlly) {
+            return { mult: 1, hpFloor: Math.max(1, Math.ceil(enemy.maxHp * 0.25)) };
+          }
+        }
+        return { mult: 1 };
+      case 'volt_leech':
+        if (!enemy.mechanicTriggered && enemy.z <= -6) {
+          return { mult: 1, hpFloor: Math.max(1, Math.ceil(enemy.maxHp * 0.25)) };
+        }
+        return { mult: 1 };
+      case 'sniper_drone':
+        if (!enemy.mechanicTriggered && enemy.z <= -6) {
+          return { mult: 1, hpFloor: Math.max(1, Math.ceil(enemy.maxHp * 0.25)) };
+        }
+        return { mult: 1 };
+      case 'crane_builder':
+        if (!enemy.craneDropped && enemy.z <= -6) {
+          return { mult: 1, hpFloor: Math.max(1, Math.ceil(enemy.maxHp * 0.25)) };
+        }
+        return { mult: 1 };
+      case 'capacitor_warden':
+        // 大坝 2-3 存在 z=-23 出生点，1.45s 脉冲蓄能需推进约 18m，保护至 z<=-3.5 可覆盖完整首轮放电
+        if (!enemy.mechanicTriggered && enemy.z <= -3.5) {
+          return { mult: 1, hpFloor: Math.max(1, Math.ceil(enemy.maxHp * 0.25)) };
+        }
+        return { mult: 1 };
+      case 'audit_turret_drone':
+        if (!enemy.mechanicTriggered && enemy.z <= -6) {
+          return { mult: 1, hpFloor: Math.max(1, Math.ceil(enemy.maxHp * 0.25)) };
+        }
+        return { mult: 1 };
+      case 'patch_drone':
+        if (!enemy.scanned && enemy.z <= -6) {
+          return { mult: 1, hpFloor: Math.max(1, Math.ceil(enemy.maxHp * 0.25)) };
+        }
+        return { mult: 1 };
+      case 'prism_weaver':
+        if (!enemy.isHoloDecoy && enemy.pairedWeaverId != null && enemy.z <= -6) {
+          const echoAlive = this.enemies.some((e) => !e.dead && e.id === enemy.pairedWeaverId);
+          if (echoAlive) {
+            return { mult: 1, hpFloor: Math.max(1, Math.ceil(enemy.maxHp * 0.25)) };
+          }
+        }
+        return { mult: 1 };
+      default:
+        return { mult: 1 };
+    }
+  }
+
+  private isPinnedAtMechanicFloor(enemy: M1Enemy): boolean {
+    const { hpFloor } = this.evaluateMechanicArmor(enemy, 'missile', 'projectile');
+    return hpFloor !== undefined && enemy.hp <= hpFloor + 0.5;
+  }
+
+  /** 每个目标独立计算装甲、幕别协议和易伤。弹射只传递基础伤害，不复制首击的弹道效果或直击必杀。 */
   private damageAgainstEnemy(
     enemy: M1Enemy,
     amount: number,
     projKind?: M1Projectile['kind'],
     projectile?: M1Projectile,
-  ): number {
+    damageSource: EnemyDamageSource = 'projectile',
+  ): { amount: number; exposed: boolean; hpFloor?: number } {
+    const mechArmor = this.evaluateMechanicArmor(enemy, projKind, damageSource);
+    amount *= mechArmor.mult;
     if (this.stage.actId === 'act2') {
       if (enemy.role === 'capacitor_warden') {
         // 迎面装甲挡住同侧普通射击，绕侧、穿甲弹和范围放电可避开装甲。
@@ -4349,13 +4756,21 @@ export class M1CoreSimulation {
         (enemy.role === 'audit_turret_drone' || (enemy.role === 'prism_weaver' && !enemy.isHoloDecoy))
       )
         amount *= 1 + TEMPLE_PROTOCOL.crescentBonusPct / 100;
-      if (this.coreBuild === 'missile_turrets' && projKind === 'missile' && enemy.isHoloDecoy)
+      // 仅追踪导弹直击享受秒破幻影（严禁链闪弹射继承直击必杀，P1-05）
+      if (
+        this.coreBuild === 'missile_turrets' &&
+        damageSource === 'projectile' &&
+        projKind === 'missile' &&
+        enemy.isHoloDecoy
+      )
         amount = Math.max(amount, enemy.hp);
       if (this.synergyBuild === 'chain_overload' && (enemy.role === 'prism_weaver' || enemy.isDecoy))
         amount *= 1 + TEMPLE_PROTOCOL.chainBonusPct / 100;
     }
+    const exposed = (enemy.mechanicExposedTimer ?? 0) > 0;
+    if (exposed) amount *= 1.55;
     if (enemy.vulnerability) amount *= this.relicLevels.vinyl_pick === 2 ? 1.35 : 1.22;
-    return amount;
+    return { amount, exposed, hpFloor: mechArmor.hpFloor };
   }
 
   private damageEnemy(
@@ -4366,9 +4781,11 @@ export class M1CoreSimulation {
     projKind?: M1Projectile['kind'],
     projectile?: M1Projectile,
     visualKindOverride?: ProjectileVisualKind,
+    damageSource: EnemyDamageSource = 'projectile',
   ): void {
     if (enemy.dead) return;
-    const amount = this.damageAgainstEnemy(enemy, baseDamage, projKind, projectile);
+    const hit = this.damageAgainstEnemy(enemy, baseDamage, projKind, projectile, damageSource);
+    const amount = hit.amount;
     if (
       this.stage.actId === 'act3' &&
       this.coreBuild === 'courier_afterimage' &&
@@ -4384,15 +4801,21 @@ export class M1CoreSimulation {
       enemy.z -= 3;
       enemy.stunTimer = 0.55;
     }
-    enemy.hp -= amount;
-    enemy.hitFlash = 1.0;
+    const prevHp = enemy.hp;
+    const effectiveFloor = hit.hpFloor !== undefined ? Math.min(prevHp, hit.hpFloor) : undefined;
+    const nextHp = prevHp - amount;
+    const clampedByMechanic = effectiveFloor !== undefined && nextHp < effectiveFloor;
+    enemy.hp = clampedByMechanic ? effectiveFloor : Math.max(0, nextHp);
+    const actualDamage = Math.max(0, prevHp - enemy.hp);
+    enemy.hitFlash = clampedByMechanic ? 0.5 : 1.0;
     this.pendingEvents.push({
       type: 'hit_enemy',
       enemyId: enemy.id,
       x: enemy.x,
       z: enemy.z,
-      damage: amount,
-      crit: isCrit,
+      damage: actualDamage,
+      crit: isCrit || hit.exposed,
+      shielded: clampedByMechanic || (enemy.role === 'cargo_truck' && enemy.truckState !== 'charging'),
       visualKind: projectile?.visualKind ?? visualKindOverride,
     });
 
@@ -4412,9 +4835,8 @@ export class M1CoreSimulation {
         : this.weaponId === 'overload_gatling'
         ? 1
         : 0;
-    // 第一幕沿用原有链闪结算。后两幕从弹道伤害起算，首目标的绕盾暴击也只计一次。
-    const legacyChain = this.stage.actId === 'act1';
-    const jumpDamage = (legacyChain ? amount : projectile?.damage ?? baseDamage) * 0.68;
+    // 每跳链闪统一从原始弹道基础伤害的 68% 起算，按各次目标独立结算装甲、协议与易伤（P1-05）
+    const jumpDamage = (projectile?.damage ?? baseDamage) * 0.68;
     if (allowChain && nativeHops) {
       // 从上一跳出发找最近的未命中目标，等距离时沿用出生顺序。
       const seen = new Set([enemy.id]);
@@ -4433,8 +4855,15 @@ export class M1CoreSimulation {
         }
         if (!next) break;
         if (i >= Math.max(nativeHops, chainTargets)) this.countRelic('copper_fuse');
-        this.pendingEvents.push({ type: 'chain_arc', x1: source.x, z1: source.z, x2: next.x, z2: next.z });
-        this.damageEnemy(next, jumpDamage, true, false);
+        this.pendingEvents.push({
+          type: 'chain_arc',
+          x1: source.x,
+          z1: source.z,
+          x2: next.x,
+          z2: next.z,
+          source: 'weapon_chain',
+        });
+        this.damageEnemy(next, jumpDamage, true, false, undefined, undefined, undefined, 'chain');
         seen.add(next.id);
         source = next;
       }
@@ -4445,16 +4874,29 @@ export class M1CoreSimulation {
         if (other.dead || other.id === enemy.id) continue;
         if (Math.hypot(other.x - enemy.x, other.z - enemy.z) < 6.4) {
           if (jumped >= chainTargets) this.countRelic('copper_fuse');
-          other.hp -= legacyChain ? jumpDamage : this.damageAgainstEnemy(other, jumpDamage);
-          other.hitFlash = 1.0;
-          this.pendingEvents.push({ type: 'chain_arc', x1: enemy.x, z1: enemy.z, x2: other.x, z2: other.z });
-          if (other.hp <= 0) this.killEnemy(other, projectile?.source);
+          const chainHit = this.damageAgainstEnemy(other, jumpDamage, undefined, undefined, 'chain');
+          const prevOtherHp = other.hp;
+          const effectiveChainFloor =
+            chainHit.hpFloor !== undefined ? Math.min(prevOtherHp, chainHit.hpFloor) : undefined;
+          const nextOtherHp = prevOtherHp - chainHit.amount;
+          const clampedChain = effectiveChainFloor !== undefined && nextOtherHp < effectiveChainFloor;
+          other.hp = clampedChain ? effectiveChainFloor : Math.max(0, nextOtherHp);
+          other.hitFlash = clampedChain ? 0.5 : 1.0;
+          this.pendingEvents.push({
+            type: 'chain_arc',
+            x1: enemy.x,
+            z1: enemy.z,
+            x2: other.x,
+            z2: other.z,
+            source: 'weapon_chain',
+          });
+          if (other.hp <= 0) this.killEnemy(other, projectile?.source, projectile ? (projectile.originX ?? projectile.x) : undefined);
           jumped += 1;
         }
       }
     }
 
-    if (enemy.hp <= 0) this.killEnemy(enemy, projectile?.source);
+    if (enemy.hp <= 0) this.killEnemy(enemy, projectile?.source, projectile ? (projectile.originX ?? projectile.x) : undefined);
   }
 
   /** 固定比例回充复用电容柱的满电放电逻辑，保险丝的射击增幅只作用于弹道。 */
@@ -4494,9 +4936,19 @@ export class M1CoreSimulation {
     });
   }
 
-  private killEnemy(enemy: M1Enemy, source?: M1ProjectileSource): void {
+  private killEnemy(enemy: M1Enemy, source?: M1ProjectileSource, shotOriginX?: number): void {
     if (enemy.dead) return;
     enemy.dead = true;
+    // 棱镜织网者全息幻影被击碎时，解除真身折射护盾并打开 2.8s 易伤窗口
+    if (enemy.role === 'prism_weaver' && enemy.isHoloDecoy && enemy.pairedWeaverId != null) {
+      const real = this.enemies.find((e) => !e.dead && e.id === enemy.pairedWeaverId);
+      if (real) {
+        real.mechanicTriggered = true;
+        real.mechanicExposedTimer = 2.8;
+        this.pendingEvents.push({ type: 'shockwave', x: real.x, z: real.z, color: '#ff52b8', radius: 2.8 });
+        this.addCallout(real.x, 2.0, real.z, '幻影破除·真身易伤!', 'cyan');
+      }
+    }
     if (source === 'turret') {
       this.turretKills++;
       if (this.coreBuild === 'missile_turrets') {
@@ -4515,7 +4967,14 @@ export class M1CoreSimulation {
       this.addCallout(enemy.x, 2, enemy.z, '跳蛛回充电容柱！', 'cyan');
     } else if (enemy.species === 'hydro_skimmer' && source !== undefined && this.rechargePylons(0.12)) {
       // 仅在玩家/炮台主动击破水电巡游艇时回充电容柱，避免 EMP 范围放电触发二次连锁爆柱
-      this.pendingEvents.push({ type: 'chain_arc', x1: enemy.x, z1: enemy.z, x2: enemy.x, z2: enemy.z - 2.5 });
+      this.pendingEvents.push({
+        type: 'chain_arc',
+        x1: enemy.x,
+        z1: enemy.z,
+        x2: enemy.x,
+        z2: enemy.z - 2.5,
+        source: 'enemy_effect',
+      });
     } else if (enemy.role === 'capacitor_warden') {
       this.shock(enemy.x, enemy.z, 4.8, 180);
       this.addCallout(enemy.x, 2, enemy.z, '蓄能过载链爆！', 'gold');
@@ -4535,7 +4994,19 @@ export class M1CoreSimulation {
     this.combo += 1;
     this.comboTimer = 2.6;
     if (this.combo > this.maxCombo) this.maxCombo = this.combo;
-    this.pendingEvents.push({ type: 'kill_enemy', x: enemy.x, z: enemy.z, kind: enemy.kind });
+    this.pendingEvents.push({
+      type: 'kill_enemy',
+      x: enemy.x,
+      z: enemy.z,
+      kind: enemy.kind,
+      enemyId: enemy.id,
+      role: enemy.role,
+      isHoloDecoy: enemy.isHoloDecoy,
+      pairedWeaverId: enemy.pairedWeaverId,
+      killSource: source,
+      playerX: this.playerX,
+      ...(shotOriginX !== undefined ? { shotOriginX } : {}),
+    });
 
     // 遗物「拒绝 100% 优雅搪瓷缸」：击杀累积自动召回离线复工队员！
     const mugLv = this.relicLevels.anti100_mug ?? 0;
@@ -4555,14 +5026,12 @@ export class M1CoreSimulation {
       }
     }
 
-    // 重工炽橙霰弹流：击杀爆裂熔岩火球溅射近邻
+    // 重工炽橙霰弹流：击杀爆裂熔岩火球溅射近邻（统一经 damageEnemy 遵守机制锁血，P1-03）
     if (this.coreBuild === 'heavy_mech_flak') {
       this.pendingEvents.push({ type: 'shockwave', x: enemy.x, z: enemy.z, color: '#ff8a24', radius: 2.5 });
       for (const other of this.enemies) {
         if (!other.dead && Math.hypot(other.x - enemy.x, other.z - enemy.z) < 2.5) {
-          other.hp -= 14;
-          other.hitFlash = 0.85;
-          if (other.hp <= 0) this.killEnemy(other);
+          this.damageEnemy(other, 14, false, false, undefined, undefined, undefined, 'kill_burst');
         }
       }
     }
@@ -4669,6 +5138,7 @@ export class M1CoreSimulation {
         z: fxZ,
         lost: feedback.actualLoss,
         shielded: preventedBy === 'aegis' || preventedBy === 'dash_shield' || preventedBy === 'parry',
+        ...(sourceEntityId !== undefined ? { sourceEntityId } : {}),
         feedback,
       });
     };
@@ -4787,7 +5257,7 @@ export class M1CoreSimulation {
           // 实体急停 12 米震波真正破盾清屏全部非 Boss 敌群（含 0.6m 同帧推进余量确保帧末 12m 内 0 存活，P1-05）
           e.shieldActive = false;
           e.shieldHp = 0;
-          this.damageEnemy(e, Math.max(280, e.hp + 9999), true, false);
+          this.damageEnemy(e, Math.max(280, e.hp + 9999), true, false, undefined, undefined, undefined, 'estop');
         }
       }
       this.syncMechPromotion();
@@ -4807,6 +5277,12 @@ export class M1CoreSimulation {
     emitFeedback(undefined, this.playerX, PLAYER_Z);
     if (lost >= 4 && this.troopCount > 0) {
       this.combatVoice('heavy_loss');
+    }
+
+    if (this.trainingDrill && this.troopCount <= 5) {
+      this.troopCount = 12;
+      this.syncMechPromotion();
+      this.addCallout(this.playerX, 2.2, PLAYER_Z - 0.5, '演练保护 · 自动补员至 12 兵', 'gold');
     }
 
     if (this.troopCount <= 0) {
@@ -4832,6 +5308,7 @@ export class M1CoreSimulation {
       const events = this.pendingEvents;
       const callouts = this.callouts;
       this.pendingEvents = [];
+      this.trainingEventCursor = 0;
       this.callouts = [];
       return { snapshot: this.getSnapshot(callouts), events };
     }
@@ -4882,6 +5359,7 @@ export class M1CoreSimulation {
     // 多逻辑步推进结束后，丢弃在早期子步生成但此时因护盾换边/电容击毁已过期的 boss_tactic 浮字（P1-16）
     const callouts = this.callouts.filter((c) => c.category !== 'boss_tactic' || c.tacticKey === finalBossTacticKey);
     this.pendingEvents = [];
+    this.trainingEventCursor = 0;
     this.callouts = [];
     return { snapshot: this.getSnapshot(callouts), events };
   }
@@ -5002,6 +5480,7 @@ export class M1CoreSimulation {
         }
       }
       this.simClockSec = stepEndSec;
+      this.advanceTrainingDrill(dt);
       return;
     }
     this.simClockSec = stepEndSec;
@@ -5029,7 +5508,7 @@ export class M1CoreSimulation {
             ? BOSS_TO_P2_DURATION
             : b.phase === 'to_phase3'
               ? BOSS_TO_P3_DURATION
-              : this.liberationDuration;
+              : this.activeLiberationDuration;
       b.phaseProgress = Math.max(0, Math.min(1, 1 - b.phaseTimer / total));
       this.elapsed += dt;
 
@@ -5082,6 +5561,15 @@ export class M1CoreSimulation {
           b.p3FollowupTimer = 0;
           b.p3FollowupLane = null;
           this.shakeTrauma = 0.8;
+        } else if (this.trainingDrill) {
+          // 演练模式在首领解放结束后绝不切入正式 victory 死锁：释放旧首领并立即补发全新首领实例继续试招（P1-R2-01）
+          b.active = false;
+          this.boss = null;
+          this.liberateBurstStage = 0;
+          this.clearArena();
+          this.status = 'playing';
+          this.advanceTrainingDrill(dt, true);
+          return;
         } else {
           b.active = false;
           b.liberationBlend = 1;
@@ -5089,6 +5577,7 @@ export class M1CoreSimulation {
           this.pendingEvents.push({ type: 'victory' });
         }
       }
+      this.advanceTrainingDrill(dt);
       return;
     }
 
@@ -5159,71 +5648,73 @@ export class M1CoreSimulation {
       }
     }
 
-    // 连闯每幕只开放对应层级，后续节点沿用已经选择的核心与协同。
-    const tier = !this.checkpoint1Done ? 1 : !this.checkpoint2Done ? 2 : null;
-    if (tier && this.scrollDistance >= (this.stage.checkpointDistances[tier - 1] ?? Infinity)) {
-      if (tier === 1) this.checkpoint1Done = true;
-      else this.checkpoint2Done = true;
-      const allowChoice =
-        !this.isRun ||
-        (tier === 1
-          ? this.stage.actId === 'act1' && !this.coreBuild
-          : this.stage.actId === 'act2' && !this.synergyBuild);
-      if (allowChoice) {
-        this.checkpointTier = tier;
-        this.protocolChoices = getProtocolChoicesForAct(this.stage.actId, tier);
-        this.clearImminentHazardsForResume();
-        this.status = 'choosing';
-        this.freezeSteeringState();
-        this.pendingEvents.push({ type: 'segment_clear', segment: tier });
-        return;
-      }
-    }
-
-    for (let i = 0; i < this.beatsFired.length; i++) {
-      if (this.beatsFired[i]) continue;
-      const at = this.stage.beatDistances[i]!;
-      if (this.scrollDistance >= at) {
-        this.spawnBeat(i);
-        this.pacingDirector.noteBeatFired(this.elapsed);
-      }
-    }
-    if (!this.isRoute && !this.config.compactRunNode && !this.boss) {
-      const live = this.collectLiveTelemetryCounts();
-      const hasTarget =
-        live.aliveEnemies > 0 || live.activeGates > 0 || live.activeProps > 0 || live.activeArenaHazards > 0;
-      const pacing = this.pacingDirector.evaluate({
-        enabled: this.stage.gameplayFormatId !== 'gate_blitz' || this.scrollDistance >= 300,
-        beatDistances: this.stage.beatDistances,
-        elapsedSec: this.elapsed,
-        dt,
-        inRunPhase: this.status === 'playing' && !this.boss,
-        hasActiveTarget: hasTarget,
-        scrollDistance: this.scrollDistance,
-        runDistance: this.stage.runDistance,
-        checkpointDistances: this.stage.checkpointDistances,
-        beatsFired: this.beatsFired,
-      });
-      if (pacing.spawnPatrolVanguard) {
-        // 巡逻队按出现次数交替选道，保留正式波次的随机序列。
-        const laneSide: 0 | 1 = pacing.vanguardIndex % 2 === 0 ? 0 : 1;
-        const vanguardHp = this.stage.actId === 'act3' ? 128 : this.stage.actId === 'act2' ? 115 : 95;
-        if (this.stage.id === '3-1' || this.stage.id === '3-2') {
-          // 浮游刃与镜像执行体会横移合流。三台从外侧依次扫过中线，约隔一秒进入追位区。
-          for (let i = 0; i < 3; i++) {
-            const x = (laneSide ? 1 : -1) * (1 - i) * 2.65;
-            const e = this.makeBaseEnemy('drone', 'drone', x, -26 - i * 14, vanguardHp);
-            e.scale = 0.96 + i * 0.05;
-            this.enemies.push(e);
-          }
-        } else {
-          this.spawnSpiderCluster(laneSide, -26, 3, vanguardHp);
+    // 连闯每幕只开放对应层级，后续节点沿用已经选择的核心与协同；演练模式下屏蔽主线自动波次，由演练导演定向供靶。
+    if (!this.trainingDrill) {
+      const tier = !this.checkpoint1Done ? 1 : !this.checkpoint2Done ? 2 : null;
+      if (tier && this.scrollDistance >= (this.stage.checkpointDistances[tier - 1] ?? Infinity)) {
+        if (tier === 1) this.checkpoint1Done = true;
+        else this.checkpoint2Done = true;
+        const allowChoice =
+          !this.isRun ||
+          (tier === 1
+            ? this.stage.actId === 'act1' && !this.coreBuild
+            : this.stage.actId === 'act2' && !this.synergyBuild);
+        if (allowChoice) {
+          this.checkpointTier = tier;
+          this.protocolChoices = getProtocolChoicesForAct(this.stage.actId, tier);
+          this.clearImminentHazardsForResume();
+          this.status = 'choosing';
+          this.freezeSteeringState();
+          this.pendingEvents.push({ type: 'segment_clear', segment: tier });
+          return;
         }
       }
-    }
-    if (!this.boss && this.scrollDistance >= this.stage.runDistance) {
-      this.spawnRoute01Boss(1.0);
-      return;
+
+      for (let i = 0; i < this.beatsFired.length; i++) {
+        if (this.beatsFired[i]) continue;
+        const at = this.stage.beatDistances[i]!;
+        if (this.scrollDistance >= at) {
+          this.spawnBeat(i);
+          this.pacingDirector.noteBeatFired(this.elapsed);
+        }
+      }
+      if (!this.isRoute && !this.config.compactRunNode && !this.boss) {
+        const live = this.collectLiveTelemetryCounts();
+        const hasTarget =
+          live.aliveEnemies > 0 || live.activeGates > 0 || live.activeProps > 0 || live.activeArenaHazards > 0;
+        const pacing = this.pacingDirector.evaluate({
+          enabled: this.stage.gameplayFormatId !== 'gate_blitz' || this.scrollDistance >= 300,
+          beatDistances: this.stage.beatDistances,
+          elapsedSec: this.elapsed,
+          dt,
+          inRunPhase: this.status === 'playing' && !this.boss,
+          hasActiveTarget: hasTarget,
+          scrollDistance: this.scrollDistance,
+          runDistance: this.stage.runDistance,
+          checkpointDistances: this.stage.checkpointDistances,
+          beatsFired: this.beatsFired,
+        });
+        if (pacing.spawnPatrolVanguard) {
+          // 巡逻队按出现次数交替选道，保留正式波次的随机序列。
+          const laneSide: 0 | 1 = pacing.vanguardIndex % 2 === 0 ? 0 : 1;
+          const vanguardHp = this.stage.actId === 'act3' ? 128 : this.stage.actId === 'act2' ? 115 : 95;
+          if (this.stage.id === '3-1' || this.stage.id === '3-2') {
+            // 浮游刃与镜像执行体会横移合流。三台从外侧依次扫过中线，约隔一秒进入追位区。
+            for (let i = 0; i < 3; i++) {
+              const x = (laneSide ? 1 : -1) * (1 - i) * 2.65;
+              const e = this.makeBaseEnemy('drone', 'drone', x, -26 - i * 14, vanguardHp);
+              e.scale = 0.96 + i * 0.05;
+              this.enemies.push(e);
+            }
+          } else {
+            this.spawnSpiderCluster(laneSide, -26, 3, vanguardHp);
+          }
+        }
+      }
+      if (!this.boss && this.scrollDistance >= this.stage.runDistance) {
+        this.spawnRoute01Boss(1.0);
+        return;
+      }
     }
 
     // 4) 主战小队按开局小队、核心流派与 3×3 协同开火！
@@ -5410,9 +5901,13 @@ export class M1CoreSimulation {
           }
         }
         for (const e of this.enemies) {
-          if (!e.dead && e.z < turret.z - 0.8 && e.z > -36) {
+          if (!e.dead && e.z < turret.z - 0.8 && e.z > -36 && !this.isPinnedAtMechanicFloor(e)) {
             const rolePriority =
-              e.role === 'healer_bot' || e.role === 'sniper_drone' || e.role === 'crane_builder' ? -5 : 0;
+              (e.mechanicExposedTimer ?? 0) > 0
+                ? -8
+                : e.role === 'healer_bot' || e.role === 'sniper_drone' || e.role === 'crane_builder'
+                  ? -5
+                  : 0;
             const sc = Math.abs(e.z - turret.z) + Math.abs(e.x - turret.x) * 0.75 + rolePriority;
             if (sc < bestScore) {
               bestScore = sc;
@@ -5638,8 +6133,10 @@ export class M1CoreSimulation {
           if (gate.revealState === 'disguised') {
             this.pendingEvents.push({
               type: 'gate_entered',
+              gateId: gate.id,
               x: gate.x,
               z: gate.z,
+              playerX: this.playerX,
               positive: false,
               label: String(gate.actualValue),
               overclocked: false, gateKind: 'mirage', delta: gate.actualValue,
@@ -5651,8 +6148,10 @@ export class M1CoreSimulation {
               this.reinforce(gate.value, 'bribe');
               this.pendingEvents.push({
                 type: 'gate_entered',
+                gateId: gate.id,
                 x: gate.x,
                 z: gate.z,
+                playerX: this.playerX,
                 positive: true,
                 label: gate.label,
                 overclocked: false, gateKind: 'bribe', delta: gate.value,
@@ -5663,8 +6162,10 @@ export class M1CoreSimulation {
               this.aegisCharges += 1;
               this.pendingEvents.push({
                 type: 'gate_entered',
+                gateId: gate.id,
                 x: gate.x,
                 z: gate.z,
+                playerX: this.playerX,
                 positive: true,
                 label: gate.label,
                 overclocked: false, gateKind: 'bribe', delta: 0,
@@ -5681,8 +6182,10 @@ export class M1CoreSimulation {
           } else if (onCenterSeam && siblingRed) {
             this.pendingEvents.push({
               type: 'gate_entered',
+              gateId: gate.id,
               x: 0,
               z: gate.z,
+              playerX: this.playerX,
               positive: false,
               label: '擦碰中柱',
               overclocked: false, gateKind: 'red', delta: -3,
@@ -5695,8 +6198,10 @@ export class M1CoreSimulation {
             const actualDelta = this.troopCount - before;
             this.pendingEvents.push({
               type: 'gate_entered',
+              gateId: gate.id,
               x: gate.x,
               z: gate.z,
+              playerX: this.playerX,
               positive: true,
               label: gate.label,
               overclocked: false, gateKind: 'mul', delta: actualDelta,
@@ -5720,8 +6225,10 @@ export class M1CoreSimulation {
             this.launchMissileSalvo(4);
             this.pendingEvents.push({
               type: 'gate_entered',
+              gateId: gate.id,
               x: gate.x,
               z: gate.z,
+              playerX: this.playerX,
               positive: true,
               label: gate.label,
               overclocked: true, overclockExtended, gateKind: 'gold', delta: actualDelta,
@@ -5740,8 +6247,10 @@ export class M1CoreSimulation {
             const actualDelta = this.troopCount - before;
             this.pendingEvents.push({
               type: 'gate_entered',
+              gateId: gate.id,
               x: gate.x,
               z: gate.z,
+              playerX: this.playerX,
               positive: true,
               label: gate.label,
               overclocked: false, gateKind: 'add', delta: actualDelta,
@@ -5750,8 +6259,10 @@ export class M1CoreSimulation {
           } else {
             this.pendingEvents.push({
               type: 'gate_entered',
+              gateId: gate.id,
               x: gate.x,
               z: gate.z,
+              playerX: this.playerX,
               positive: false,
               label: gate.label,
               overclocked: false, gateKind: 'red', delta: gate.value,
@@ -5813,7 +6324,7 @@ export class M1CoreSimulation {
             this.damageSquad(5, prop.x, prop.z, 'container_block', prop.id);
           }
         } else if (prop.kind === 'fuel_barrel' && Math.abs(this.playerX - prop.x) < 1.05) {
-          this.triggerBarrelExplosion(prop);
+          this.triggerBarrelExplosion(prop, false, 'player', false, this.playerX);
         } else if (prop.kind === 'weapon_crate' && Math.abs(this.playerX - prop.x) < 1.12) {
           this.openWeaponCrate(prop);
         }
@@ -5827,16 +6338,24 @@ export class M1CoreSimulation {
       enemy.hitFlash = Math.max(0, enemy.hitFlash - dt * 7);
 
       if (enemy.vulnerability) enemy.vulnerability = Math.max(0, enemy.vulnerability - dt);
+      if (enemy.mechanicExposedTimer) enemy.mechanicExposedTimer = Math.max(0, enemy.mechanicExposedTimer - dt);
       if (enemy.stunTimer) {
         enemy.stunTimer = Math.max(0, enemy.stunTimer - dt);
         continue;
       }
       if (enemy.role === 'audit_turret_drone') {
-        if (enemy.z < -23.5) enemy.z += speed * 0.78 * dt;
+        if (enemy.z < -28) enemy.z += speed * 0.78 * dt;
         else {
           enemy.z += 1.35 * dt;
           enemy.auditTargetLane ??= playerLaneIdx;
           enemy.auditLockProgress = (enemy.auditLockProgress ?? 0) + dt / 1.35;
+          // 审计红线蓄能至 45% 时完成起手亮相并展开聚焦透镜，解除锁血进入 2.4s 易伤：
+          // 玩家既可在读条后半段集火打断触发「审计过载·反击弹」，也可躲开激光后继续收割。
+          if (!enemy.mechanicTriggered && enemy.auditLockProgress >= 0.45) {
+            enemy.mechanicTriggered = true;
+            enemy.mechanicExposedTimer = 2.4;
+            this.pendingEvents.push({ type: 'shockwave', x: enemy.x, z: enemy.z, color: '#42eaff', radius: 2.2 });
+          }
           if (enemy.auditLockProgress >= 1 - 1e-9) {
             const locked = enemy.auditTargetLane;
             enemy.auditTargetLane = null;
@@ -5846,14 +6365,16 @@ export class M1CoreSimulation {
             if (isPlayerInLaneHazard(this.playerX, locked))
               this.damageSquad(enemy.troopDamage, centerX, PLAYER_Z, 'enemy_swarm', enemy.id, enemy.role);
             else this.recordDodge();
-            if (enemy.z > -18) enemy.dead = true;
+            if (!this.trainingDrill && enemy.z > -10) enemy.dead = true;
           }
         }
       } else if (enemy.role === 'patch_drone') {
         enemy.z += speed * 0.76 * dt;
         if (enemy.predictedLane == null) enemy.predictedLane = this.arena.predict();
-        if (enemy.z >= -12 && !enemy.scanned) {
+        if (enemy.z >= -20 && !enemy.scanned) {
           enemy.scanned = true;
+          enemy.mechanicTriggered = true;
+          enemy.mechanicExposedTimer = 2.2;
           const inspect = this.patch('patch_turret_inspector');
           if (inspect) for (const turret of this.turrets) turret.life *= 1 - 0.3 * inspect;
           const bias = this.patch('patch_lane_dampener');
@@ -5870,8 +6391,8 @@ export class M1CoreSimulation {
           }
         }
       } else if (enemy.role === 'sniper_drone') {
-        // 401 高空狙击引导机：进入 -24m 悬停区后锁定玩家当下真实车道，红线充能 1.32s 后精准射击锁定车道！
-        if (enemy.z < -23.5) {
+        // 401 高空狙击引导机：提前在 -28m 进入高空锁定区，红线充能完成首次狙击后解除锁血进入易伤反杀窗！
+        if (enemy.z < -28) {
           enemy.z += speed * 0.78 * dt;
         } else {
           enemy.z += 1.35 * dt;
@@ -5880,7 +6401,12 @@ export class M1CoreSimulation {
           if (enemy.sniperLockProgress >= 1.0) {
             const fireLane = enemy.sniperTargetLane;
             enemy.sniperLockProgress = 0;
-            if (!this.isRoute && !this.boss && enemy.z > -18) enemy.dead = true;
+            if (!enemy.mechanicTriggered) {
+              enemy.mechanicTriggered = true;
+              enemy.mechanicExposedTimer = 2.2;
+              this.pendingEvents.push({ type: 'shockwave', x: enemy.x, z: enemy.z, color: '#42eaff', radius: 2.3 });
+            }
+            if (!this.trainingDrill && !this.isRoute && !this.boss && enemy.z > -18) enemy.dead = true;
             enemy.sniperTargetLane = playerLaneIdx;
             const sniperBounds = getLaneHazardBounds(fireLane);
             this.pendingEvents.push({
@@ -5890,28 +6416,38 @@ export class M1CoreSimulation {
               color: '#ff2846',
               radius: 3.4,
             });
-            if (isPlayerInLaneHazard(this.playerX, fireLane)) {
+            const hitPlayer = isPlayerInLaneHazard(this.playerX, fireLane);
+            enemy.sniperShotCount = (enemy.sniperShotCount ?? 0) + 1;
+            if (hitPlayer) {
               this.damageSquad(enemy.troopDamage, sniperBounds.centerX, PLAYER_Z, 'sniper_drone', enemy.id);
             } else {
               this.recordDodge();
               this.addCallout(this.playerX, 1.9, PLAYER_Z - 0.5, '切道闪过 401 狙击!', 'cyan');
             }
+            this.pendingEvents.push({
+              type: 'sniper_fired',
+              enemyId: enemy.id,
+              shotIndex: enemy.sniperShotCount,
+              hitPlayer,
+            });
           }
         }
       } else if (enemy.role === 'crane_builder') {
-        // 408 路障投放吊机：抵达 -30m 时向通道空投集装箱，提前打爆则阻止封路！
+        // 408 路障投放吊机：提前在 -36m 开始倒计时，空投后解除装甲易伤！
         enemy.z += speed * 0.68 * dt;
-        if (!enemy.craneDropped && enemy.z > -30) {
+        if (!enemy.craneDropped && enemy.z > -36) {
           enemy.craneDropTimer -= dt;
-          if (enemy.craneDropTimer <= 0) {
+          if (enemy.craneDropTimer <= 0 || enemy.z >= -8) {
             enemy.craneDropped = true;
+            enemy.mechanicTriggered = true;
+            enemy.mechanicExposedTimer = 2.0;
             const dropLane: 0 | 1 = enemy.x < 0 ? 0 : 1;
             this.spawnProp('container_block', dropLane, enemy.z + 1.5, 205);
             this.addCallout(enemy.x, 2.3, enemy.z, '408 吊机空投路障!', 'red');
           }
         }
       } else if (enemy.role === 'healer_bot') {
-        // 200 保洁维修机：寻找 12.5m 内最近受伤友军，发射翠绿维修光束持续回血！
+        // 200 保洁维修机：寻找 12.5m 内最近受伤友军，发射翠绿维修光束持续回血；累计有效治疗 0.45s 解除稳定护膜并进入 2.0s 易伤！
         enemy.z += (speed + enemy.speed) * dt;
         let healTarget: M1Enemy | null = null;
         let bestDist = 12.5;
@@ -5927,7 +6463,15 @@ export class M1CoreSimulation {
           enemy.healTargetId = healTarget.id;
           enemy.healTargetX = healTarget.x;
           enemy.healTargetZ = healTarget.z;
-          healTarget.hp = Math.min(healTarget.maxHp, healTarget.hp + 30 * dt);
+          healTarget.hp = Math.min(healTarget.maxHp, healTarget.hp + 36 * dt);
+          if (!enemy.mechanicTriggered) {
+            enemy.healActiveSec = (enemy.healActiveSec ?? 0) + dt;
+            if (enemy.healActiveSec >= 0.45) {
+              enemy.mechanicTriggered = true;
+              enemy.mechanicExposedTimer = 2.0;
+              this.pendingEvents.push({ type: 'shockwave', x: enemy.x, z: enemy.z, color: '#36f59e', radius: 2.0 });
+            }
+          }
         } else {
           enemy.healTargetId = null;
         }
@@ -5941,7 +6485,7 @@ export class M1CoreSimulation {
             enemy.truckTargetLane = playerLaneIdx;
           }
           if (enemy.earlyShift) enemy.x += (LANE_X[enemy.truckTargetLane] - enemy.x) * Math.min(1, dt * 7 * early);
-          if (enemy.z > -42) {
+          if (enemy.z > -45) {
             enemy.truckState = 'tracking';
             enemy.chargeTimer = 0.48;
             enemy.truckTargetLane = playerLaneIdx;
@@ -5958,6 +6502,12 @@ export class M1CoreSimulation {
             enemy.x = LANE_X[playerLaneIdx];
             enemy.truckLockProgress = 0;
             enemy.chargeTimer = 0.62;
+            this.pendingEvents.push({
+              type: 'truck_locked',
+              enemyId: enemy.id,
+              targetLane: enemy.truckTargetLane,
+              playerX: this.playerX,
+            });
             this.addCallout(enemy.x, 2.25, enemy.z, `503 锁死${playerLaneIdx === 0 ? '左' : '右'}道·切道借刀!`, 'gold');
           }
         } else if (enemy.truckState === 'locked') {
@@ -5968,6 +6518,8 @@ export class M1CoreSimulation {
           if (enemy.chargeTimer <= 0) {
             enemy.truckState = 'charging';
             enemy.charging = true;
+            enemy.mechanicTriggered = true;
+            enemy.mechanicExposedTimer = 2.4;
             enemy.truckLockProgress = 1;
             this.addCallout(enemy.x, 2.25, enemy.z, '503 无人货车全速冲锋!', 'red');
           }
@@ -5980,12 +6532,12 @@ export class M1CoreSimulation {
             !isPlayerInLaneHazard(this.playerX, enemy.truckTargetLane)
           )
             this.recordDodge();
-          // 撞爆同车道高爆橙核！
+          // 撞爆同车道高爆橙核！（无视货车重甲，诱撞爆桶可高效反杀）
           for (const prop of this.props) {
             if (prop.destroyed) continue;
             if (prop.kind === 'fuel_barrel' && Math.abs(prop.x - enemy.x) < 1.6 && Math.abs(prop.z - enemy.z) < 2.2) {
-              this.triggerBarrelExplosion(prop, true, 'collision');
-              this.damageEnemy(enemy, 240, true, false);
+              this.triggerBarrelExplosion(prop, true, 'collision', false, undefined, enemy.id);
+              this.damageEnemy(enemy, 420, true, false, undefined, undefined, undefined, 'barrel');
               if (this.friendlyFireVoiceCooldown <= 0) {
                 this.friendlyFireVoiceCooldown = 5.5;
                 this.combatVoice('friendly_fire');
@@ -6010,9 +6562,15 @@ export class M1CoreSimulation {
             if (victim.dead || victim.id === enemy.id || victim.role === 'cargo_truck') continue;
             if (Math.abs(victim.x - enemy.x) < 1.6 && Math.abs(victim.z - enemy.z) < 2.2) {
               victim.shieldActive = false;
-              this.damageEnemy(victim, 360, true, false);
+              this.damageEnemy(victim, 360, true, false, undefined, undefined, undefined, 'truck_ram');
               if (victim.dead) {
                 this.friendlyFireKills += 1;
+                this.pendingEvents.push({
+                  type: 'truck_friendly_fire',
+                  enemyId: enemy.id,
+                  victimRole: victim.role,
+                  playerX: this.playerX,
+                });
                 this.combo += 2;
                 this.comboTimer = 3.0;
                 if (this.combo > this.maxCombo) this.maxCombo = this.combo;
@@ -6034,18 +6592,36 @@ export class M1CoreSimulation {
           this.playerX,
           this.arena.conduits.some((c) => c.state === 'active'),
         );
-        if (enemy.role === 'volt_leech' && enemy.z >= -22 && enemy.leapProgress !== 1) {
+        if (enemy.role === 'volt_leech' && enemy.z >= -30 && enemy.leapProgress !== 1) {
           enemy.leapTargetLane ??= enemy.x < 0 ? 1 : 0;
           const before = enemy.leapProgress ?? 0;
           enemy.leapProgress = Math.min(1, before + dt / 0.96);
-          if (before < 0.5 && enemy.leapProgress >= 0.5) enemy.x = LANE_X[enemy.leapTargetLane];
-        } else if (enemy.role === 'capacitor_warden' && enemy.z >= -34 && enemy.z < PLAYER_Z) {
+          if (before < 0.5 && enemy.leapProgress >= 0.5) {
+            enemy.x = LANE_X[enemy.leapTargetLane];
+            if (!enemy.mechanicTriggered) {
+              enemy.mechanicTriggered = true;
+              enemy.mechanicExposedTimer = 1.8;
+              this.pendingEvents.push({ type: 'shockwave', x: enemy.x, z: enemy.z, color: '#42eaff', radius: 2.0 });
+            }
+          }
+        } else if (enemy.role === 'capacitor_warden' && enemy.z >= -36 && enemy.z < PLAYER_Z) {
           enemy.wardenPulseProgress = (enemy.wardenPulseProgress ?? 0) + dt / 1.45;
           if (enemy.wardenPulseProgress >= 1) {
             enemy.wardenPulseProgress = 0;
+            if (!enemy.mechanicTriggered) {
+              enemy.mechanicTriggered = true;
+              enemy.mechanicExposedTimer = 2.2;
+            }
             const lane = laneOf(enemy.x);
             const { centerX, width } = getLaneHazardBounds(lane);
-            this.pendingEvents.push({ type: 'chain_arc', x1: enemy.x, z1: enemy.z, x2: centerX, z2: PLAYER_Z });
+            this.pendingEvents.push({
+              type: 'chain_arc',
+              x1: enemy.x,
+              z1: enemy.z,
+              x2: centerX,
+              z2: PLAYER_Z,
+              source: 'enemy_effect',
+            });
             this.pendingEvents.push({ type: 'shockwave', x: centerX, z: PLAYER_Z, color: '#44eeff', radius: width / 2 });
             if (isPlayerInLaneHazard(this.playerX, lane))
               this.damageSquad(4, centerX, PLAYER_Z, 'enemy_swarm', enemy.id, enemy.role);
@@ -6099,9 +6675,13 @@ export class M1CoreSimulation {
         let tx: number | null = null;
         let bestScore = Infinity;
         for (const e of this.enemies) {
-          if (!e.dead && e.z < proj.z && e.z > -36) {
+          if (!e.dead && e.z < proj.z && e.z > -36 && !this.isPinnedAtMechanicFloor(e)) {
             const priority =
-              e.role === 'healer_bot' || e.role === 'sniper_drone' || e.role === 'crane_builder' ? -12 : 0;
+              (e.mechanicExposedTimer ?? 0) > 0
+                ? -16
+                : e.role === 'healer_bot' || e.role === 'sniper_drone' || e.role === 'crane_builder'
+                  ? -12
+                  : 0;
             const sc = proj.z - e.z + priority;
             if (sc < bestScore) {
               bestScore = sc;
@@ -6182,6 +6762,9 @@ export class M1CoreSimulation {
               this.reveal(
                 gate,
                 !!this.relicLevels.mirror_prism && gate.revealHits < 3 && proj.weaponId !== 'sonic_cannon',
+                true,
+                proj.originX ?? proj.x,
+                proj.source,
               );
             consumed = !piercesScenery;
             break;
@@ -6259,7 +6842,22 @@ export class M1CoreSimulation {
             break;
           }
           if (prop.kind === 'mirror_decoy') {
-            if ((proj.weaponId === 'sonic_cannon' || proj.modules?.includes('sonic_reveal_mod')) && this.boss) dispelDecoy(this.boss, this.props);
+            if ((proj.weaponId === 'sonic_cannon' || proj.modules?.includes('sonic_reveal_mod')) && this.boss) {
+              const prevDecoySide = this.boss.eliteState?.decoySide;
+              dispelDecoy(this.boss, this.props);
+              if (prevDecoySide !== undefined && this.boss.eliteState && this.boss.eliteState.decoySide === undefined) {
+                this.pendingEvents.push({
+                  type: 'elite_shield_broken',
+                  bossInstanceId: this.boss.bossInstanceId,
+                  variant: this.boss.eliteState.variant,
+                  reason: 'decoy_dispel',
+                  playerX: this.playerX,
+                  shotOriginX: proj.originX ?? proj.x,
+                  attackSource: proj.source,
+                  decoySide: prevDecoySide,
+                });
+              }
+            }
             consumed = true;
             break;
           }
@@ -6297,7 +6895,7 @@ export class M1CoreSimulation {
               if (this.stage.actId === 'act2' && this.synergyBuild === 'twin_barrages')
                 this.barrageWave(prop.x, prop.z);
             } else if (prop.kind === 'fuel_barrel') {
-              this.triggerBarrelExplosion(prop, false, proj.source);
+              this.triggerBarrelExplosion(prop, false, proj.source, false, proj.originX ?? proj.x);
             } else if (prop.kind === 'container_block') {
               prop.destroyed = true;
               this.recycleArmor();
@@ -6507,7 +7105,9 @@ export class M1CoreSimulation {
             const slagShred = isHeavyPierce && this.duoSynergy?.id === 'slag_arc' ? 2.0 : 1.0;
             this.countRelic('welder_gloves');
             const chipDmg = shieldDamage * this.armorBonus * (isHeavyPierce ? 0.36 : 0.15);
-            enemy.hp -= chipDmg;
+            const prevHp = enemy.hp;
+            enemy.hp = Math.max(0, prevHp - chipDmg);
+            const actualChipDmg = Math.max(0, prevHp - enemy.hp);
             enemy.shieldHp = Math.max(0, enemy.shieldHp - shieldDamage * (isHeavyPierce ? 0.65 : 0.2) * slagShred);
             enemy.hitFlash = 0.45;
             this.pendingEvents.push({
@@ -6516,7 +7116,7 @@ export class M1CoreSimulation {
               visualKind: proj.visualKind,
               x: enemy.x,
               z: enemy.z + 0.65,
-              damage: chipDmg,
+              damage: actualChipDmg,
               crit: false,
               shielded: true,
             });
@@ -6537,7 +7137,7 @@ export class M1CoreSimulation {
               });
               this.addCallout(enemy.x, 2.0, enemy.z, `${getActSpeciesDisplayName(enemy.species, enemy.role)}破盾!`, 'gold');
             }
-            if (enemy.hp <= 0) this.killEnemy(enemy, proj.source);
+            if (enemy.hp <= 0) this.killEnemy(enemy, proj.source, proj.originX ?? proj.x);
           } else {
             if (enemy.role === 'shieldbot') this.countRelic('welder_gloves');
             const isFlankCrit = enemy.role === 'shieldbot' && enemy.shieldActive;
@@ -6586,7 +7186,16 @@ export class M1CoreSimulation {
               for (const splashTarget of this.enemies) {
                 if (splashTarget.dead || splashTarget.id === enemy.id) continue;
                 if (Math.hypot(splashTarget.x - enemy.x, splashTarget.z - enemy.z) <= 2.6) {
-                  this.damageEnemy(splashTarget, dmg * 0.58, false, false, undefined, undefined, proj.visualKind);
+                  this.damageEnemy(
+                    splashTarget,
+                    dmg * 0.58,
+                    false,
+                    false,
+                    undefined,
+                    undefined,
+                    proj.visualKind,
+                    'missile_splash',
+                  );
                 }
               }
             }
@@ -6602,6 +7211,7 @@ export class M1CoreSimulation {
 
     if (this.arena.conduits.length || this.arena.pylons.length || this.arena.relays.length || this.arena.slowTimer)
       this.arena.advance(dt, advance, this.playerX, this.props, prevX);
+    this.advanceTrainingDrill(dt);
     this.projectiles = this.projectiles.filter((p) => p.life > 0 && p.z > -54 && p.z < 10);
     this.gates = this.gates.filter((g) => !g.consumed && g.z < 6.5);
     this.props = this.props.filter((p) => !p.destroyed && p.z < 6.5);
@@ -6855,7 +7465,7 @@ export class M1CoreSimulation {
         : 1.0
       : Math.min(0.78, (this.scrollDistance / this.stage.runDistance) * 0.78);
 
-    const weaponLabel = this.weaponId === 'overload_gatling' ? '过载电弧炮' : FORMAL_WEAPON_MAP[this.weaponId].label;
+    const weaponLabel = getWeaponDisplayName(this.weaponId);
     const buildLabel = this.duoSynergy?.title ??
       (this.coreBuild ? getProtocolOptionById(this.coreBuild, this.stage.actId).title : null);
 
@@ -7021,6 +7631,7 @@ export class M1CoreSimulation {
       debugTimeScale: this.debugTimeScale,
       debugGodMode: this.debugGodMode,
       debugDamageBoost: this.debugDamageBoost,
+      trainingDrill: getTrainingDrillSnapshot(this.trainingDrill, this.elapsed),
     };
     if (snapshot.status === 'victory')
       snapshot.earnedAchievements = evaluateRunAchievements(snapshot, this.getBehaviorProfile());

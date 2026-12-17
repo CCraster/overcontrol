@@ -314,6 +314,7 @@ export class V2PlayableFxSystem {
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
       toneMapped: false,
     });
     this.waveBlades = new THREE.InstancedMesh(waveGeo, waveMat, 12);
@@ -328,6 +329,7 @@ export class V2PlayableFxSystem {
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
       toneMapped: false,
     });
     this.sonicWaves = new THREE.InstancedMesh(sonicGeo, sonicMat, 16);

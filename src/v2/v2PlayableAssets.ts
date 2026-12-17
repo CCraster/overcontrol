@@ -1822,7 +1822,7 @@ export function createDynamicEngineerSquadRig(mats: V2Materials, hd2d: Hd2dSprit
 
   // 每段各有两个三角形，按本次保护的真实剩余比例裁掉尾段。
   const guardMat = new THREE.MeshBasicMaterial({
-    depthTest: false, depthWrite: false, transparent: true, side: THREE.DoubleSide, toneMapped: false,
+    depthTest: false, depthWrite: false, transparent: true, side: THREE.DoubleSide, forceSinglePass: true, toneMapped: false,
   });
   const createGuard = (sides: number, segments: number, sweep = Math.PI * 2) => {
     const points: number[] = [];
@@ -2979,6 +2979,7 @@ export function createSpecialEnemyPool(mats: V2Materials, hd2d: Hd2dSpritePack):
     transparent: true,
     opacity: 0.24,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     toneMapped: false,

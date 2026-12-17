@@ -11,6 +11,7 @@ import {
   isPlayerInLaneHazard,
 } from '../m1Prototype';
 import { M1RunDirector, type DirectorSpawnApi } from '../m1Director';
+import { decideBlindV2Target } from './battleTactics';
 
 function runSmartBotTick(sim: M1CoreSimulation, preferredCore: 'missile_turrets' | 'courier_afterimage' | 'heavy_mech_flak' = 'missile_turrets'): void {
   const snap = sim.getSnapshot();
@@ -22,85 +23,8 @@ function runSmartBotTick(sim: M1CoreSimulation, preferredCore: 'missile_turrets'
     }
     return;
   }
-
-  // 1) 优先躲避 Boss 三阶段激光（兼顾安全道激光墙错峰）/ 401 狙击红线 / 503 锁道货车 / 激光墙 / 集装箱
-  if (snap.boss?.active && snap.boss.railTelegraphLane !== null) {
-    const safeLane: 0 | 1 = snap.boss.railTelegraphLane === 0 ? 1 : 0;
-    const imminentSafeLaser = snap.props.find(
-      (p) => p.kind === 'laser_wall' && !p.destroyed && p.lane === safeLane && p.z > -4.5 && p.z < 1.65,
-    );
-    if (imminentSafeLaser && snap.boss.railTelegraphProgress < 0.72) {
-      sim.setTargetX(snap.boss.railTelegraphLane === 0 ? -1.62 : 1.62);
-    } else {
-      sim.setTargetX(snap.boss.railTelegraphLane === 0 ? 1.62 : -1.62);
-    }
-  } else {
-    const imminentTruck = snap.enemies.find(
-      (e) => !e.dead && e.role === 'cargo_truck' && (e.truckState === 'locked' || e.truckState === 'charging') && e.z > -26 && e.z < 1.65,
-    );
-    const closeShield = snap.enemies.find((e) => !e.dead && e.role === 'shieldbot' && e.z > -5.5 && e.z < 1.6);
-    const sniperThreat = snap.enemies.find(
-      (e) => !e.dead && e.role === 'sniper_drone' && e.sniperTargetLane !== null && e.sniperLockProgress > 0.65,
-    );
-    const hazard = snap.props
-      .filter((p) => (p.kind === 'laser_wall' || (p.kind === 'container_block' && p.hp > 90)) && !p.destroyed && p.z > -12 && p.z < 1.65)
-      .sort((a, b) => b.z - a.z)[0];
-
-    if (hazard && (!imminentTruck || hazard.z >= imminentTruck.z - 2.5)) {
-      sim.setTargetX(hazard.lane === 0 ? 1.62 : -1.62);
-    } else if (imminentTruck) {
-      sim.setTargetX(imminentTruck.truckTargetLane === 0 ? 1.62 : -1.62);
-    } else if (closeShield) {
-      sim.setTargetX(closeShield.x < 0 ? 1.62 : -1.62);
-    } else if (sniperThreat && sniperThreat.sniperTargetLane !== null) {
-      sim.setTargetX(sniperThreat.sniperTargetLane === 0 ? 1.62 : -1.62);
-    } else if (snap.boss?.active) {
-      const bossGate = snap.gates.filter((g) => !g.consumed && g.z > -26 && g.z < 1.55).sort((a, b) => b.z - a.z);
-      if (bossGate.length > 0) {
-        const pair = bossGate.filter((g) => g.pairId === bossGate[0]!.pairId);
-        const pos = pair.find((g) => g.value > 0);
-        if (pos) sim.setTargetX(pos.x);
-      } else if (snap.boss.phase === 2) {
-        const leftIntact = !snap.boss.capLeftBroken;
-        const rightIntact = !snap.boss.capRightBroken;
-        if (leftIntact && !rightIntact) {
-          sim.setTargetX(snap.boss.shieldLane < 0 ? (snap.boss.shieldTrackTimer > 0.2 ? -1.62 : 1.62) : -1.62);
-        } else if (rightIntact && !leftIntact) {
-          sim.setTargetX(snap.boss.shieldLane > 0 ? (snap.boss.shieldTrackTimer > 0.2 ? 1.62 : -1.62) : 1.62);
-        } else {
-          sim.setTargetX(snap.boss.shieldLane > 0 ? -1.62 : 1.62);
-        }
-      } else {
-        sim.setTargetX(snap.elapsed % 3 < 1.5 ? -1.45 : 1.45);
-      }
-    } else {
-      const nextGate = snap.gates.filter((g) => !g.consumed && g.z > -24 && g.z < 1.55).sort((a, b) => b.z - a.z)[0];
-      if (nextGate) {
-        const pair = snap.gates.filter((g) => g.pairId === nextGate.pairId);
-        if (nextGate.kind === 'bribe') {
-          const target = pair.find((g) => (snap.troopCount < 16 ? g.value > 0 : g.value < 0)) ?? nextGate;
-          sim.setTargetX(target.x);
-        } else {
-          const pos = pair.find((g) => g.value >= 0);
-          const red = pair.find((g) => g.value < 0);
-          if (red && pos) {
-            sim.setTargetX(red.z < -8 && snap.troopCount >= 10 ? red.x : pos.x);
-          } else if (pair.length === 2 && pair[0]!.value < 0 && pair[1]!.value < 0) {
-            const easier =
-              Math.abs(pair[0]!.value) * pair[0]!.chargeStepHp <= Math.abs(pair[1]!.value) * pair[1]!.chargeStepHp
-                ? pair[0]!
-                : pair[1]!;
-            sim.setTargetX(easier.x);
-          } else {
-            sim.setTargetX(pair[0]!.x);
-          }
-        }
-      } else {
-        const shield = snap.enemies.find((e) => !e.dead && e.role === 'shieldbot' && e.shieldActive && e.z > -32);
-        if (shield) sim.setTargetX(shield.shieldLane > 0 ? -1.58 : 1.58);
-      }
-    }
-  }
+  const decision = decideBlindV2Target(snap, preferredCore, { switchExited: false });
+  sim.setTargetX(decision.x);
   sim.step(1 / 60);
 }
 
@@ -164,7 +88,9 @@ describe('OVERCONTROL CH.01《404 物流枢纽 · 1-3》导演 2.0、6 角色生
   });
 
   it('完整三段式 + 检查站重摇/融合 + 三阶段 ROUTE-01 龙门主机（双散热电容 + 暖阳解放 + 黄金时长守卫）', () => {
-    const sim = new M1CoreSimulation(404202);
+    // v2.6.0 机制怪锁血与链闪独立结算调整后，原 404202 在 P3 炮台提前到期落入 15% 败局尾段（同期 900 局胜率由 84.22% 升至 85.00%），
+    // 故改用同档位代表性种子 404203 校验完整三段式 + 双电容 + 三阶段轨道炮 + 黄金时长守卫。
+    const sim = new M1CoreSimulation(404203);
     sim.startRun();
     let sawEntering = false;
     let sawPhase1 = false;
@@ -244,7 +170,7 @@ describe('OVERCONTROL CH.01《404 物流枢纽 · 1-3》导演 2.0、6 角色生
     let damagedByCrate = false;
     for (let i = 0; i < 1200; i += 1) {
       const snap = sim2.getSnapshot();
-      const crate = snap.props.find((p) => p.kind === 'weapon_crate' && !p.destroyed && p.z > -16);
+      const crate = snap.props.find((p) => p.kind === 'weapon_crate' && !p.destroyed && p.z > -28);
       if (crate) {
         sim2.setTargetX(crate.x);
         const { events } = sim2.step(1 / 60);

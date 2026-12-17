@@ -3131,6 +3131,7 @@ describe('R6 页面真实结算和突击承接回调', () => {
     const events = new Map<string, () => void>();
     let callbacks!: PlayableCallbacks;
     const loadStage = vi.fn();
+    const startTrainingDrill = vi.fn();
     const applySettings = vi.fn();
     const setStartingSquad = vi.fn();
     const setRenderingPaused = vi.fn();
@@ -3161,6 +3162,7 @@ describe('R6 页面真实结算和突击承接回调', () => {
       totalRuns: 35,
       bestKills: 456,
     };
+    const extraStorage = new Map<string, string>();
     function getItem(key: string) {
       if (firstRead && firstErrorKey === key) {
         firstRead = false;
@@ -3185,18 +3187,22 @@ describe('R6 页面真实结算和突击承接回调', () => {
         if (env.blockSaveRead) throw new Error('主档暂不可读');
         return initialized ? JSON.stringify(env.disk) : null;
       }
-      return key === STORAGE_KEY ? JSON.stringify(legacy) : null;
+      if (key === STORAGE_KEY) return JSON.stringify(legacy);
+      return extraStorage.get(key) ?? null;
     }
     const setItem = vi.fn((key: string, data: string) => {
       if (env.quota) throw new DOMException('full', 'QuotaExceededError');
       if (key === RUN_STORAGE_KEY_V2) {
         if (env.failRun) throw new DOMException('full', 'QuotaExceededError');
         env.run = JSON.parse(data);
+        return;
       }
       if (key === STORAGE_KEY_V2) {
         initialized = true;
         env.disk = JSON.parse(data);
+        return;
       }
+      extraStorage.set(key, data);
     });
     const lock = vi.fn((_name: string, _mode: unknown, run: () => unknown) =>
       env.reject ? Promise.reject(new DOMException('blocked', 'SecurityError')) : Promise.resolve(run()),
@@ -3210,6 +3216,7 @@ describe('R6 页面真实结算和突击承接回调', () => {
         setItem,
         removeItem(key: string) {
           if (key === RUN_STORAGE_KEY_V2) env.run = null;
+          else extraStorage.delete(key);
         },
       },
       addEventListener: (name: string, fn: () => void) => events.set(name, fn),
@@ -3231,6 +3238,7 @@ describe('R6 页面真实结算和突击承接回调', () => {
           callbacks = options;
         }
         loadStage = loadStage;
+        startTrainingDrill = startTrainingDrill;
         getBehaviorProfile = () => profile;
         isCurrentRunDebugTainted = () => false;
         getCurrentRunId = () => snap.runId;
@@ -3361,6 +3369,7 @@ describe('R6 页面真实结算和突击承接回调', () => {
       env,
       render,
       loadStage,
+      startTrainingDrill,
       timers,
       intervals,
       events,
@@ -4457,7 +4466,10 @@ describe('R6 页面真实结算和突击承接回调', () => {
     p13.harness.flushStepFeedback = proto.flushStepFeedback!.bind(p13.harness);
     (p13.harness.startGame as () => void)();
     const sim13 = p13.harness.sim as M1CoreSimulation;
+    // 静止推进至 1 号检查站，仅隔离路途狙击/货车爆发致死，不干扰检查站零步投影校验
+    sim13.setDebugGodMode(true);
     for (let i = 0; i < 60 * 40 && sim13.getSnapshot().status === 'playing'; i++) sim13.step(1 / 60);
+    sim13.setDebugGodMode(false);
     expect(sim13.getSnapshot().status).toBe('choosing');
     p13.projectedBatches.length = 0;
     (p13.harness.selectProtocol as (choice: string) => void)('missile_turrets');
@@ -4815,6 +4827,207 @@ describe('R6 页面真实结算和突击承接回调', () => {
     await sp1;
     await flush();
     expect(startDblPage.env.run?.runGeneration).toBe(1);
+
+    // 4) P2-R3-01 / P2-R3-03 / P2-R3-06：续玩持锁期间打开「加桌面」安装引导或战术档案均取消旧续玩；焦点在关闭模态解除 inert 后恢复；重练透传 focusEntryId
+    {
+      const installPage = await startTrial();
+      installPage.render().components.find((c) => c.onSelectRouteAndDeploy)!.onSelectRouteAndDeploy!('1-1');
+      await flush();
+      installPage.loadStage.mockClear();
+
+      // 模拟 iOS Safari（无原生全屏 -> 顶部按钮为「加桌面」guide）并挂载可追踪聚焦顺序的虚拟触发按钮
+      const focusOrder: string[] = [];
+      const triggerBtn = {
+        isConnected: true,
+        focus: vi.fn(() => focusOrder.push('focus_restored')),
+      } as unknown as HTMLElement;
+      vi.stubGlobal('navigator', {
+        locks: { request: installPage.lock },
+        userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1',
+        platform: 'iPhone',
+        maxTouchPoints: 5,
+      });
+      vi.stubGlobal('document', {
+        activeElement: triggerBtn,
+        documentElement: {},
+        fullscreenEnabled: false,
+        getElementById: () => null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      });
+
+      const readySnap3: M1Snapshot = {
+        ...new M1CoreSimulation(createDefaultRunConfig('1-1', 'engineers', 100003)).getSnapshot(),
+        status: 'ready',
+      };
+      installPage.callbacks.onHudUpdate?.(readySnap3);
+      // 触发一次 resize 让 useFullscreenControl 读取新的 iOS guide 能力
+      installPage.events.get('resize')?.();
+      const homeBefore = installPage.render().home!;
+      expect(homeBefore.fullscreenLabel).toBe('加桌面');
+
+      const lockInstall = holdNextLock(installPage);
+      const resumeP3 = homeBefore.onResumeOvercontrolRun!();
+      await lockInstall.entered;
+      homeBefore.onFullscreenAction!();
+      lockInstall.release();
+      await resumeP3;
+      await flush();
+      expect(installPage.loadStage, '安装引导打开时必须取消在途持锁续玩').not.toHaveBeenCalled();
+
+      // 验证安装引导开启期间首页 controlsDisabled=true，关闭后 controlsDisabled=false 之后才归还焦点（P2-R3-06）
+      const openedView = installPage.render();
+      expect(openedView.home?.controlsDisabled).toBe(true);
+      const closeModalBtn = openedView.components.find((c) => typeof c.onClose === 'function');
+      expect(closeModalBtn).toBeDefined();
+      closeModalBtn!.onClose!();
+      const closedView = installPage.render();
+      expect(closedView.home?.controlsDisabled).toBe(false);
+      expect(triggerBtn.focus).toHaveBeenCalledTimes(1);
+      expect(focusOrder).toEqual(['focus_restored']);
+
+      // 对照验证战术档案同样取消在途持锁续玩
+      const lockArchive = holdNextLock(installPage);
+      const resumeP4 = closedView.home!.onResumeOvercontrolRun!();
+      await lockArchive.entered;
+      closedView.home!.onOpenArchive!();
+      lockArchive.release();
+      await resumeP4;
+      await flush();
+      expect(installPage.loadStage, '战术档案打开时必须取消在途持锁续玩').not.toHaveBeenCalled();
+
+      // 验证演练 HUD 重练按钮完整透传 focusEntryId（P2-R3-03），且点击 HUD「选课」期间 HUD 保持挂载隐藏、关闭后恢复原按钮焦点（P2-R4-04）
+      const drillSim = new M1CoreSimulation(createDefaultRunConfig('1-3', 'electricians', 1));
+      drillSim.startTrainingDrill('weapons_and_crates', 'wpn_micro_missiles');
+      installPage.battle(drillSim.getSnapshot());
+      installPage.render().components.find((c) => typeof c.onClose === 'function')?.onClose?.();
+      installPage.render().click('重练');
+      expect(installPage.startTrainingDrill).toHaveBeenCalledWith(
+        'weapons_and_crates',
+        expect.anything(),
+        'wpn_micro_missiles',
+      );
+
+      const drillSelectBtn = { isConnected: true, focus: vi.fn() } as unknown as HTMLElement;
+      vi.stubGlobal('document', {
+        activeElement: drillSelectBtn,
+        documentElement: {},
+        fullscreenEnabled: false,
+        getElementById: () => null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      });
+      installPage.render().click('选课');
+      const archiveOverDrill = installPage.render();
+      expect(archiveOverDrill.text, '演练 HUD 选课弹窗打开期间 HUD 节点保持挂载不卸载').toContain('选课');
+      const closeDrillArchive = archiveOverDrill.components.find((c) => typeof c.onClose === 'function');
+      expect(closeDrillArchive).toBeDefined();
+      closeDrillArchive!.onClose!();
+      installPage.render();
+      expect(drillSelectBtn.focus, '关闭演练选课档案后焦点必须回到原 HUD 选课按钮').toHaveBeenCalledTimes(1);
+
+      // P2-R4-03：Android 原生全屏请求挂起期间用户打开战术档案，旧全屏请求延迟 reject 绝不可顶掉已打开的档案
+      let rejectFullscreen!: (err: Error) => void;
+      const pendingFs = new Promise<void>((_res, rej) => {
+        rejectFullscreen = rej;
+      });
+      vi.stubGlobal('navigator', {
+        locks: { request: installPage.lock },
+        userAgent:
+          'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+        platform: 'Linux armv8l',
+        maxTouchPoints: 5,
+      });
+      vi.stubGlobal('document', {
+        activeElement: triggerBtn,
+        fullscreenEnabled: true,
+        fullscreenElement: null,
+        documentElement: { requestFullscreen: () => pendingFs },
+        getElementById: () => null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      });
+      installPage.callbacks.onHudUpdate?.(readySnap3);
+      installPage.events.get('resize')?.();
+      const androidHome = installPage.render().home!;
+      expect(androidHome.fullscreenLabel).toBe('全屏');
+      androidHome.onFullscreenAction!();
+      // 全屏请求尚未 settle 时用户主动打开战术档案
+      androidHome.onOpenArchive!();
+      const archiveOpened = installPage.render();
+      expect(archiveOpened.components.some((c) => 'initialTab' in c)).toBe(true);
+      expect(archiveOpened.components.some((c) => 'mode' in c)).toBe(false);
+      // 旧全屏请求延迟 reject -> 必须被丢弃，战术档案保持打开且绝不切为安装引导
+      rejectFullscreen(new Error('NotAllowedError'));
+      await flush();
+      const afterStaleReject = installPage.render();
+      expect(afterStaleReject.components.some((c) => 'initialTab' in c)).toBe(true);
+      expect(afterStaleReject.components.some((c) => 'mode' in c)).toBe(false);
+    }
+
+    // 5) P2-R3-06：独立验证 useModalFocusTrap 的首焦接管、Tab/Shift+Tab 循环、Esc 关闭及 restoreFocusOnUnmount 开关
+    {
+      vi.resetModules();
+      let cleanup: (() => void) | undefined;
+      vi.doMock('react', async () => ({
+        ...(await vi.importActual<typeof import('react')>('react')),
+        useRef: <T,>(v: T) => ({ current: v }),
+        useEffect: (fn: () => void | (() => void)) => {
+          const res = fn();
+          cleanup = typeof res === 'function' ? res : undefined;
+        },
+      }));
+      const { useModalFocusTrap } = await import('../MobileInstallGuideModal');
+      let keyHandler: ((e: KeyboardEvent) => void) | null = null;
+      const prevBtn = { isConnected: true, focus: vi.fn() } as unknown as HTMLElement;
+      const firstBtn = { isConnected: true, focus: vi.fn() } as unknown as HTMLElement;
+      const lastBtn = { isConnected: true, focus: vi.fn() } as unknown as HTMLElement;
+      const dialogEl = {
+        querySelectorAll: () => [firstBtn, lastBtn],
+        contains: (n: unknown) => n === firstBtn || n === lastBtn,
+      } as unknown as HTMLElement;
+      let activeEl: unknown = prevBtn;
+      vi.stubGlobal('document', {
+        get activeElement() {
+          return activeEl;
+        },
+        addEventListener: (ev: string, fn: (e: KeyboardEvent) => void) => {
+          if (ev === 'keydown') keyHandler = fn;
+        },
+        removeEventListener: (ev: string, fn: (e: KeyboardEvent) => void) => {
+          if (ev === 'keydown' && keyHandler === fn) keyHandler = null;
+        },
+      });
+      const onClose = vi.fn();
+      useModalFocusTrap({ current: dialogEl }, { current: firstBtn }, onClose, false);
+      expect(firstBtn.focus).toHaveBeenCalledTimes(1);
+      // Tab 在末焦回绕到首焦，Shift+Tab 在首焦回绕到末焦
+      activeEl = lastBtn;
+      const tabEv = { key: 'Tab', shiftKey: false, preventDefault: vi.fn(), stopPropagation: vi.fn() } as unknown as KeyboardEvent;
+      keyHandler!(tabEv);
+      expect(tabEv.preventDefault).toHaveBeenCalledTimes(1);
+      expect(firstBtn.focus).toHaveBeenCalledTimes(2);
+      activeEl = firstBtn;
+      const shiftTabEv = { key: 'Tab', shiftKey: true, preventDefault: vi.fn(), stopPropagation: vi.fn() } as unknown as KeyboardEvent;
+      keyHandler!(shiftTabEv);
+      expect(shiftTabEv.preventDefault).toHaveBeenCalledTimes(1);
+      expect(lastBtn.focus).toHaveBeenCalledTimes(1);
+      // Escape 触发关闭回调
+      const escEv = { key: 'Escape', preventDefault: vi.fn(), stopPropagation: vi.fn() } as unknown as KeyboardEvent;
+      keyHandler!(escEv);
+      expect(onClose).toHaveBeenCalledTimes(1);
+      // restoreFocusOnUnmount=false 时清理不抢先聚焦，交由宿主在解除首页 inert 后恢复
+      cleanup?.();
+      expect(prevBtn.focus).not.toHaveBeenCalled();
+      expect(keyHandler).toBeNull();
+
+      // restoreFocusOnUnmount=true（独立使用）时卸载自动归还焦点
+      activeEl = prevBtn;
+      useModalFocusTrap({ current: dialogEl }, { current: firstBtn }, onClose, true);
+      cleanup?.();
+      expect(prevBtn.focus).toHaveBeenCalledTimes(1);
+      vi.doUnmock('react');
+    }
   });
 
   it('P2-R2-02：LazyPanelErrorBoundary 从加载态转为失败态时保持阻塞暂停，绝不恢复底层战斗', async () => {

@@ -172,14 +172,38 @@ export type SimEvent =
       crit: boolean;
       shielded?: boolean;
       visualKind?: ProjectileVisualKind;
+      /** 精英/首领命中归因元数据（用于演练场精确验证破防有效伤害） */
+      bossInstanceId?: number;
+      eliteVariant?: string;
+      eliteWindowOpen?: boolean;
+      eliteHitMult?: number;
+      shotOriginX?: number;
+      attackSource?: 'player' | 'turret' | 'auto';
+      decoySide?: 0 | 1;
+      weakpointExposed?: boolean;
     }
-  | { type: 'kill_enemy'; x: number; z: number; kind: EnemyKind }
-  | { type: 'gate_hit'; x: number; z: number; value: number; isRed: boolean }
-  | { type: 'gate_flipped'; x: number; z: number; newValue: number; overclocked: boolean }
   | {
-      type: 'gate_entered';
+      type: 'kill_enemy';
       x: number;
       z: number;
+      kind: EnemyKind;
+      enemyId?: number;
+      role?: string;
+      isHoloDecoy?: boolean;
+      pairedWeaverId?: number;
+      killSource?: 'player' | 'turret' | 'auto';
+      /** 事件发生瞬间的玩家与发射横坐标（跨帧率确定性演练判定使用，P1-R3-01 / P1-R3-02） */
+      playerX?: number;
+      shotOriginX?: number;
+    }
+  | { type: 'gate_hit'; x: number; z: number; value: number; isRed: boolean }
+  | { type: 'gate_flipped'; gateId?: number; x: number; z: number; newValue: number; overclocked: boolean }
+  | {
+      type: 'gate_entered';
+      gateId?: number;
+      x: number;
+      z: number;
+      playerX?: number;
       positive: boolean;
       label: string;
       overclocked?: boolean;
@@ -200,7 +224,15 @@ export type SimEvent =
       converted?: boolean;
     }
   | { type: 'prop_blocked'; x: number; z: number }
-  | { type: 'chain_arc'; x1: number; z1: number; x2: number; z2: number }
+  | {
+      type: 'chain_arc';
+      x1: number;
+      z1: number;
+      x2: number;
+      z2: number;
+      /** 电弧事件来源：严格区分武器链闪与浮游电弧无人机/炮台电网/敌方电击，供演练精准判定（P1-R5-01） */
+      source?: 'weapon_chain' | 'arc_drone' | 'turret_grid' | 'enemy_effect';
+    }
   | { type: 'crate_broken'; x: number; z: number; weaponId?: WeaponId; weaponChanged?: boolean }
   | {
       type: 'crate_resolved';
@@ -215,7 +247,18 @@ export type SimEvent =
       overclockExtended: boolean;
     }
   | { type: 'obstacle_broken'; x: number; z: number; kind: 'container_block' | 'cctv_camera' | 'gold_convoy' | 'shield_plate' }
-  | { type: 'barrel_exploded'; x: number; z: number; radius: number }
+  | {
+      type: 'barrel_exploded';
+      x: number;
+      z: number;
+      radius: number;
+      playerX?: number;
+      shotOriginX?: number;
+      source?: 'fuel_barrel' | 'cargo_truck' | 'convoy' | 'boss' | 'estop';
+      triggerSource?: 'player' | 'turret' | 'auto' | 'collision';
+      /** 货车撞爆油桶时关联发起冲锋的货车实体 ID（P1-R4-02） */
+      attackerEnemyId?: number;
+    }
   | { type: 'squad_promoted'; x: number; z: number; mechs: number }
   | {
       type: 'squad_damaged';
@@ -223,6 +266,7 @@ export type SimEvent =
       z: number;
       lost: number;
       shielded: boolean;
+      sourceEntityId?: number;
       feedback?: CombatDamageFeedback;
     }
   | { type: 'lane_switched'; x: number; fromLane: number; toLane: number; burst: boolean }
@@ -240,11 +284,41 @@ export type SimEvent =
   | { type: 'arc_conduit_zap'; lane: 0 | 1 }
   | { type: 'breaker_cut'; x: number; z: number; lane: 0 | 1 }
   | { type: 'pylon_emp'; x: number; z: number; radius: number }
-  | { type: 'mirage_revealed'; x: number; z: number }
+  | {
+      type: 'mirage_revealed';
+      x: number;
+      z: number;
+      playerX?: number;
+      shotOriginX?: number;
+      revealedBy?: 'player' | 'turret' | 'auto' | 'relay';
+    }
   | { type: 'ally_relay'; ally: 'couriers' | 'electricians' | 'tieshu' | 'sunian'; label: string }
   | { type: 'meta_plaque_shattered'; x: number; z: number }
   | { type: 'master_switch_pulled' }
   | { type: 'patch_pushed'; code: string; title: string }
+  | { type: 'mutex_claimed'; mutexGroupId: number; winner: 'gate' | 'prop'; playerX?: number }
+  | { type: 'sniper_fired'; enemyId: number; shotIndex: number; hitPlayer: boolean }
+  | {
+      type: 'elite_attack_resolved';
+      bossInstanceId: number;
+      variant: string;
+      hitPlayer: boolean;
+      dodged: boolean;
+      stunnedByObstacle?: boolean;
+      stunnedByMiss?: boolean;
+    }
+  | {
+      type: 'elite_shield_broken';
+      bossInstanceId: number;
+      variant: string;
+      reason: 'lane_escape' | 'decoy_dispel' | 'breaker_cut' | 'pylon_emp';
+      playerX?: number;
+      shotOriginX?: number;
+      attackSource?: 'player' | 'turret' | 'auto';
+      decoySide?: 0 | 1;
+    }
+  | { type: 'truck_locked'; enemyId: number; targetLane: 0 | 1; playerX: number }
+  | { type: 'truck_friendly_fire'; enemyId: number; victimRole: string; playerX: number }
   | { type: 'voice'; lineId: string }
   | { type: 'segment_clear'; segment: number }
   | { type: 'victory' }

@@ -6269,3 +6269,742 @@ html.ios-standalone .v2-viewport {
   .v2-settlement .v2-result-actions { gap: 4px; }
   .v2-meta-plaque-panel { margin-top: 2px; }
 }
+
+/* ============================================================================
+   v2.6.0 移动端添加到主屏幕引导、本机用户记录提醒、404 战术档案与全机制演练场
+   ============================================================================ */
+
+.v2-home-icon-btn.is-fullscreen {
+  background: linear-gradient(180deg, #1b3446 0%, #10202e 100%);
+  color: #6df1ff;
+  border-color: #090c12;
+}
+
+.v2-home-secondary-row.is-quad {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.v2-home-secondary-row.is-quad .v2-home-sec-btn {
+  padding: 8px 8px;
+}
+
+.v2-home-sec-btn.is-archive {
+  background: linear-gradient(180deg, #e8fbff 0%, #cceeff 100%);
+  color: #0b1b2b;
+}
+
+.v2-hub-settings-btn.is-archive {
+  background: #d7f7ff;
+  color: #0a2030;
+}
+
+/* 本机用户记录提醒（工业警示风，弹窗与设置共用） */
+.v2-local-save-notice {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 2.5px solid #090c12;
+  border-left: 6px solid #ffb82e;
+  border-radius: 9px;
+  background: linear-gradient(180deg, #1a2433 0%, #121a26 100%);
+  box-shadow: 3px 3px 0 #090c12;
+  color: #eef5ff;
+  text-align: left;
+}
+
+.v2-local-save-notice.is-compact {
+  margin: 8px 0 6px;
+  padding: 8px 10px;
+}
+
+/* 本机离线记录保存提醒（深色卡片内部高对比可读） */
+.v2-local-record-notice {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 2.5px solid #090c12;
+  border-left: 5px solid #ffd35c;
+  border-radius: 9px;
+  background: #142234;
+  color: #e6f0fb;
+  box-shadow: 2px 2px 0 #090c12;
+}
+
+.v2-local-record-notice.is-compact {
+  margin-top: 8px;
+  padding: 8px 10px;
+}
+
+.v2-local-record-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 5px;
+  flex-wrap: wrap;
+}
+
+.v2-local-record-tag {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #ffd35c;
+  color: #0b1420;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+}
+
+.v2-local-record-head strong {
+  font-size: 12.5px;
+  color: #ffffff;
+}
+
+.v2-local-record-notice p {
+  margin: 0 0 6px;
+  font-size: 11.5px;
+  line-height: 1.48;
+  color: #dbe8f7;
+}
+
+.v2-local-record-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+  line-height: 1.44;
+  color: #d0e2f5;
+}
+
+/* 高层模态层级严格高于调度中枢（30）、顶栏（29）、暂停遮罩（28）与设置面板（P1-09） */
+.v2-archive-overlay,
+.v2-install-overlay {
+  z-index: 44 !important;
+}
+
+.v2-drill-done-overlay {
+  z-index: 42 !important;
+}
+
+/* 暖白纸张背景模态统一深墨标题与高对比正文（>= 7:1，P2-03） */
+.v2-install-modal .v2-result-title,
+.v2-archive-modal .v2-result-title,
+.v2-drill-done-card .v2-result-title {
+  color: #111822 !important;
+  text-shadow: none;
+}
+
+.v2-install-modal .v2-result-eyebrow,
+.v2-archive-modal .v2-result-eyebrow,
+.v2-drill-done-card .v2-result-eyebrow {
+  color: #3f5268 !important;
+}
+
+/* 移动端添加到主屏幕分步引导 */
+.v2-install-modal {
+  max-width: 450px;
+  max-height: min(88dvh, 740px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.v2-install-lead {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.52;
+  font-weight: 600;
+  color: #1e2d3f;
+}
+
+.v2-install-steps-box {
+  padding: 10px 12px;
+  border: 2.5px solid #090c12;
+  border-radius: 10px;
+  background: #122031;
+  color: #eef6ff;
+  box-shadow: 3px 3px 0 #090c12;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.v2-install-steps-box.is-compact {
+  margin-top: 8px;
+}
+
+.v2-install-steps-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.v2-install-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 2px solid #090c12;
+  border-radius: 5px;
+  background: #3be8ff;
+  color: #09131e;
+  font-size: 10.5px;
+  font-weight: 900;
+  letter-spacing: 0.05em;
+}
+
+.v2-install-steps-head strong {
+  font-size: 13px;
+  color: #ffffff;
+}
+
+.v2-install-ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.v2-install-ol li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.46;
+  color: #e4f0fd;
+}
+
+.v2-install-num {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #ffbe38;
+  color: #0c1420;
+  border: 1.5px solid #090c12;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 900;
+}
+
+.v2-install-standalone-ok,
+.v2-install-note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.46;
+  color: #ffd98a;
+}
+
+.v2-install-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.v2-install-actions > button {
+  flex: 1;
+}
+
+/* 404 战术档案（32 词条真实图鉴 + 16 课全机制实战演练场） */
+.v2-archive-modal {
+  width: min(94vw, 760px);
+  max-width: 760px;
+  max-height: min(90dvh, 790px);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  overflow: hidden;
+}
+
+.v2-archive-main-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.v2-archive-tab-btn {
+  padding: 9px 10px;
+  border: 2.5px solid #090c12;
+  border-radius: 9px;
+  background: #172333;
+  color: #e2eefb;
+  box-shadow: 3px 3px 0 #090c12;
+  font-size: 13px;
+  font-weight: 900;
+  cursor: pointer;
+}
+
+.v2-archive-tab-btn.is-active {
+  background: linear-gradient(180deg, #3be8ff 0%, #19c2e8 100%);
+  color: #08131f;
+}
+
+.v2-archive-sub-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.v2-archive-pill {
+  padding: 4px 10px;
+  border: 2px solid #090c12;
+  border-radius: 999px;
+  background: #182536;
+  color: #d6e6f7;
+  font-size: 11.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.v2-archive-pill.is-active {
+  background: #ffd44d;
+  color: #0c1420;
+}
+
+.v2-archive-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-right: 3px;
+}
+
+.v2-archive-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.v2-archive-card {
+  padding: 10px 12px;
+  border: 2.5px solid #090c12;
+  border-radius: 10px;
+  background: #132031;
+  color: #e6f0fc;
+  box-shadow: 3px 3px 0 #090c12;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.v2-archive-card-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.v2-archive-thumb {
+  flex-shrink: 0;
+  width: 68px;
+  height: 68px;
+  border-radius: 9px;
+  border: 2.5px solid #3be8ff;
+  background-color: #0c1420;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.v2-archive-thumb img,
+.v2-archive-svg {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.v2-archive-thumb.is-sheet {
+  background-repeat: no-repeat;
+}
+
+.v2-archive-card-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.v2-archive-code-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 3px;
+  flex-wrap: wrap;
+}
+
+.v2-archive-code {
+  font-size: 10.5px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+}
+
+.v2-archive-act-tag {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #cfe0f2;
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.v2-archive-card-meta h3 {
+  margin: 0 0 4px;
+  font-size: 15px;
+  color: #ffffff;
+}
+
+.v2-archive-summary {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.46;
+  color: #d0e1f4;
+}
+
+.v2-archive-armor-note {
+  padding: 7px 10px;
+  border: 2px solid #090c12;
+  border-left: 5px solid #ff9c36;
+  border-radius: 7px;
+  background: rgba(54, 34, 15, 0.72);
+  font-size: 11.5px;
+  line-height: 1.46;
+  color: #f9ead2;
+}
+
+.v2-archive-armor-note strong {
+  color: #ffd16e;
+}
+
+.v2-archive-cols {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.v2-archive-sec-label {
+  font-size: 11px;
+  font-weight: 900;
+  color: #6ceeff;
+  margin-bottom: 4px;
+}
+
+.v2-archive-cols ul {
+  margin: 0;
+  padding-left: 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+  line-height: 1.44;
+  color: #deebf9;
+}
+
+.v2-archive-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  flex-wrap: wrap;
+}
+
+.v2-archive-drill-ref {
+  font-size: 11px;
+  font-weight: 700;
+  color: #9dd8f5;
+}
+
+.v2-archive-go-btn {
+  padding: 6px 12px;
+  border: 2px solid #090c12;
+  border-radius: 7px;
+  background: linear-gradient(180deg, #ffce42 0%, #f59f1d 100%);
+  color: #0b131f;
+  font-size: 12px;
+  font-weight: 900;
+  box-shadow: 2px 2px 0 #090c12;
+  cursor: pointer;
+}
+
+.v2-drill-intro-banner {
+  padding: 9px 11px;
+  border: 2px solid #090c12;
+  border-left: 5px solid #3be8ff;
+  border-radius: 8px;
+  background: #132336;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.v2-drill-intro-banner strong {
+  font-size: 12.5px;
+  color: #6ceeff;
+}
+
+.v2-drill-intro-banner span {
+  font-size: 11.5px;
+  line-height: 1.46;
+  color: #d6e6f8;
+}
+
+.v2-drill-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.v2-drill-card {
+  padding: 10px;
+  border: 2.5px solid #090c12;
+  border-radius: 10px;
+  background: linear-gradient(180deg, #172536 0%, #111b29 100%);
+  box-shadow: 3px 3px 0 #090c12;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.v2-drill-card.is-done {
+  border-color: #36e6a2;
+}
+
+.v2-drill-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.v2-drill-code-wrap {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.v2-drill-code {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #3be8ff;
+  color: #07131f;
+  font-size: 10px;
+  font-weight: 900;
+}
+
+.v2-drill-cat {
+  font-size: 10.5px;
+  font-weight: 800;
+  color: #ffd35c;
+}
+
+.v2-drill-stage {
+  font-size: 10px;
+  font-weight: 700;
+  color: #9ec4e4;
+}
+
+.v2-drill-status {
+  font-size: 10.5px;
+  font-weight: 900;
+  color: #b0c6df;
+}
+
+.v2-drill-status.is-done {
+  color: #48f5a8;
+}
+
+.v2-drill-card h3 {
+  margin: 0;
+  font-size: 13.5px;
+  color: #ffffff;
+}
+
+.v2-drill-summary {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.44;
+  color: #c8daef;
+}
+
+.v2-drill-tags {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.v2-drill-tag {
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(108, 238, 255, 0.35);
+  background: rgba(14, 34, 52, 0.86);
+  color: #b4edff;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.v2-drill-obj-preview {
+  margin: 0;
+  padding-left: 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #ffd98a;
+}
+
+.v2-drill-card-foot {
+  margin-top: auto;
+  padding-top: 4px;
+}
+
+.v2-drill-start-btn {
+  padding: 7px 10px !important;
+  font-size: 12px !important;
+}
+
+/* 顶栏纵向流在模态遮罩打开时禁止底层触控（P2-01） */
+.v2-top-stack.is-muted-behind {
+  pointer-events: none;
+}
+
+/* 实战演练场顶栏目标提示条（纳入 v2-top-stack 纵向布局，零重叠零遮挡，P2-01） */
+.v2-drill-hud {
+  position: relative;
+  width: 100%;
+  max-width: 440px;
+  padding: 6px 10px;
+  border: 2.5px solid #090c12;
+  border-radius: 10px;
+  background: rgba(10, 18, 29, 0.9);
+  box-shadow: 3px 3px 0 #090c12;
+  color: #eef6ff;
+  pointer-events: auto;
+}
+
+.v2-drill-hud.is-hidden {
+  display: none;
+}
+
+.v2-drill-hud-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.v2-drill-hud-code {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #3be8ff;
+  color: #08131f;
+  font-size: 10px;
+  font-weight: 900;
+}
+
+.v2-drill-hud-head strong {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.v2-drill-hud-btns {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.v2-drill-hud-btns button {
+  padding: 2px 7px;
+  border: 1.5px solid #090c12;
+  border-radius: 5px;
+  background: #1f334a;
+  color: #d9eeff;
+  font-size: 10.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.v2-drill-hud-list {
+  list-style: none;
+  margin: 0 0 3px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.v2-drill-hud-list li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: #e4f0ff;
+}
+
+.v2-drill-hud-list li i {
+  font-style: normal;
+  font-weight: 900;
+  color: #ffd35c;
+}
+
+.v2-drill-hud-list li.is-done {
+  color: #62f5b1;
+  text-decoration: line-through;
+}
+
+.v2-drill-hud-list li.is-done i {
+  color: #48f5a8;
+}
+
+.v2-drill-hud-tip {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.38;
+  color: #ffd98a;
+}
+
+.v2-pause-stamp.is-drill-ok {
+  background: #38e89e;
+  color: #081912;
+}
+
+.v2-drill-done-copy {
+  margin: 6px 0 12px;
+  font-size: 13px;
+  line-height: 1.52;
+  font-weight: 600;
+  color: #1e2d3f;
+}
+
+@media (max-width: 640px) {
+  .v2-archive-cols,
+  .v2-drill-list {
+    grid-template-columns: 1fr;
+  }
+  .v2-archive-thumb {
+    width: 56px;
+    height: 56px;
+  }
+}
+
+@media (min-width: 720px) {
+  .v2-home-secondary-row.is-quad {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}

@@ -1711,6 +1711,54 @@ type TransactionResult<T> = T & {
   persistenceState?: PersistenceState | CheckpointPersistenceState;
 };
 
+/**
+ * 复用主存档相同的跨页独占锁协议（测试注入锁 -> Web Locks + IndexedDB -> 纯 Web Locks / 纯 IndexedDB）。
+ * 供独立存储键（如演练完成进度与清档纪元）在保持键隔离的同时消除跨标签读写竞争（P2-R5-03）。
+ */
+export async function runWithExclusiveStorageLock<T>(
+  action: () => T,
+  options?: {
+    lockProvider?: StorageLockProvider;
+    verifyAfterAbort?: () => boolean;
+  },
+): Promise<{ ok: true; value: T } | { ok: false; lockStatus: StorageLockFailure; warning: string }> {
+  let verificationFailed = false;
+  let lockStatus: StorageLockFailure = 'unavailable';
+  try {
+    const provider = options?.lockProvider ?? injectedLock;
+    if (provider) {
+      const value = await provider.request(action);
+      return { ok: true, value };
+    }
+    const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+    const idb = typeof indexedDB !== 'undefined' ? indexedDB : undefined;
+    const runInIdb = () =>
+      withIndexedDbLock(idb!, action, () => {
+        verificationFailed = !(options?.verifyAfterAbort?.() ?? false);
+        return !verificationFailed;
+      });
+    if (typeof locks?.request === 'function') {
+      const value = (await locks.request(storageLockName, { mode: 'exclusive' }, () =>
+        idb ? runInIdb() : action(),
+      )) as T;
+      return { ok: true, value };
+    }
+    if (idb) {
+      const value = await runInIdb();
+      return { ok: true, value };
+    }
+  } catch {
+    lockStatus = 'rejected';
+  }
+  return {
+    ok: false,
+    lockStatus,
+    warning: verificationFailed
+      ? '独占事务中止，暂时无法核实本次写入，请留在当前页重试。'
+      : lockWarnings[lockStatus],
+  };
+}
+
 export async function withStorageTransaction<T extends object>(
   current: CampaignSaveV2,
   io: StorageIO = {},

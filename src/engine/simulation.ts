@@ -779,7 +779,7 @@ export class OvercontrolSim {
           other.hp -= damage * (0.65 + arcStacks * 0.3);
           other.hitFlash = 0.12;
           other.stunTimer = Math.max(other.stunTimer, 0.35);
-          events.push({ type: 'chain_arc', x1: e.x, z1: e.z, x2: other.x, z2: other.z });
+          events.push({ type: 'chain_arc', x1: e.x, z1: e.z, x2: other.x, z2: other.z, source: 'weapon_chain' });
           if (other.hp <= 0) {
             other.dead = true;
             this.kills += 1;
