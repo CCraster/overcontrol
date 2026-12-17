@@ -2216,9 +2216,14 @@ export function V2FirstSceneView() {
       ? boss.phase
       : null;
 
+  const bossCombatActive = Boolean(boss?.active && typeof boss.phase === 'number');
   const quietRadio = damageChip?.kind === 'heavy_loss' || damageChip?.kind === 'mech_downgrade' ||
-    boss?.railTelegraphLane != null || (boss?.railBeamFlash ?? 0) > 0 || boss?.masterSwitch?.active ||
-    (boss?.eliteState?.telegraphProgress ?? 0) > 0;
+    boss?.masterSwitch?.active ||
+    (bossCombatActive && (
+      boss?.railTelegraphLane != null || (boss?.railBeamFlash ?? 0) > 0 ||
+      boss?.ringAttack?.phase === 'charging' || (boss?.ringAttack?.burstFlash ?? 0) > 0 ||
+      (boss?.eliteState?.telegraphProgress ?? 0) > 0
+    ));
   const dmgSummary = hud?.damageSummary ?? null;
   const defeatInfo = resolveDefeatReceiptCopy(hud?.defeatCause, dmgSummary);
   const displayedRun = debugRunPreview ?? activeRun;

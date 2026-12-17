@@ -33,7 +33,7 @@ export function hitTurbine(b: M1BossState, p: M1Projectile, x0: number, z0: numb
     b.capRightHitFlash = 1;
     b.capRightBroken = remaining === 0;
   }
-  arena.api.emit({ type: 'hit_enemy', x, z, damage: hp - remaining, crit: true });
+  arena.api.emit({ type: 'hit_enemy', x, z, damage: hp - remaining, crit: true, visualKind: p.visualKind });
   if (remaining === 0) {
     arena.api.breakPart();
     arena.api.emit({ type: 'boss_part_broken', part: left ? 'left_cap' : 'right_cap', x, z });

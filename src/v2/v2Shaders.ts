@@ -926,8 +926,29 @@ export function createGroundMistMaterial(mistTex: THREE.Texture): THREE.ShaderMa
   });
 }
 
-const warningPatterns = { sniper: 0, wave: 1, audit: 2, boss: 3, truck: 4, elite: 5 } as const;
-type WarningPattern = keyof typeof warningPatterns;
+const warningPatterns = {
+  sniper: 0,
+  wave: 1,
+  audit: 2,
+  boss: 3,
+  truck: 4,
+  elite: 5,
+  omni_ring: 6,
+  omni_burst: 7,
+  shield_bash: 8,
+  converged_slam: 9,
+  container_crush: 10,
+  barrel_crush: 11,
+  pylon_lead: 12,
+  breaker_lead: 13,
+  brood_line: 14,
+  brood_stagger: 15,
+  instant_decoy: 16,
+  refract_ambush: 17,
+  predict_lock: 18,
+  live_lock: 19,
+} as const;
+export type WarningPattern = keyof typeof warningPatterns;
 
 const planeVertex = /* glsl */ `
   varying vec2 vUv;
@@ -967,6 +988,12 @@ export function createTacticalWarningMaterial(pattern: WarningPattern) {
         float aa = min(.035, fwidth(d) * .55);
         return 1. - smoothstep(halfWidth - aa, halfWidth + aa + .001, abs(d));
       }
+      float hexGrid(vec2 h) {
+        vec2 cell = vec2(1., 1.73205);
+        vec2 a = mod(h, cell) - cell * .5, b = mod(h + cell * .5, cell) - cell * .5;
+        vec2 p = abs(dot(a, a) < dot(b, b) ? a : b);
+        return max(p.x, dot(p, vec2(.5, .866)));
+      }
       void main() {
         float x = abs(vUv.x * 2. - 1.);
         float z = (1. - vUv.y) * uLength;
@@ -993,15 +1020,116 @@ export function createTacticalWarningMaterial(pattern: WarningPattern) {
           float ticks = line(fract(z * 2.) - .5,.076);
           mark = max(mark, max(ticks * step(.66,x),line(z - uProgress * uLength,.088)));
         } else if (uPattern == 3) {
-          vec2 h = vec2(x * 5., z * 2.);
-          vec2 cell = vec2(1.,1.73205);
-          vec2 a = mod(h,cell) - cell * .5, b = mod(h + cell * .5,cell) - cell * .5;
-          vec2 p = abs(dot(a,a) < dot(b,b) ? a : b);
-          float hex = max(p.x, dot(p,vec2(.5,.866)));
+          float hex = hexGrid(vec2(x * 5., z * 2.));
           mark = max(mark,line(hex - .46,.048) * step(advance,x) * .74);
         } else if (uPattern == 4) {
           danger = mix(vec3(1.35,.49,.02),danger,uProgress);
           mark = max(mark, line(x - .58,.056) * stripe);
+        } else if (uPattern == 6) {
+          // OMNI-99 P2 数据环收束预警：红白断续同心弧 + 两侧数据刻度 + 沿纵轴分段收束环
+          danger = mix(vec3(1.32, .16, .28), vec3(1.65, .78, .22), uProgress * .45);
+          float cellZ = fract(z * .26 - uProgress * 1.4) - .5;
+          float rRing = length(vec2((vUv.x - .5) * 1.85, cellZ * 2.1));
+          float targetR = mix(.88, .18, uProgress);
+          float arcSeg = step(.22, fract(atan(cellZ, vUv.x - .5) * 1.91 + uTime * .7));
+          float rings = max(line(rRing - targetR, .048), line(rRing - (targetR + .24), .032) * .72) * arcSeg;
+          float gauge = line(fract(z * 1.8) - .5, .07) * step(.74, x);
+          mark = max(mark * .55, max(rings, gauge));
+        } else if (uPattern == 7) {
+          // OMNI-99 数据环闭合实发脉冲：独立颜色与衰减通道，直接输出金红闭合环脉冲，跳过通用倒计时闪白与收束框
+          float tBurst = clamp(uProgress, 0., 1.);
+          float fade = 1. - tBurst;
+          float pulseZ = fract(z * .34 - uTime * 4.5) - .5;
+          float rPulse = length(vec2((vUv.x - .5) * 1.65, pulseZ * 1.8));
+          float ringWave = max(line(rPulse - (.24 + tBurst * .64), .095), line(rPulse - (.54 + tBurst * .42), .062));
+          float core = (1. - smoothstep(.0, .66, x)) * fade;
+          float edgeGlow = (1. - smoothstep(.18, .28, border)) * fade;
+          vec3 burstCol = mix(vec3(2.05, 1.54, .58), vec3(1.62, .16, .34), tBurst);
+          vec3 finalBurst = mix(burstCol, vec3(2.35, 2.05, 1.48), clamp(ringWave * fade, 0., 1.));
+          float alpha = clamp(max(ringWave * 1.15, max(core * .88, edgeGlow * .9)) * fade, 0., .96);
+          gl_FragColor = vec4(finalBurst, alpha);
+          return;
+        } else if (uPattern == 8) {
+          // 1-1 双盾队长 Move A（盾击）：双层工业六边形盾纹 + 向前冲击人字纹
+          danger = mix(vec3(1.38, .38, .08), danger, uProgress * .7);
+          float hex = hexGrid(vec2(x * 4.4, z * 1.85));
+          float chev = line(fract((z - x * 2.1) * .35 - uTime * 1.4) - .5, .085);
+          mark = max(mark * .65, max(line(hex - .44, .052) * .82, chev * (1. - step(.72, x))));
+        } else if (uPattern == 9) {
+          // 1-1 双盾队长 Move B（合盾冲击）：两侧闭合钢齿向赛道中轴收拢钳夹
+          danger = mix(vec3(1.48, .62, .06), vec3(1.52, .08, .12), uProgress);
+          float jaw = mix(.86, .08, uProgress);
+          float tooth = abs(fract(z * .85) - .5) * .34;
+          float clampJaw = line(x - jaw - tooth, .056);
+          float centerSeam = line(x, .04) * step(.42, fract(z * 1.2));
+          mark = max(clampJaw * 1.1, max(centerSeam * uProgress, line(x - (jaw + .16), .028) * .7));
+        } else if (uPattern == 10) {
+          // 1-2 分拣冲压车 Move A（集装箱冲压）：双工业车辙 + 斜向施工警示条纹
+          danger = mix(vec3(1.38, .54, .04), danger, uProgress * .8);
+          float tread = max(line(x - .58, .082), line(x - .28, .036)) * step(.36, fract(z * 2.4 - uTime * 3.2));
+          float diag = step(.52, fract((z * .55 + vUv.x * 2.6) - uTime * 1.1)) * step(.16, x) * .68;
+          mark = max(tread * 1.05, diag * (.45 + .55 * uProgress));
+        } else if (uPattern == 11) {
+          // 1-2 分拣冲压车 Move B（橙核冲压）：炽橙油桶爆心准星 + 双液压压轨
+          danger = mix(vec3(1.52, .68, .06), vec3(1.58, .16, .08), uProgress);
+          float railLine = line(x - .68, .052);
+          float cellZ = fract(z * .22 - uTime * .9) - .5;
+          float rad = length(vec2((vUv.x - .5) * 2.1, cellZ * 2.4));
+          float reticle = max(line(rad - mix(.74, .22, uProgress), .055), line(vUv.x - .5, .024) * step(.3, fract(z * 1.4)));
+          mark = max(railLine, reticle);
+        } else if (uPattern == 12) {
+          // 2-1 电弧清道夫 Move A（电容封道）：铜轨锯齿电流 + 同心电容波纹
+          danger = mix(vec3(.08, 1.18, 1.68), vec3(1.38, .28, .18), uProgress * .75);
+          float zig = abs(fract(z * 1.1 - uTime * 2.6) - .5) * .42;
+          float arcRail = line(x - .54 - (zig - .1), .044);
+          float pulse = line(fract(z * .32 - uProgress * 1.6) - .5, .072) * (1. - step(.68, x));
+          mark = max(arcRail * 1.05, pulse);
+        } else if (uPattern == 13) {
+          // 2-1 电弧清道夫 Move B（断路封道）：高压母线分段断口 + 双向电弧扫轨
+          danger = mix(vec3(1.22, .68, .14), vec3(.14, 1.32, 1.75), .5 + .5 * sin(uTime * 16.));
+          float bus = line(x - .72, .052) * step(.26, fract(z * .65));
+          float cutBars = line(fract(z * .95 + uTime * 1.8) - .5, .078) * step(.22, abs(vUv.x - .5));
+          mark = max(bus * 1.1, cutBars * .92);
+        } else if (uPattern == 14) {
+          // 2-2 磁轨蜘蛛母体 Move A（磁轨齐突）：六边蛛网 + 磁力收紧斜线
+          danger = mix(vec3(1.26, .12, .48), danger, uProgress * .65);
+          float web = line(hexGrid(vec2(x * 3.8, z * 1.55)) - .45, .044);
+          float strand = line(abs(vUv.x - .5) * 2. - fract(z * .38 - uProgress * 1.2), .045);
+          mark = max(web * .85, strand * .95);
+        } else if (uPattern == 15) {
+          // 2-2 磁轨蜘蛛母体 Move B（错位蜂群）：前后两道错位磁波峰，明确提示分波突进
+          danger = mix(vec3(1.42, .22, .66), vec3(1.45, .12, .16), uProgress);
+          float wave1 = line(z - uProgress * (uLength - 2.) - abs(vUv.x - .5) * 1.6, .18);
+          float wave2 = line(z - max(0., uProgress - .34) * (uLength - 2.) - abs(vUv.x - .5) * 1.6, .15);
+          float meshGrid = line(x - .64, .036) * step(.4, fract(z * 1.6));
+          mark = max(max(wave1, wave2 * .95), meshGrid);
+        } else if (uPattern == 16) {
+          // 3-1 全息双子卫士 Move A（镜像分身）：青品红错位扫描线 + 镜像断角框
+          danger = mix(vec3(.22, 1.24, 1.62), vec3(1.42, .12, .52), step(.5, fract(z * 1.4 - uTime * 2.2)));
+          float scan = line(fract(z * 1.6 - uTime * 2.8) - .5, .062) * (1. - step(.76, x));
+          float corner = step(.68, x) * step(.42, fract(z * .55));
+          mark = max(scan * .92, corner * .82);
+        } else if (uPattern == 17) {
+          // 3-1 全息双子卫士 Move B（折射伏击）：0.45 前相位折射漂移，0.45 假身落地瞬间棱镜锁死
+          float locked = step(.45, uProgress);
+          danger = mix(vec3(.65, .32, 1.65), vec3(1.52, .14, .42), locked);
+          float shift = (1. - locked) * .18 * sin(z * 1.9 + uTime * 11.);
+          float prism = line(abs((vUv.x - .5) * 2. + shift) - mix(.76, .26, uProgress), .048);
+          float splitLine = line(vUv.x - .5 + shift * .5, .032) * (locked * .9 + .35);
+          mark = max(prism * 1.05, splitLine);
+        } else if (uPattern == 18) {
+          // 3-2 镜像工程班 Move A（镜像封锁 / 预判）：虚线预测框 + 两侧工程投影标尺
+          danger = mix(vec3(1.42, .82, .12), danger, uProgress * .78);
+          frame *= step(.38, fract(z * 1.15 + x * 4.));
+          float ruler = line(fract(z * 2.2) - .5, .072) * step(.62, x);
+          float projLine = line(x - mix(.78, .22, uProgress), .036) * step(.42, fract(z * .95));
+          mark = max(ruler, projLine);
+        } else if (uPattern == 19) {
+          // 3-2 镜像工程班 Move B（实时锁道）：实线高对比锁死框 + 聚焦准星线
+          danger = vec3(1.46, .08, .16);
+          float lockRail = max(line(x - mix(.84, .18, uProgress), .052), line(vUv.x - .5, .026));
+          float sweep = line(z - uProgress * uLength, .14);
+          mark = max(lockRail * 1.05, sweep);
         } else {
           mark = max(mark, line(x - advance,.026) * step(.44,fract(z)));
         }

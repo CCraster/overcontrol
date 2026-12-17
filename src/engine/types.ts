@@ -153,7 +153,15 @@ export interface SquadFormationBreakdown {
 }
 
 export type SimEvent =
-  | { type: 'fire'; x: number; weaponId: WeaponId; isBurst?: boolean; visualKind?: ProjectileVisualKind }
+  | {
+      type: 'fire';
+      x: number;
+      weaponId: WeaponId;
+      isBurst?: boolean;
+      visualKind?: ProjectileVisualKind;
+      /** 双持微冲只读齐射奇偶（0=左枪口，1=右枪口），跨帧率与整轮提前消亡保持一致 */
+      readonly volleyParity?: 0 | 1;
+    }
   | {
       type: 'hit_enemy';
       /** 只有具备独立敌兵模型的命中才关联实体。 */
@@ -227,6 +235,7 @@ export type SimEvent =
   | { type: 'boss_shield_broken'; x: number; z: number }
   | { type: 'rail_charge'; lane: 0 | 1 }
   | { type: 'rail_fire'; lane: 0 | 1 }
+  | { type: 'omni_ring_burst'; lane: 0 | 1 }
   | { type: 'liberation' }
   | { type: 'arc_conduit_zap'; lane: 0 | 1 }
   | { type: 'breaker_cut'; x: number; z: number; lane: 0 | 1 }

@@ -295,8 +295,8 @@ export class CombatMotion {
     } else if (ev.type === 'squad_damaged') {
       const power = ev.shielded ? 0.38 : ev.feedback?.kind === 'light_loss' ? 0.56 : 1;
       this.kick('hurt', power, -(ev.feedback?.direction ?? 0));
-    } else if (ev.type === 'rail_fire') {
-      this.kick('rail', 0.7, ev.lane ? -1 : 1);
+    } else if (ev.type === 'rail_fire' || ev.type === 'omni_ring_burst') {
+      this.kick('rail', ev.type === 'omni_ring_burst' ? 0.68 : 0.7, ev.lane ? -1 : 1);
     } else if (ev.type === 'barrel_exploded' || ev.type === 'pylon_emp' || ev.type === 'boss_part_broken'
       || ev.type === 'boss_shield_broken' || ev.type === 'meta_plaque_shattered') {
       this.kick('blast', 0.78, Math.sign(playerX - ev.x));
@@ -2315,10 +2315,14 @@ export class PlayableFirstScene {
     this.scorchPool?.update(visualDt, scrollDelta);
     this.targetBrackets?.sync(snap);
     const boss = snap.boss;
-    const warning = Boolean(boss?.active && (boss.railTelegraphLane != null ||
+    if (boss?.bossKind === 'omni99' && boss.masterSwitch?.active) {
+      this.fx?.clearOmniRingBurstFx();
+    }
+    const bossCombatActive = Boolean(boss?.active && typeof boss.phase === 'number');
+    const warning = Boolean(bossCombatActive && (boss!.railTelegraphLane != null ||
+      boss!.ringAttack?.phase === 'charging' ||
       snap.arcConduits.some(c => c.state === 'warning') || snap.stormZones.some(z => !z.struck) ||
-      snap.ballLightnings.length || (boss.eliteState?.variant === 'elite_1_2_crusher_rig' &&
-        boss.eliteState.telegraphProgress != null)));
+      snap.ballLightnings.length || boss!.eliteState?.telegraphProgress != null));
     this.fx?.update(visualDt, snap.projectiles, this.camera.position, warning);
   }
 

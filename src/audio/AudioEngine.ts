@@ -2458,9 +2458,20 @@ export class AudioEngine {
     this.startVoiceAudioPlayback(lineId, tier, token, 0, true);
   }
 
-  /** 战损与收获合成音共用音效总线，按音频时钟安排各声部的起音。 */
+  /** 战损、收获与 OMNI 数据环脉冲合成音共用音效总线，按音频时钟安排各声部的起音。 */
   private playSynthesizedCue(
-    kind: 'shield' | 'light' | 'heavy' | 'mech_down' | 'estop' | 'heartbeat' | 'impact' | 'gold' | 'mul' | 'relic',
+    kind:
+      | 'shield'
+      | 'light'
+      | 'heavy'
+      | 'mech_down'
+      | 'estop'
+      | 'heartbeat'
+      | 'impact'
+      | 'gold'
+      | 'mul'
+      | 'relic'
+      | 'omni_ring',
   ): void {
     if (this.disposed || this.inactive || this.isPageHidden() || this.systemInterrupted || !this.outputConnected || this.settings.sfxVolume <= 0.01) return;
     if (!this.ctx || !this.sfxBus || this.ctx.state !== 'running') return;
@@ -2542,6 +2553,11 @@ export class AudioEngine {
       triggerTone('sawtooth', 165, 42, 0.24, 0.42);
       triggerTone('sine', 115, 36, 0.28, 0.38);
       triggerTone('square', 520, 310, 0.11, 0.14, 0.03);
+    } else if (kind === 'omni_ring') {
+      // OMNI 数据环闭合脉冲：高频晶格谐波收束 + 金属环锁响 + 低频闭合冲击（区别于 ROUTE 工业重轨炮）
+      triggerTone('sine', 1320, 420, 0.22, 0.24);
+      triggerTone('triangle', 880, 260, 0.28, 0.22, 0.02);
+      triggerTone('sine', 160, 48, 0.3, 0.34, 0.01);
     } else if (kind === 'mech_down') {
       // 机械伺服掉电下行长啸 + 重甲剥离闷响
       triggerTone('sawtooth', 440, 68, 0.38, 0.36);
@@ -2735,6 +2751,9 @@ export class AudioEngine {
       } else if (ev.type === 'rail_fire') {
         this.playRailFire();
         this.vibrate([26, 14, 34]);
+      } else if (ev.type === 'omni_ring_burst') {
+        this.playSynthesizedCue('omni_ring');
+        this.vibrate([22, 12, 30]);
       } else if (ev.type === 'liberation') {
         this.playLiberation();
         this.vibrate([24, 24, 60]);

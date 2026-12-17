@@ -10,7 +10,16 @@ function unsafeForBanter(s: M1Snapshot) {
   const b = s.boss;
   return s.status !== 'playing' || s.troopCount <= 3 || s.damageFlash > 0 || s.bossAlarm > 0 ||
     s.stageFormat.activeAlert || s.hotfixBanner || s.eventBanner?.tone === 'red' ||
-    (b && (typeof b.phase !== 'number' || b.railTelegraphLane !== null || b.masterSwitch?.active || b.metaPlaque?.active)) ||
+    (b && (
+      typeof b.phase !== 'number' ||
+      (b.active && (
+        b.railTelegraphLane !== null ||
+        b.ringAttack?.phase === 'charging' ||
+        b.eliteState?.telegraphProgress != null
+      )) ||
+      b.masterSwitch?.active ||
+      b.metaPlaque?.active
+    )) ||
     s.arcConduits.some(c => c.state === 'warning' || c.state === 'active') ||
     s.stormZones.some(zone => !zone.struck) ||
     s.enemies.some(e => e.sniperTargetLane !== null && e.sniperLockProgress > 0) ||
@@ -120,6 +129,7 @@ export class VoiceDirector {
           break;
         case 'segment_clear':
         case 'rail_charge':
+        case 'omni_ring_burst':
         case 'boss_phase':
         case 'boss_entry':
           this.quietUntil = now + 2;

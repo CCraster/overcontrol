@@ -27,6 +27,14 @@ export interface DataRing {
   weakNodeX: number;
   hitFlash: number;
 }
+/** OMNI v9.9 二阶段数据环独立封道攻击状态：生命周期独立于单枚数据环破碎，与 ROUTE-01 轨道炮彻底解耦。 */
+export interface OmniRingAttack {
+  lane: 0 | 1;
+  progress: number;
+  phase: 'charging' | 'burst';
+  /** burst 阶段收束脉冲余辉（1 -> 0），供地面收束演出与 HUD 静音状态消费。 */
+  burstFlash?: number;
+}
 export interface MasterSwitch {
   phase: 'await_exit' | 'await_displacement' | 'ready_center' | 'pulling' | 'pulled';
   lastExtremeX: number;
@@ -119,8 +127,20 @@ export function hitOmni(b: M1BossState, p: M1Projectile, damage: number, arena: 
       Math.abs(p.x - plaque.sealX) > 0.92
     )
       return;
+    const beforePlaqueHp = plaque.hp;
     plaque.hp = Math.max(0, plaque.hp - damage);
-    b.hitFlash = 1;
+    const appliedPlaque = beforePlaqueHp - plaque.hp;
+    if (appliedPlaque > 0) {
+      b.hitFlash = 1;
+      arena.api.emit({
+        type: 'hit_enemy',
+        x: plaque.sealX,
+        z: b.z + 1.8,
+        damage: appliedPlaque,
+        crit: true,
+        visualKind: p.visualKind,
+      });
+    }
     if (plaque.hp > 0) return;
     plaque.active = false;
     b.attackTimer = 1.5;
@@ -149,9 +169,22 @@ export function hitOmni(b: M1BossState, p: M1Projectile, damage: number, arena: 
   const delta = Math.abs(p.x - nodeX);
   // M4 四环角度缺口决策：追踪旋转脆弱节点打出全额精准伤害，盲射护甲侧仅 0.68x
   const angleMult = delta <= 0.98 ? 1.0 : delta <= 1.32 ? 0.84 : 0.68;
+  const beforeRingHp = ring.hp;
   ring.hp = Math.max(0, ring.hp - damage * angleMult);
+  const appliedRing = beforeRingHp - ring.hp;
   ring.hitFlash = angleMult >= 0.99 ? 1 : 0.45;
   b.hitFlash = angleMult >= 0.99 ? 1 : 0.45;
+  if (appliedRing > 0) {
+    arena.api.emit({
+      type: 'hit_enemy',
+      x: p.x,
+      z: b.z + 0.65,
+      damage: appliedRing,
+      crit: angleMult >= 0.99,
+      shielded: angleMult < 0.8,
+      visualKind: p.visualKind,
+    });
+  }
   if (ring.hp === 0) {
     ring.broken = true;
     b.hp = Math.max(1, b.hp - b.maxHp * 0.16);
@@ -160,7 +193,7 @@ export function hitOmni(b: M1BossState, p: M1Projectile, damage: number, arena: 
   }
 }
 
-// 牌匾破碎后，数据环旋转暴露脆弱角度缺口并每次封锁一侧；总闸打开即撤销预警和后续射击。
+// 牌匾破碎后，数据环旋转暴露脆弱角度缺口并由独立 ringAttack 驱动封道收束；总闸打开即撤销攻击和余辉。
 export function stepRings(b: M1BossState, x: number, dt: number, arena: Arena, warningScale: number) {
   if (!b.dataRings?.length || b.masterSwitch) return;
   for (const r of b.dataRings) {
@@ -170,22 +203,26 @@ export function stepRings(b: M1BossState, x: number, dt: number, arena: Arena, w
     r.angle = (r.angle + dt * (0.9 + r.index * 0.18) * dir) % (Math.PI * 2);
     r.weakNodeX = Math.cos(r.angle) * 1.45;
   }
-  if (b.railTelegraphLane === null) {
+  if (b.ringAttack?.phase === 'burst') {
+    const nextFlash = Math.max(0, (b.ringAttack.burstFlash ?? 0) - dt * 3.5);
+    if (nextFlash <= 0) {
+      b.ringAttack = undefined;
+    } else {
+      b.ringAttack.burstFlash = nextFlash;
+    }
+  }
+  if (!b.ringAttack || b.ringAttack.phase !== 'charging') {
     b.attackTimer -= dt;
     if (b.attackTimer <= 0) {
-      b.railTelegraphLane = laneOf(x);
-      b.railTelegraphProgress = 0;
+      b.ringAttack = { lane: laneOf(x), progress: 0, phase: 'charging', burstFlash: 0 };
     }
     return;
   }
-  b.railTelegraphProgress += dt / (1.2 * warningScale);
-  if (b.railTelegraphProgress < 1) return;
-  const lane = b.railTelegraphLane;
-  b.railTelegraphLane = null;
-  b.railTelegraphProgress = 0;
-  b.railBeamLane = lane;
-  b.railBeamFlash = 1;
-  arena.api.emit({ type: 'rail_fire', lane });
+  b.ringAttack.progress += dt / (1.2 * warningScale);
+  if (b.ringAttack.progress < 1) return;
+  const lane = b.ringAttack.lane;
+  b.ringAttack = { lane, progress: 1, phase: 'burst', burstFlash: 1 };
+  arena.api.emit({ type: 'omni_ring_burst', lane });
   if (isPlayerInLaneHazard(x, lane)) arena.api.hurt(8, 'boss_omni_ring', b.bossInstanceId);
   else arena.api.dodge();
   b.attackTimer = 2.2;
@@ -193,6 +230,7 @@ export function stepRings(b: M1BossState, x: number, dt: number, arena: Arena, w
 
 export function openSwitch(b: M1BossState, x: number, arena: Arena) {
   b.phase = 3;
+  b.ringAttack = undefined;
   b.railTelegraphLane = null;
   b.railTelegraphProgress = 0;
   b.railBeamLane = null;

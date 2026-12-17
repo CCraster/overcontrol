@@ -4,10 +4,18 @@ import type { ProjectileVisualKind } from '../engine/combatFeedback';
 import { getLaneHazardBounds, PLAYER_Z, type M1Projectile } from '../engine/m1Prototype';
 import type { SimEvent } from '../engine/types';
 import type { V2Materials } from './v2Models';
+import {
+  computeMissileTailWorldPos,
+  computeProjectileVisualPose,
+  createWeaponProjectileGeometries,
+  getWeaponHitThrottleMs,
+  getWeaponMuzzleSpec,
+} from './weaponVisuals';
 
 interface Spark {
   active: boolean;
   star?: boolean;
+  sourceTag?: 'omni_ring';
   pos: THREE.Vector3;
   vel: THREE.Vector3;
   life: number;
@@ -30,6 +38,7 @@ interface Shard {
 interface Flash {
   presented: boolean;
   active: boolean;
+  sourceTag?: 'omni_ring';
   pos: THREE.Vector3;
   life: number;
   maxLife: number;
@@ -52,6 +61,7 @@ interface ComicPuff {
 interface Shockwave {
   active: boolean;
   priority?: boolean;
+  sourceTag?: 'omni_ring';
   mesh: THREE.Mesh;
   life: number;
   maxLife: number;
@@ -175,10 +185,16 @@ export class V2PlayableFxSystem {
 
   private disposables: Array<{ dispose: () => void }> = [];
   private seed = 77404;
+  private elapsedTime = 0;
+  /** 按武器视觉身份独立计数的齐射序号，防止机甲/滑步开火事件干扰枪口节拍。 */
+  private readonly weaponVolleySeq = new Map<ProjectileVisualKind, number>();
+  private dualPulseHitSeq = 0;
+  private readonly lastWeaponHitTime = new Map<string, number>();
 
   private readonly tmpM = new THREE.Matrix4();
   private readonly tmpP = new THREE.Vector3();
   private readonly tmpV = new THREE.Vector3();
+  private readonly tmpTail = new THREE.Vector3();
   private readonly tmpQ = new THREE.Quaternion();
   private readonly tmpE = new THREE.Euler();
   private readonly tmpS = new THREE.Vector3();
@@ -194,9 +210,10 @@ export class V2PlayableFxSystem {
     comicPuffTex: THREE.Texture,
     comicShockwaveTex: THREE.Texture,
   ) {
-    // 1) 工业铆钉枪（rivet）：实心钢青工业短铆钉，硬直扎入感
-    const cyanGeo = new THREE.CylinderGeometry(0.052, 0.088, 0.96, 6);
-    cyanGeo.rotateX(Math.PI / 2);
+    const weaponGeos = createWeaponProjectileGeometries();
+
+    // 1) 工业铆钉枪（rivet）：复合六棱钢钉 + 宽钉帽，硬直扎入感
+    const cyanGeo = weaponGeos.rivet;
     const cyanMat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(0.42, 1.85, 2.38),
       transparent: true,
@@ -208,8 +225,8 @@ export class V2PlayableFxSystem {
     this.cyanBolts = new THREE.InstancedMesh(cyanGeo, cyanMat, 72);
     this.cyanBolts.frustumCulled = false;
 
-    // 2) 双持手台微冲（dual_pulse）：纤长高锐电青双脉冲针，交替节奏鲜明
-    const pulseGeo = new THREE.BoxGeometry(0.108, 0.108, 1.56);
+    // 2) 双持手台微冲（dual_pulse）：双束纤利电青脉冲针，左右交替节奏鲜明
+    const pulseGeo = weaponGeos.dualPulse;
     const pulseMat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(0.24, 2.55, 2.75),
       transparent: true,
@@ -221,8 +238,8 @@ export class V2PlayableFxSystem {
     this.pulseBolts = new THREE.InstancedMesh(pulseGeo, pulseMat, 72);
     this.pulseBolts.frustumCulled = false;
 
-    // 3) 高压电弧线圈（arc_coil）：紧凑紫青电核 + 必带实时折线闪电尾迹
-    const arcOrbGeo = new THREE.OctahedronGeometry(0.165, 0);
+    // 3) 高压电弧线圈（arc_coil）：八面体电核 + 缠绕等离子环 + 折线闪电尾迹
+    const arcOrbGeo = weaponGeos.arcCoil;
     const arcOrbMat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(0.85, 1.72, 3.0),
       transparent: true,
@@ -234,8 +251,8 @@ export class V2PlayableFxSystem {
     this.arcOrbs = new THREE.InstancedMesh(arcOrbGeo, arcOrbMat, 40);
     this.arcOrbs.frustumCulled = false;
 
-    // 4) 过载加特林（overload_gatling）：超密集高频炽金曳光弹雨
-    const gatlingGeo = new THREE.BoxGeometry(0.104, 0.104, 1.95);
+    // 4) 过载加特林（overload_gatling）：分段炽金长曳光弹 + 尾焰锥，连成连续弹流
+    const gatlingGeo = weaponGeos.overloadGatling;
     const gatlingMat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(2.9, 1.98, 0.36),
       transparent: true,
@@ -273,9 +290,8 @@ export class V2PlayableFxSystem {
     this.mechBolts = new THREE.InstancedMesh(mechGeo, mechMat, 24);
     this.mechBolts.frustumCulled = false;
 
-    // 5) 老周「追踪微导弹」：粗亮金白弹体 + 炽橙尾焰
-    const missileGeo = new THREE.CylinderGeometry(0.055, 0.115, 1.42, 8);
-    missileGeo.rotateX(Math.PI / 2);
+    // 5) 老周「追踪微导弹」：尖头火箭弹体 + 十字尾翼 + 炽橙尾焰
+    const missileGeo = weaponGeos.microMissile;
     const missileMat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(2.75, 1.92, 0.55),
       transparent: true,
@@ -303,10 +319,8 @@ export class V2PlayableFxSystem {
     this.waveBlades = new THREE.InstancedMesh(waveGeo, waveMat, 12);
     this.waveBlades.frustumCulled = false;
 
-    // 6) 声波主炮（sonic_cannon）：宽幅紫红分层声波波前 + 必带共振涟漪环，一眼区别于阿驰电青月刃！
-    const sonicGeo = new THREE.TorusGeometry(1.52, 0.115, 6, 20, Math.PI * 0.88);
-    sonicGeo.rotateX(Math.PI / 2);
-    sonicGeo.rotateY(-Math.PI * 0.94);
+    // 6) 声波主炮（sonic_cannon）：双层宽幅品红共振波前 + 共振涟漪环，一眼区别于阿驰电青月刃！
+    const sonicGeo = weaponGeos.sonicCannon;
     const sonicMat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(2.72, 0.34, 2.55),
       transparent: true,
@@ -319,9 +333,8 @@ export class V2PlayableFxSystem {
     this.sonicWaves = new THREE.InstancedMesh(sonicGeo, sonicMat, 16);
     this.sonicWaves.frustumCulled = false;
 
-    // 7) 破门霰弹（breach_shotgun）：宽大扇形猩红橙重型独头弹头
-    const shotgunGeo = new THREE.ConeGeometry(0.118, 0.86, 5);
-    shotgunGeo.rotateX(Math.PI / 2);
+    // 7) 破门霰弹（breach_shotgun）：宽厚楔形猩红橙穿甲独头弹头
+    const shotgunGeo = weaponGeos.breachShotgun;
     const shotgunMat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(2.95, 0.76, 0.22),
       transparent: true,
@@ -588,6 +601,44 @@ export class V2PlayableFxSystem {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   }
 
+  /** 定向火花喷射：用于铆钉反弹碎屑、双持微冲斜切光痕、加特林沿射向灼焰与霰弹横向碎甲扇面。 */
+  private spawnDirectionalSparks(
+    x: number,
+    y: number,
+    z: number,
+    count: number,
+    r: number,
+    g: number,
+    b: number,
+    baseVx: number,
+    baseVy: number,
+    baseVz: number,
+    spreadX: number,
+    spreadY: number,
+    spreadZ: number,
+    scaleMult = 1.0,
+    lifeMult = 1.0,
+  ): void {
+    for (let i = 0; i < count; i += 1) {
+      const s = this.sparks.find((p) => !p.active);
+      if (!s) break;
+      s.active = true;
+      s.star = false;
+      s.sourceTag = undefined;
+      s.pos.set(x, y, z);
+      s.vel.set(
+        baseVx + (this.rand() - 0.5) * 2 * spreadX,
+        baseVy + (this.rand() - 0.5) * 2 * spreadY,
+        baseVz + (this.rand() - 0.5) * 2 * spreadZ,
+      );
+      s.life = 0;
+      s.maxLife = (0.075 + this.rand() * 0.085) * lifeMult;
+      s.scale = (0.68 + this.rand() * 0.58) * scaleMult;
+      const jitter = 0.88 + this.rand() * 0.24;
+      s.color.setRGB(r * jitter, g * jitter, b * jitter);
+    }
+  }
+
   private spawnColoredSparks(
     x: number,
     y: number,
@@ -598,6 +649,7 @@ export class V2PlayableFxSystem {
     b: number,
     speedMult = 1.0,
     scaleMult = 1.0,
+    sourceTag?: 'omni_ring',
   ): void {
     for (let i = 0; i < count; i += 1) {
       const s = this.sparks.find((p) => !p.active);
@@ -606,6 +658,7 @@ export class V2PlayableFxSystem {
       const spd = (2.6 + this.rand() * 6.8) * speedMult;
       s.active = true;
       s.star = false;
+      s.sourceTag = sourceTag;
       s.pos.set(x, y, z);
       s.vel.set(Math.cos(a) * spd, (2.0 + this.rand() * 5.2) * speedMult, Math.sin(a) * spd + 1.8);
       s.life = 0;
@@ -624,6 +677,7 @@ export class V2PlayableFxSystem {
       const speed = 2.6 + this.rand() * 2.4;
       s.active = true;
       s.star = star;
+      s.sourceTag = undefined;
       s.pos.set(x + Math.cos(a) * 0.45, 0.74, PLAYER_Z + Math.sin(a) * 0.38);
       s.vel.set(Math.cos(a) * speed, 5.4 + this.rand() * 3.6, Math.sin(a) * speed * 0.65);
       s.life = 0;
@@ -642,6 +696,7 @@ export class V2PlayableFxSystem {
       const spd = (2.8 + this.rand() * 7.2) * speedMult;
       s.active = true;
       s.star = false;
+      s.sourceTag = undefined;
       s.pos.set(x, y, z);
       s.vel.set(Math.cos(a) * spd, (2.2 + this.rand() * 5.6) * speedMult, Math.sin(a) * spd + 2.0);
       s.life = 0;
@@ -671,10 +726,21 @@ export class V2PlayableFxSystem {
     }
   }
 
-  private spawnFlash(x: number, y: number, z: number, maxScale: number, maxLife: number, r: number, g: number, b: number): void {
+  private spawnFlash(
+    x: number,
+    y: number,
+    z: number,
+    maxScale: number,
+    maxLife: number,
+    r: number,
+    g: number,
+    b: number,
+    sourceTag?: 'omni_ring',
+  ): void {
     const f = this.flashes.find((p) => !p.active);
     if (!f) return;
     f.active = true;
+    f.sourceTag = sourceTag;
     f.pos.set(x, y, z);
     f.life = 0;
     f.presented = false;
@@ -710,12 +776,20 @@ export class V2PlayableFxSystem {
     }
   }
 
-  private spawnShockwave(x: number, z: number, colorHex: string, maxRadius: number, priority = false): void {
+  private spawnShockwave(
+    x: number,
+    z: number,
+    colorHex: string,
+    maxRadius: number,
+    priority = false,
+    sourceTag?: 'omni_ring',
+  ): void {
     // 同帧炮台、机甲晋升也会发波纹。优先替换普通波纹，再替换最早出现的收获波纹。
     const sw = this.shockwaves.find(s => !s.active) ?? this.shockwaves.reduce((a, b) =>
       a.priority !== b.priority ? (a.priority ? b : a) : (a.life >= b.life ? a : b));
     if (sw.active && sw.priority && !priority) return;
     sw.priority = priority;
+    sw.sourceTag = sourceTag;
     sw.active = true;
     sw.life = 0;
     sw.maxLife = 0.38;
@@ -822,21 +896,35 @@ export class V2PlayableFxSystem {
         relaySource = ev;
       }
       if (ev.type === 'fire') {
-        const vk = ev.visualKind;
-        if (vk === 'sonic_cannon') {
-          this.spawnFlash(ev.x, 1.32, 0.85, 1.05, 0.08, 2.4, 0.42, 2.35);
-        } else if (vk === 'arc_coil') {
-          this.spawnFlash(ev.x + 0.14, 1.36, 0.9, 0.68, 0.06, 0.85, 1.75, 2.8);
-        } else if (vk === 'overload_gatling') {
-          this.spawnFlash(ev.x + 0.16, 1.36, 0.92, 0.58, 0.048, 2.6, 1.85, 0.42);
-        } else if (vk === 'breach_shotgun' || vk === 'mech_flak') {
-          this.spawnFlash(ev.x + 0.18, 1.38, 0.9, ev.isBurst ? 1.1 : 0.82, 0.072, 2.75, 0.95, 0.28);
-        } else if (vk === 'micro_missile') {
-          this.spawnFlash(ev.x, 1.5, 0.92, 0.95, 0.08, 2.65, 1.65, 0.45);
-        } else if (vk === 'dual_pulse') {
-          this.spawnFlash(ev.x + 0.22, 1.36, 0.94, 0.52, 0.05, 0.3, 2.35, 2.6);
-        } else {
-          this.spawnFlash(ev.x + 0.2, 1.36, 0.95, ev.isBurst ? 1.05 : 0.52, 0.055, 0.55, 1.85, 2.35);
+        const vk: ProjectileVisualKind = ev.visualKind ?? 'rivet';
+        const seq = this.weaponVolleySeq.get(vk) ?? 0;
+        this.weaponVolleySeq.set(vk, seq + 1);
+        const muzzleSeq = vk === 'dual_pulse' && ev.volleyParity !== undefined ? ev.volleyParity : seq;
+        const muzzle = getWeaponMuzzleSpec(vk, muzzleSeq, Boolean(ev.isBurst));
+        const mx = ev.x + muzzle.offsetX;
+        const [mr, mg, mb] = muzzle.color;
+        this.spawnFlash(mx, muzzle.offsetY, muzzle.offsetZ, muzzle.flashScale, muzzle.flashLife, mr, mg, mb);
+        if (muzzle.sparkCount > 0) {
+          this.spawnDirectionalSparks(
+            mx,
+            muzzle.offsetY,
+            muzzle.offsetZ - 0.12,
+            muzzle.sparkCount,
+            mr,
+            mg,
+            mb,
+            0,
+            0.8,
+            -3.8,
+            muzzle.sparkSpread * 2.2,
+            0.9,
+            1.6,
+            0.72,
+            0.72,
+          );
+        }
+        if (muzzle.puffCount > 0) {
+          this.spawnComicPuffs(mx, muzzle.offsetY - 0.04, muzzle.offsetZ + 0.06, muzzle.puffCount, 0.44, muzzle.puffColor, 1.1);
         }
       } else if (ev.type === 'gate_entered' && ev.positive) {
         const x = playerX ?? ev.x;
@@ -954,28 +1042,66 @@ export class V2PlayableFxSystem {
           this.spawnSparks(ev.x, 0.95, ev.z, 6, 0.0, 1.12);
           this.spawnFlash(ev.x, 0.95, ev.z + 0.2, 0.78, 0.07, 2.4, 0.35, 0.45);
         } else {
-          // 普攻视觉降噪：非暴击仅发 2 颗武器专属材质火星，保留门数字与敌群轮廓清晰；暴击叠加独立星爆
+          // 七武器专属命中演出：仅对高频非暴击普攻记录限频，暴击/低频武器零写入且按敌人 ID 与 (x,z) 位置严格隔离键空间
           const vk = ev.visualKind;
-          const cnt = ev.crit ? 6 : 2;
-          const spd = ev.crit ? 1.1 : 0.72;
-          const sc = ev.crit ? 0.95 : 0.68;
-          if (vk === 'arc_coil') {
-            this.spawnColoredSparks(ev.x, 0.78, ev.z, cnt, 0.82, 1.75, 2.95, spd, sc);
-          } else if (vk === 'sonic_cannon') {
-            this.spawnColoredSparks(ev.x, 0.82, ev.z, cnt, 2.65, 0.38, 2.45, spd, sc);
-            if (ev.crit) this.spawnShockwave(ev.x, ev.z, '#e84aff', 2.2);
-          } else if (vk === 'breach_shotgun' || vk === 'mech_flak' || vk === 'micro_missile') {
-            this.spawnColoredSparks(ev.x, 0.78, ev.z, cnt + (vk === 'micro_missile' ? 2 : 0), 2.85, 0.92, 0.26, spd * 1.1, sc);
-          } else if (vk === 'overload_gatling') {
-            this.spawnColoredSparks(ev.x, 0.75, ev.z, cnt, 2.75, 1.95, 0.38, spd, sc * 0.92);
-          } else if (vk === 'dual_pulse') {
-            this.spawnColoredSparks(ev.x, 0.75, ev.z, cnt, 0.28, 2.45, 2.7, spd, sc);
-          } else {
-            this.spawnColoredSparks(ev.x, 0.75, ev.z, cnt, 0.68, 1.82, 2.25, spd, sc);
+          const throttleMs = ev.crit ? 0 : getWeaponHitThrottleMs(vk);
+          if (throttleMs > 0) {
+            const throttleKey =
+              ev.enemyId !== undefined
+                ? `${vk ?? 'rivet'}:e:${ev.enemyId}`
+                : `${vk ?? 'rivet'}:p:${Math.round(ev.x * 2)}:${Math.round(ev.z)}`;
+            const lastHitSec = this.lastWeaponHitTime.get(throttleKey) ?? -Infinity;
+            if ((this.elapsedTime - lastHitSec) * 1000 < throttleMs) {
+              continue;
+            }
+            this.lastWeaponHitTime.delete(throttleKey);
+            this.lastWeaponHitTime.set(throttleKey, this.elapsedTime);
+            if (this.lastWeaponHitTime.size > 48) {
+              for (const [k, t] of this.lastWeaponHitTime) {
+                if ((this.elapsedTime - t) * 1000 >= 50) this.lastWeaponHitTime.delete(k);
+              }
+              while (this.lastWeaponHitTime.size > 48) {
+                const oldestKey = this.lastWeaponHitTime.keys().next().value;
+                if (oldestKey === undefined) break;
+                this.lastWeaponHitTime.delete(oldestKey);
+              }
+            }
           }
-          if (!ev.crit) this.spawnFlash(ev.x, 0.82, ev.z + 0.14, heavy ? 0.74 : 0.38, 0.05, 2.5, 1.8, 0.65);
-          if (ev.crit) {
-            this.spawnFlash(ev.x, 0.95, ev.z + 0.2, 0.86, 0.065, 2.45, 1.95, 0.42);
+          const cnt = ev.crit ? 6 : 2;
+          const spd = ev.crit ? 1.12 : 0.78;
+          const sc = ev.crit ? 0.98 : 0.72;
+          if (vk === 'arc_coil') {
+            // 高压电弧：蓝紫电击分叉跳闪火花
+            this.spawnColoredSparks(ev.x, 0.8, ev.z, cnt + 1, 0.82, 1.78, 3.0, spd * 1.18, sc * 1.06);
+            this.spawnFlash(ev.x, 0.88, ev.z + 0.16, ev.crit ? 0.96 : 0.52, 0.06, 0.85, 1.8, 2.95);
+          } else if (vk === 'sonic_cannon') {
+            // 失真声波炮：品红局部波纹 + 命中共振冲击环
+            this.spawnDirectionalSparks(ev.x, 0.84, ev.z, cnt + 1, 2.68, 0.36, 2.5, 0, 1.4, 0.4, 5.2, 1.8, 1.6, sc * 1.05, 1.1);
+            this.spawnShockwave(ev.x, ev.z, '#e84aff', ev.crit ? 2.6 : 1.75);
+            this.spawnFlash(ev.x, 0.88, ev.z + 0.18, ev.crit ? 1.02 : 0.62, 0.072, 2.65, 0.42, 2.5);
+          } else if (vk === 'breach_shotgun' || vk === 'mech_flak') {
+            // 穿甲重霰弹：宽幅横向碎甲扇面 + 暴击时碎甲片爆裂
+            this.spawnDirectionalSparks(ev.x, 0.78, ev.z, cnt + 2, 2.9, 0.86, 0.24, 0, 2.2, 2.6, 7.6, 2.0, 2.2, sc * 1.1, 1.05);
+            if (ev.crit) this.spawnShards(this.whiteShards, ev.x, 0.84, ev.z, 3, 1.05);
+            this.spawnFlash(ev.x, 0.88, ev.z + 0.18, ev.crit ? 1.04 : 0.66, 0.068, 2.85, 1.02, 0.28);
+          } else if (vk === 'micro_missile') {
+            // 追踪微导弹：集中橙金爆心 + 外扩火花 + 小型爆烟团
+            this.spawnColoredSparks(ev.x, 0.82, ev.z, cnt + 3, 2.85, 1.32, 0.32, spd * 1.24, sc * 1.12);
+            this.spawnComicPuffs(ev.x, 0.72, ev.z + 0.1, 1, ev.crit ? 0.78 : 0.54, '#ffe4be', 1.6);
+            this.spawnFlash(ev.x, 0.92, ev.z + 0.2, ev.crit ? 1.18 : 0.78, 0.082, 2.8, 1.62, 0.38);
+          } else if (vk === 'overload_gatling') {
+            // 过载加特林：沿射击方向喷出橙金灼热火星 + 紧致灼热点
+            this.spawnDirectionalSparks(ev.x, 0.76, ev.z, cnt, 2.82, 1.98, 0.36, 0, 1.6, -4.4, 2.4, 1.8, 2.6, sc * 0.92, 0.85);
+            this.spawnFlash(ev.x, 0.82, ev.z + 0.14, ev.crit ? 0.78 : 0.42, 0.045, 2.85, 2.05, 0.42);
+          } else if (vk === 'dual_pulse') {
+            // 双持微冲：独立命中斜切计数器，方向相反的两片电青斜切光痕不受其他武器开火干扰
+            const slashDir = (this.dualPulseHitSeq++) % 2 === 0 ? 1 : -1;
+            this.spawnDirectionalSparks(ev.x, 0.78, ev.z, cnt, 0.24, 2.52, 2.8, slashDir * 4.8, 2.8, 1.2, 1.4, 1.2, 1.0, sc * 0.96, 0.72);
+            this.spawnFlash(ev.x, 0.84, ev.z + 0.14, ev.crit ? 0.82 : 0.44, 0.048, 0.32, 2.5, 2.8);
+          } else {
+            // 工业铆钉枪：十字铆接钢火花 + 沿反方向弹出的金属碎屑
+            this.spawnDirectionalSparks(ev.x, 0.76, ev.z, cnt + 1, 0.72, 1.92, 2.38, 0, 3.2, 4.2, 3.6, 2.0, 1.8, sc, 0.95);
+            this.spawnFlash(ev.x, 0.84, ev.z + 0.16, ev.crit ? 0.86 : heavy ? 0.72 : 0.42, ev.crit ? 0.065 : 0.052, 0.88, 2.08, 2.55);
           }
         }
       } else if (ev.type === 'kill_enemy') {
@@ -1013,6 +1139,16 @@ export class V2PlayableFxSystem {
         const rx = getLaneHazardBounds(ev.lane).centerX;
         this.spawnSparks(rx, 0.65, -4, 24, 0.05, 1.5);
         this.spawnFlash(rx, 1.35, -10.5, 3.2, 0.18, 2.8, 0.35, 0.42);
+      } else if (ev.type === 'omni_ring_burst') {
+        impactPunch = Math.max(impactPunch, 0.88);
+        const rx = getLaneHazardBounds(ev.lane).centerX;
+        this.spawnShockwave(rx, -4.5, '#ff4878', 5.2, false, 'omni_ring');
+        this.spawnShockwave(rx, -9.2, '#ffd25a', 4.4, false, 'omni_ring');
+        this.spawnColoredSparks(rx, 0.85, -5.5, 22, 2.75, 0.45, 0.72, 1.35, 1.25, 'omni_ring');
+        this.spawnFlash(rx, 1.25, -9.5, 3.0, 0.16, 2.8, 1.85, 0.75, 'omni_ring');
+      } else if (ev.type === 'boss_phase' && ev.phase === 3) {
+        // OMNI 四环全破进入总闸（phase 3）时定向回收残余数据环脉冲特效，完整保留末环破碎的金色冲击波与碎屑
+        this.clearOmniRingBurstFx();
       } else if (ev.type === 'liberation') {
         impactPunch = Math.max(impactPunch, 1.0);
         this.spawnSparks(0, 2.4, -12, 46, 0.25, 1.85);
@@ -1093,9 +1229,36 @@ export class V2PlayableFxSystem {
     }
   }
 
+  /** 定向回收 OMNI 数据环实发脉冲残留特效（不影响末环破碎、解放暖阳等其他特效）。 */
+  clearOmniRingBurstFx(): void {
+    for (const s of this.sparks) {
+      if (s.active && s.sourceTag === 'omni_ring') {
+        s.active = false;
+        s.sourceTag = undefined;
+      }
+    }
+    for (const f of this.flashes) {
+      if (f.active && f.sourceTag === 'omni_ring') {
+        f.active = false;
+        f.sourceTag = undefined;
+      }
+    }
+    for (const sw of this.shockwaves) {
+      if (sw.active && sw.sourceTag === 'omni_ring') {
+        sw.active = false;
+        sw.sourceTag = undefined;
+        sw.mesh.visible = false;
+      }
+    }
+  }
+
   reset(): void {
     this.enemyHits.clear();
     this.killWindow = this.wordLife = 0;
+    this.elapsedTime = 0;
+    this.weaponVolleySeq.clear();
+    this.dualPulseHitSeq = 0;
+    this.lastWeaponHitTime.clear();
     if (this.word) this.word.visible = false;
     this.word = null;
     for (const s of this.sparks) s.active = false;
@@ -1133,6 +1296,7 @@ export class V2PlayableFxSystem {
   }
 
   update(dt: number, projectiles: readonly M1Projectile[], cameraPos: THREE.Vector3, bossWarning = false): void {
+    this.elapsedTime += dt;
     // 普通弹道用加色材质模拟自发光。保留敌方预警、机甲重击与反制弹的原始亮度。
     const visibility = bossWarning ? THREE.MathUtils.damp(this.shotVisibility, .44, 24, dt) : 1;
     if (visibility !== this.shotVisibility) {
@@ -1159,28 +1323,18 @@ export class V2PlayableFxSystem {
     let sonicRingCount = 0;
     this.arcTrails.visible = false;
     this.sonicRings.visible = false;
+
     for (const p of projectiles) {
       const vk = this.resolveVisualKind(p);
-      this.tmpP.set(p.x, p.y, p.z);
-      this.tmpV.set(p.vx, 0, p.vz).normalize();
-      this.tmpQ.setFromUnitVectors(this.zAxis, this.tmpV);
-      if (vk === 'dash_bolt') {
-        this.tmpS.set(1.32, 1.22, 1.42);
-      } else if (vk === 'dual_pulse') {
-        // 成对交错脉冲节奏：奇偶弹体微差拉长，视觉更有双枪交替节拍
-        const alt = p.id % 2 === 0 ? 1.08 : 0.92;
-        this.tmpS.set(1.0, 1.0, alt);
-      } else if (vk === 'arc_coil') {
-        const pulse = 0.92 + Math.sin(p.life * 45 + p.id) * 0.22;
-        this.tmpS.set(pulse, pulse, pulse * 1.15);
-      } else if (vk === 'crescent_blade') {
-        this.tmpS.set(1.05, 1.0, 1.05);
-      } else if (vk === 'sonic_cannon') {
-        const expand = 0.85 + (1 - Math.min(1, p.life / 0.8)) * 0.45;
-        this.tmpS.set(expand, 1.0, expand * 0.92);
-      } else {
-        this.tmpS.set(1, 1, 1);
-      }
+      // 双持微冲优先读取发射时写入弹丸的只读 volleyParity（跨帧率与整轮提前消亡零错配），无此字段时回退 firedTick 奇偶
+      const dualParity: 0 | 1 =
+        vk === 'dual_pulse'
+          ? (p.volleyParity ?? (p.firedTick !== undefined ? ((p.firedTick & 1) as 0 | 1) : 0))
+          : 0;
+      computeProjectileVisualPose(p, vk, dualParity, this.tmpP, this.tmpQ, this.tmpS);
+      this.tmpV.set(p.vx, 0, p.vz);
+      if (this.tmpV.lengthSq() < 1e-6) this.tmpV.set(0, 0, -1);
+      else this.tmpV.normalize();
 
       // 独立武器拖尾：电弧线圈在任意幕均带折线闪电尾迹，声波炮在任意幕均带紫红共振环；协同协议继续叠加分幕拖尾
       const wantArcTrail =
@@ -1188,22 +1342,28 @@ export class V2PlayableFxSystem {
       const wantSonicRing =
         vk === 'sonic_cannon' || (this.protocolAct === 'act3' && p.kind !== 'cyan');
       if (wantArcTrail && arcTrailCount < 96) {
-        const size = vk === 'arc_coil' ? 0.88 + Math.sin(p.life * 34) * 0.2 : 0.92 + Math.sin(p.life * 30) * 0.24;
-        this.tmpP.addScaledVector(this.tmpV, -0.42);
+        const size = vk === 'arc_coil' ? 0.94 + Math.sin(p.life * 38 + p.id) * 0.24 : 0.92 + Math.sin(p.life * 30) * 0.24;
+        const ox = this.tmpP.x;
+        const oy = this.tmpP.y;
+        const oz = this.tmpP.z;
+        this.tmpP.addScaledVector(this.tmpV, -0.44);
         this.arcTrails.setMatrixAt(
           arcTrailCount++,
           this.tmpM.compose(this.tmpP, this.tmpQ, this.trailScale.set(size, size, 1)),
         );
-        this.tmpP.set(p.x, p.y, p.z);
+        this.tmpP.set(ox, oy, oz);
       }
       if (wantSonicRing && sonicRingCount < 96) {
-        const size = vk === 'sonic_cannon' ? 2.6 + (1 - Math.min(1, p.life / 0.8)) * 1.4 : p.kind === 'wave' ? 3.2 : 0.95;
-        this.tmpP.addScaledVector(this.tmpV, -0.48);
+        const size = vk === 'sonic_cannon' ? 2.75 + (1 - Math.min(1, p.life / 0.82)) * 1.55 : p.kind === 'wave' ? 3.2 : 0.95;
+        const ox = this.tmpP.x;
+        const oy = this.tmpP.y;
+        const oz = this.tmpP.z;
+        this.tmpP.addScaledVector(this.tmpV, -0.5);
         this.sonicRings.setMatrixAt(
           sonicRingCount++,
           this.tmpM.compose(this.tmpP, this.tmpQ, this.trailScale.set(size, size, 1)),
         );
-        this.tmpP.set(p.x, p.y, p.z);
+        this.tmpP.set(ox, oy, oz);
       }
 
       this.tmpM.compose(this.tmpP, this.tmpQ, this.tmpS);
@@ -1229,7 +1389,16 @@ export class V2PlayableFxSystem {
         if (msi < 36) {
           this.missileBolts.setMatrixAt(msi++, this.tmpM);
           if (this.rand() < 0.35) {
-            this.spawnSparks(p.x, p.y, p.z + 0.55, 1, 0.08, 0.45);
+            // 尾焰将局部尾部喷口坐标经弹体完整缩放与 3D 俯仰/滚转变换到世界坐标，与抬升/俯冲喷口严格贴合
+            computeMissileTailWorldPos(this.tmpP, this.tmpQ, this.tmpS, this.tmpTail);
+            this.spawnSparks(
+              this.tmpTail.x,
+              Math.max(0.12, this.tmpTail.y),
+              this.tmpTail.z,
+              1,
+              0.08,
+              0.45,
+            );
           }
         } else {
           droppedProjectiles += 1;

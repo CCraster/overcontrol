@@ -106,6 +106,7 @@ import {
   trySwitch,
   type MetaPlaque,
   type DataRing,
+  type OmniRingAttack,
   type MasterSwitch,
 } from './encounters/omni99';
 import type { WeaponId } from '../content/types';
@@ -356,6 +357,10 @@ export interface M1Projectile {
   kind: 'cyan' | 'gold' | 'mech' | 'dash' | 'missile' | 'wave' | 'flak';
   /** 独立渲染与命中表现类型：发射瞬间定格，切换武器或修改外观绝不影响 combat weaponId / source 判定 */
   visualKind?: ProjectileVisualKind;
+  /** 双持微冲齐射只读表现奇偶（0/1）：与开火事件同源绑定，杜绝跨帧率或整轮消亡导致的队列错位 */
+  readonly volleyParity?: 0 | 1;
+  /** 导弹等按生命周期驱动弧线姿态的弹丸真实初始寿命（区分主武器/铁叔接力 0.92s 与反制弹 1.30s） */
+  readonly maxLife?: number;
   /** 弹道来源：区分玩家主动主武器、路侧自动炮台与其他自动伤害（Boss P3 反制油桶仅响应 player） */
   source: M1ProjectileSource;
   pierceLeft: number;
@@ -440,6 +445,8 @@ export interface M1BossState {
   railTelegraphProgress: number;
   railBeamFlash: number;
   railBeamLane: 0 | 1 | null;
+  /** OMNI v9.9 二阶段独立数据环收束攻击状态（独立于单枚数据环生命周期，不与 ROUTE 轨道炮共用事件）。 */
+  ringAttack?: OmniRingAttack;
   armorDetached: boolean;
   elapsedInBoss: number;
   p1Attacks: number;
@@ -824,8 +831,9 @@ export function getBossHudDirective(
         ? '滑向' + (p.sealX < 0 ? '左' : '右') + '侧签字封印！'
         : '审视 OMNI 自动保送通告！';
     }
-    if (p?.shattered && boss.railTelegraphLane != null)
-      return boss.railTelegraphLane === 0 ? '数据环封左 · 滑向右侧！' : '数据环封右 · 滑向左侧！';
+    const ringLane = boss.ringAttack?.phase === 'charging' ? boss.ringAttack.lane : boss.railTelegraphLane;
+    if (p?.shattered && ringLane != null)
+      return ringLane === 0 ? '数据环封左 · 滑向右侧！' : '数据环封右 · 滑向左侧！';
     if (p?.shattered) return '击碎剩余数据环 ×' + boss.dataRings?.filter((r) => !r.broken).length;
     return '秩序重演 · 躲激光、断电、验真！';
   }
@@ -1158,6 +1166,8 @@ export class M1CoreSimulation {
   private liberateBurstStage = 0;
 
   private fireCooldown = 0;
+  /** 双持微冲只读表现齐射序号（仅写表现层 volleyParity，不消费 RNG、不影响战斗结算） */
+  private dualPulseVolleySeq = 0;
   private mechFireCooldown = 0;
   private combo = 0;
   private comboTimer = 0;
@@ -1397,6 +1407,7 @@ export class M1CoreSimulation {
     this.liberateBurstStage = 0;
 
     this.fireCooldown = 0.08;
+    this.dualPulseVolleySeq = 0;
     this.mechFireCooldown = 0.22;
     this.combo = 0;
     this.comboTimer = 0;
@@ -1903,7 +1914,7 @@ export class M1CoreSimulation {
       b.capLeftBroken,
       b.capRightBroken,
       b.stunTimer > 0,
-      b.railTelegraphLane,
+      b.ringAttack?.phase === 'charging' ? b.ringAttack.lane : b.railTelegraphLane,
       getBossShieldProtectionSide(b),
       e?.phaseTag,
       e?.lockedLane,
@@ -1965,12 +1976,26 @@ export class M1CoreSimulation {
         dt,
         this.playerX,
         this.props,
-        (lane) => this.spawnStrikerWave(lane, -16, 6, 210),
+        (lane, staggered) => {
+          if (staggered) {
+            this.spawnStrikerWave(lane, -14.2, 2, 210);
+            this.spawnStrikerWave(lane, -20.6, 4, 210);
+          } else {
+            this.spawnStrikerWave(lane, -16, 6, 210);
+          }
+        },
         this.warningScale,
         SCROLL_SPEED,
       );
-      if (b.encounterId === 'elite_3_1_holo_sentinel' && b.p2Attacks === 1 && b.eliteState?.decoySide != null)
+      if (
+        b.encounterId === 'elite_3_1_holo_sentinel' &&
+        b.p2Attacks === 1 &&
+        b.eliteState?.decoySide != null &&
+        !b.eliteState.sunianRelayed
+      ) {
+        b.eliteState.sunianRelayed = true;
         this.relay('sunian');
+      }
     } else if (b.bossKind === 'volt02') {
       if (!b.stunTimer) b.attackTimer -= dt * (this.clockRate - 1);
       stepVolt(b, a, dt, this.playerX, SCROLL_SPEED, this.warningScale, this.isRun);
@@ -2063,6 +2088,7 @@ export class M1CoreSimulation {
       damage: actualDamage,
       crit: mult > 1 && actualDamage > 0,
       shielded: !actualDamage || mult < 0.5,
+      visualKind: p.visualKind,
     });
     if (b.hp <= 0) this.triggerBossLiberation();
     return true;
@@ -3559,6 +3585,7 @@ export class M1CoreSimulation {
         source,
         pierceLeft: 0,
         life: 0.92,
+        maxLife: 0.92,
         hitIds: [],
       });
     }
@@ -3785,6 +3812,15 @@ export class M1CoreSimulation {
     b.armorDetached = true;
     b.railTelegraphLane = null;
     b.railTelegraphProgress = 0;
+    b.ringAttack = undefined;
+    if (b.eliteState) {
+      b.eliteState.lockedLane = null;
+      b.eliteState.telegraphProgress = undefined;
+      b.eliteState.weakpointExposed = false;
+      b.eliteState.decoySide = undefined;
+      b.eliteState.pendingDecoySide = undefined;
+      b.eliteState.guardedLane = undefined;
+    }
     b.p3FollowupTimer = 0;
     b.p3FollowupLane = null;
     b.attackTimer = 0.65;
@@ -3814,6 +3850,15 @@ export class M1CoreSimulation {
     b.liberationBlend = 0;
     b.railTelegraphLane = null;
     b.railTelegraphProgress = 0;
+    b.ringAttack = undefined;
+    if (b.eliteState) {
+      b.eliteState.lockedLane = null;
+      b.eliteState.telegraphProgress = undefined;
+      b.eliteState.weakpointExposed = false;
+      b.eliteState.decoySide = undefined;
+      b.eliteState.pendingDecoySide = undefined;
+      b.eliteState.guardedLane = undefined;
+    }
     this.liberateBurstStage = 0;
     this.kills += 1;
     this.shakeTrauma = 1.0;
@@ -4320,6 +4365,7 @@ export class M1CoreSimulation {
     allowChain: boolean,
     projKind?: M1Projectile['kind'],
     projectile?: M1Projectile,
+    visualKindOverride?: ProjectileVisualKind,
   ): void {
     if (enemy.dead) return;
     const amount = this.damageAgainstEnemy(enemy, baseDamage, projKind, projectile);
@@ -4347,7 +4393,7 @@ export class M1CoreSimulation {
       z: enemy.z,
       damage: amount,
       crit: isCrit,
-      visualKind: projectile?.visualKind,
+      visualKind: projectile?.visualKind ?? visualKindOverride,
     });
 
     // 线圈的固有链闪跟随发射时的武器。换装后的主武器、滑步和残影只继承已选择的协同。
@@ -4437,6 +4483,7 @@ export class M1CoreSimulation {
       source: 'auto',
       pierceLeft: 8,
       life: 1.3,
+      maxLife: 1.3,
     });
     this.pendingEvents.push({
       type: 'fire',
@@ -4596,8 +4643,9 @@ export class M1CoreSimulation {
       const speciesLabel = resolvedRole === 'drone' || resolvedRole === 'shieldbot'
         ? getActSpeciesDisplayName(enemy?.species ?? resolveActBaseSpecies(this.stage.actId, resolvedRole, this.stage.id), resolvedRole)
         : undefined;
-      const sourceX = resolvedRole === 'boss_omni_ring' && this.boss?.railBeamLane != null
-        ? getLaneHazardBounds(this.boss.railBeamLane).centerX
+      const omniBurstLane = this.boss?.ringAttack?.lane ?? this.boss?.railBeamLane;
+      const sourceX = resolvedRole === 'boss_omni_ring' && omniBurstLane != null
+        ? getLaneHazardBounds(omniBurstLane).centerX
         : x;
       const feedback = buildCombatDamageFeedback({
         id: preventedBy ? this.nextBlockFeedbackId-- : this.nextId++,
@@ -5251,6 +5299,8 @@ export class M1CoreSimulation {
       } else {
         const isCourier = this.coreBuild === 'courier_afterimage';
         const isAchiDualPulse = weapon === 'dual_pulse' && (!this.isRoute || this.startingSquadId === 'couriers');
+        const dualPulseParity: 0 | 1 | undefined =
+          visualKind === 'dual_pulse' ? ((this.dualPulseVolleySeq++ & 1) as 0 | 1) : undefined;
         this.fireCooldown += (isOverload ? 0.13 : isCourier ? 0.146 : isAchiDualPulse ? 0.145 : 0.165) * primaryInterval;
         const shots = primaryShots;
         const perBulletDmg = (isOverload ? 13.4 : isCourier ? 9.2 : isAchiDualPulse ? 10.4 : 11) * dpsScale;
@@ -5269,13 +5319,20 @@ export class M1CoreSimulation {
             firedTick: this.tick,
             kind: 'cyan',
             visualKind,
+            ...(dualPulseParity !== undefined ? { volleyParity: dualPulseParity } : {}),
             source: 'player',
             pierceLeft: isOverload || isCourier ? 1 : 0,
             life: 0.62,
             hitIds: [],
           });
         }
-        this.pendingEvents.push({ type: 'fire', x: this.playerX, weaponId: weapon, visualKind });
+        this.pendingEvents.push({
+          type: 'fire',
+          x: this.playerX,
+          weaponId: weapon,
+          visualKind,
+          ...(dualPulseParity !== undefined ? { volleyParity: dualPulseParity } : {}),
+        });
       }
       for (let i = firstShot; i < this.projectiles.length; i++) {
         const shot = this.projectiles[i]!;
@@ -6176,6 +6233,7 @@ export class M1CoreSimulation {
           prop.hitFlash = 1.0;
           if (prop.kind === 'surge_pylon') {
             this.countRelic('copper_fuse');
+            const hpBefore = prop.hp;
             this.arena.charge(
               prop,
               proj.damage *
@@ -6187,6 +6245,16 @@ export class M1CoreSimulation {
               this.boss,
               this.relicLevels.copper_fuse ?? 0,
             );
+            if (prop.hp < hpBefore) {
+              this.pendingEvents.push({
+                type: 'hit_enemy',
+                x: prop.x,
+                z: prop.z,
+                damage: hpBefore - prop.hp,
+                crit: prop.hp === 0,
+                visualKind: proj.visualKind,
+              });
+            }
             consumed = !piercesScenery;
             break;
           }
@@ -6219,6 +6287,7 @@ export class M1CoreSimulation {
             z: prop.z,
             damage: proj.damage,
             crit: prop.kind === 'gold_convoy',
+            visualKind: proj.visualKind,
           });
 
           if (prop.hp <= 0) {
@@ -6344,6 +6413,7 @@ export class M1CoreSimulation {
                 damage: proj.damage * 0.2,
                 crit: false,
                 shielded: true,
+                visualKind: proj.visualKind,
               });
             } else {
               this.applyBossDamage(proj.damage * 0.1, false, proj.kind);
@@ -6354,6 +6424,7 @@ export class M1CoreSimulation {
                 damage: proj.damage * 0.1,
                 crit: false,
                 shielded: true,
+                visualKind: proj.visualKind,
               });
             }
             if (this.shieldHintCooldown <= 0) {
@@ -6373,6 +6444,7 @@ export class M1CoreSimulation {
               z: b.z + 1.0,
               damage: proj.damage,
               crit: true,
+              visualKind: proj.visualKind,
             });
           } else {
             // 该侧电容已毁：不再跨侧自动转伤，仅造成少量外壳擦伤并复用统一战术提示！
@@ -6384,6 +6456,7 @@ export class M1CoreSimulation {
               damage: proj.damage * 0.18,
               crit: false,
               shielded: true,
+              visualKind: proj.visualKind,
             });
             if (this.shieldHintCooldown <= 0) {
               this.syncTactic();
@@ -6403,6 +6476,7 @@ export class M1CoreSimulation {
             z: b.z + 1.2,
             damage: proj.damage * mult,
             crit: b.phase === 3,
+            visualKind: proj.visualKind,
           });
         }
 
@@ -6507,12 +6581,12 @@ export class M1CoreSimulation {
               proj.kind,
               proj,
             );
-            // 追踪微导弹命中附带 2.6m 爆破溅射（匹配导弹物理属性并消除蜂群死穴）
+            // 追踪微导弹命中附带 2.6m 爆破溅射（仅透传视觉身份 visualKindOverride，不改变伤害倍率或链闪规则）
             if (proj.kind === 'missile') {
               for (const splashTarget of this.enemies) {
                 if (splashTarget.dead || splashTarget.id === enemy.id) continue;
                 if (Math.hypot(splashTarget.x - enemy.x, splashTarget.z - enemy.z) <= 2.6) {
-                  this.damageEnemy(splashTarget, dmg * 0.58, false, false);
+                  this.damageEnemy(splashTarget, dmg * 0.58, false, false, undefined, undefined, proj.visualKind);
                 }
               }
             }
@@ -6628,6 +6702,7 @@ export class M1CoreSimulation {
   private isPurposefulLaneSwitch(fromLane: 0 | 1, toLane: 0 | 1): boolean {
     if (this.boss?.active) {
       if (this.boss.railTelegraphLane === fromLane) return true;
+      if (this.boss.ringAttack?.phase === 'charging' && this.boss.ringAttack.lane === fromLane) return true;
       if (this.boss.eliteState?.lockedLane === fromLane) return true;
       if ((this.boss.bossKind === 'route01' || this.boss.bossKind === 'volt02') && this.boss.phase === 2) {
         if ((toLane === 0 && !this.boss.capLeftBroken) || (toLane === 1 && !this.boss.capRightBroken)) return true;
@@ -6915,7 +6990,20 @@ export class M1CoreSimulation {
       dashesUsed: this.dashesUsed,
       combo: this.combo,
       maxCombo: this.maxCombo,
-      boss: this.boss ? { ...this.boss } : null,
+      boss: this.boss
+        ? {
+            ...this.boss,
+            // 公开快照单向兼容层：OMNI 引擎内由独立 ringAttack 驱动，快照仍派生旧轨道炮只读字段供既有战术模拟观察封道方向
+            ...(this.boss.bossKind === 'omni99'
+              ? {
+                  railTelegraphLane: this.boss.ringAttack?.phase === 'charging' ? this.boss.ringAttack.lane : null,
+                  railTelegraphProgress:
+                    this.boss.ringAttack?.phase === 'charging' ? this.boss.ringAttack.progress : 0,
+                  ...(this.boss.ringAttack ? { ringAttack: { ...this.boss.ringAttack } } : {}),
+                }
+              : {}),
+          }
+        : null,
       gates: this.gates,
       enemies: this.enemies,
       props: this.props,

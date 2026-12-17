@@ -2524,6 +2524,7 @@ export function createRoute01GantryBossRig(
   disposables.push(telegraphGeo, beamGeo, beamMat, sunShaftTex, sunShaftGeo, sunShaftMat);
 
   let wasDetached = false;
+  let lastShieldVisualX = 2.32;
 
   const sync = (boss: M1BossState | null, time: number, dt: number, warningScale = 1) => {
     if (!boss || (!boss.active && boss.liberationBlend <= 0.01)) {
@@ -2533,6 +2534,7 @@ export function createRoute01GantryBossRig(
       sunShaftGroup.visible = false;
       gantryMat.uniforms.uMap.value = eyeMat.uniforms.uMap.value = null;
       capLeft.capMat.uniforms.uMap.value = capRight.capMat.uniforms.uMap.value = null;
+      lastShieldVisualX = 2.32;
       if (wasDetached) {
         wasDetached = false;
         gantryMesh.position.y = gantryCenterY;
@@ -2565,6 +2567,7 @@ export function createRoute01GantryBossRig(
 
     bossRoot.visible = true;
     const isEntering = boss.phase === 'entering';
+    const isP1 = boss.phase === 1;
     const isToP2 = boss.phase === 'to_phase2';
     const isP2 = boss.phase === 2;
     const isToP3 = boss.phase === 'to_phase3';
@@ -2604,16 +2607,27 @@ export function createRoute01GantryBossRig(
     // 从走廊天花板顶轨隆隆降落（entryProgress 0->1 -> y: 8.5 -> 0）
     const easeDrop = 1 - Math.pow(1 - Math.min(1, boss.entryProgress), 3);
     const dropY = (1 - easeDrop) * 8.5;
+    // P1 吊爪降落投放节奏 & P3 双轨主炮实发后坐力与追扫转向（纯视觉，0 逻辑耦合）
+    const p1CraneDip = isP1 && boss.attackTimer < 0.65 ? Math.sin((1 - Math.max(0, boss.attackTimer) / 0.65) * Math.PI) * -0.26 : 0;
+    const p3RecoilZ = isP3 && boss.railBeamFlash > 0.02 ? -boss.railBeamFlash * 0.44 : 0;
+    const p3AimLane = boss.railTelegraphLane ?? boss.p3FollowupLane;
+    const p3Yaw = isP3 && p3AimLane != null ? (p3AimLane === 0 ? 0.055 : -0.055) : 0;
     const shakeAmp = isLiberating ? 0.26 : isToP3 || isToP2 ? 0.15 : boss.stunTimer > 0 ? 0.12 : 0;
     const shakeX = shakeAmp > 0 ? Math.sin(time * 50) * shakeAmp : 0;
     const hitBack = -boss.hitFlash * 0.18;
     const sinkY = isLiberating ? -boss.phaseProgress * 0.9 : 0;
-    bossRoot.position.set(shakeX, dropY + sinkY, boss.z + hitBack);
+    bossRoot.position.set(shakeX, dropY + sinkY + p1CraneDip, boss.z + hitBack + p3RecoilZ);
     bossRoot.scale.setScalar(1.0);
 
     bodyGroup.rotation.set(
-      isEntering ? 0.05 : isToP3 ? -0.06 * Math.sin(boss.phaseProgress * Math.PI) : -boss.hitFlash * 0.035,
-      0,
+      isEntering
+        ? 0.05
+        : isToP3
+          ? -0.06 * Math.sin(boss.phaseProgress * Math.PI)
+          : isP3 && boss.railBeamFlash > 0.02
+            ? -boss.railBeamFlash * 0.07
+            : -boss.hitFlash * 0.035,
+      p3Yaw,
       isLiberating ? Math.sin(time * 28) * 0.08 + boss.phaseProgress * 0.09 : 0,
     );
 
@@ -2640,12 +2654,16 @@ export function createRoute01GantryBossRig(
     if (useShatteredArt) {
       gantryMat.uniforms.uTint!.value.setRGB(1.12, 0.96, 0.9);
       gantryMat.uniforms.uEmissiveBoost!.value = 1.55 + Math.sin(time * 18) * 0.35;
+    } else if (isP1 && boss.attackTimer < 0.7) {
+      // P1 封道投放前警示灯高亮脉动
+      gantryMat.uniforms.uTint!.value.setRGB(1.08, 0.95, 0.92);
+      gantryMat.uniforms.uEmissiveBoost!.value = 1.15 + Math.sin(time * 22) * 0.25;
     } else {
       gantryMat.uniforms.uTint!.value.setRGB(1.0, 1.0, 1.0);
       gantryMat.uniforms.uEmissiveBoost!.value = 0.92;
     }
 
-    // 更新左右翼下独立 HD-2D 散热电容舱（三阶段彻底炸毁脱落后隐藏，完整露出手绘双联重型轨道炮！）
+    // 更新左右翼下独立 HD-2D 散热电容舱（明确表达充能 / 暴露 / 受损过热 / 短路熄灭四态）
     const syncCap = (
       podObj: typeof capLeft,
       hp: number,
@@ -2658,55 +2676,73 @@ export function createRoute01GantryBossRig(
       const showBar = (isP2 || isToP2) && !broken;
       podObj.barBg.visible = showBar;
       podObj.barFill.visible = showBar;
+      const hpRatio = Math.max(0, Math.min(1, hp / Math.max(1, maxHp)));
       if (showBar) {
-        podObj.barFill.scale.x = 1.3 * Math.max(0.04, hp / Math.max(1, maxHp));
+        podObj.barFill.scale.x = 1.3 * Math.max(0.04, hpRatio);
       }
       if (broken) {
-        podObj.pod.rotation.z = podObj.side * 0.34;
-        podObj.pod.position.y = 1.74;
+        // 击毁熄灭：垂坠焦黑 + 偶发残余短路微闪
+        const shortCircuit = Math.sin(time * 31 + podObj.side * 5) > 0.94 ? 0.42 : 0;
+        podObj.pod.rotation.z = podObj.side * 0.36;
+        podObj.pod.position.y = 1.72;
         podObj.capMat.uniforms.uCharred!.value = 1.0;
-        podObj.capMat.uniforms.uHitFlash!.value = 0;
-        podObj.capMat.uniforms.uEmissiveBoost!.value = 0.0;
+        podObj.capMat.uniforms.uHitFlash!.value = shortCircuit * 0.4;
+        podObj.capMat.uniforms.uEmissiveBoost!.value = shortCircuit;
+        podObj.capMat.uniforms.uTint!.value.setRGB(0.85, 0.85, 0.9);
         podObj.sprite.scale.setScalar(0.95);
       } else {
-        podObj.pod.rotation.z = hitFlash * podObj.side * 0.16;
-        podObj.pod.position.y = 1.96 + Math.sin(time * 4.5 + podObj.side) * 0.045;
-        const hot = isP2 ? 1.42 : 0.72;
-        const pulse = 0.88 + 0.12 * Math.sin(time * 11 + podObj.side);
-        podObj.capMat.uniforms.uCharred!.value = 0.0;
+        const damaged = isP2 && hpRatio < 0.55;
+        const coveredByShield = isP2 && boss.stunTimer <= 0 && (podObj.side < 0 ? boss.shieldVisualX <= -0.95 : boss.shieldVisualX >= 0.95);
+        const shudder = damaged ? Math.sin(time * 42 + podObj.side) * 0.055 : 0;
+        podObj.pod.rotation.z = hitFlash * podObj.side * 0.16 + shudder;
+        podObj.pod.position.y = 1.96 + Math.sin(time * (damaged ? 11 : 4.5) + podObj.side) * (damaged ? 0.07 : 0.045);
+        const hot = isP2 ? (coveredByShield ? 0.92 : damaged ? 1.82 : 1.56) : 0.72;
+        const pulse = 0.86 + 0.14 * Math.sin(time * (damaged ? 24 : 11) + podObj.side);
+        podObj.capMat.uniforms.uCharred!.value = damaged ? (1 - hpRatio) * 0.25 : 0.0;
         podObj.capMat.uniforms.uHitFlash!.value = hitFlash * 0.52;
         podObj.capMat.uniforms.uEmissiveBoost!.value = hot * pulse;
-        const sw = 1.0 + hitFlash * 0.12;
+        podObj.capMat.uniforms.uTint!.value.setRGB(damaged ? 1.24 : 1.0, damaged ? 0.88 : 1.0, damaged ? 0.78 : 1.0);
+        const sw = 1.0 + hitFlash * 0.12 + (damaged ? 0.04 * Math.sin(time * 28) : 0);
         podObj.sprite.scale.set(sw, 1.0 / Math.sqrt(sw), 1);
       }
     };
     syncCap(capLeft, boss.capLeftHp, boss.capLeftMaxHp, boss.capLeftBroken, boss.capLeftHitFlash);
     syncCap(capRight, boss.capRightHp, boss.capRightMaxHp, boss.capRightBroken, boss.capRightHitFlash);
 
-    // 三阶段双联高压电磁轨道炮炽红蓄能/开火炮口闪焰！
+    // 三阶段双联高压电磁轨道炮炽红蓄能/开火炮口闪焰 + 后坐回弹！
     const railDeploy = useShatteredArt ? 1.0 : 0.0;
     railMuzzles.forEach((mz, i) => {
       const charging = boss.railTelegraphLane === i;
       const firing = boss.railBeamLane === i && boss.railBeamFlash > 0.02;
+      const queuedFollowup = !charging && !firing && boss.p3FollowupLane === i && boss.p3FollowupTimer > 0;
       mz.visible = useShatteredArt && !isLiberating;
       const pulse = firing
-        ? 1.5 + boss.railBeamFlash * 1.4
+        ? 1.65 + boss.railBeamFlash * 1.55
         : charging
-          ? 0.95 + boss.railTelegraphProgress * 0.95 + Math.sin(time * 28) * 0.16
-          : 0.45 + Math.sin(time * 10 + i) * 0.1;
+          ? 0.98 + boss.railTelegraphProgress * 1.15 + Math.sin(time * 34) * 0.18
+          : queuedFollowup
+            ? 0.68 + Math.sin(time * 20) * 0.14
+            : 0.42 + Math.sin(time * 10 + i) * 0.08;
+      mz.position.z = 0.34 - (firing ? boss.railBeamFlash * 0.26 : 0);
       mz.scale.setScalar(pulse);
     });
 
-    // 中央独立旋转 HD-2D 监视主眼（精准锁进 P1/P2 或 P3 熔芯眼槽中心！）
+    // 中央独立旋转 HD-2D 监视主眼（解放期失焦漂移 + 暗红熄火）
     eyeMesh.position.y = useShatteredArt ? 3.435 : gantryCenterY - 0.01;
     const eyeBaseScale = useShatteredArt ? 0.68 : 1.0;
-    const eyeSpin = isP3 || isToP3 ? 2.4 : isP2 ? 1.15 : 0.55;
-    eyeMesh.rotation.z = Math.sin(time * eyeSpin) * 0.42 + (isP3 ? time * 1.4 : 0);
+    const eyeSpin = isLiberating ? 0.2 : isP3 || isToP3 ? 2.4 : isP2 ? 1.15 : 0.55;
+    eyeMesh.rotation.z = isLiberating
+      ? Math.sin(time * 4) * 0.14 * (1 - boss.phaseProgress) + boss.phaseProgress * 0.45
+      : Math.sin(time * eyeSpin) * 0.42 + (isP3 ? time * 1.4 : 0);
     const eyePulse = eyeBaseScale * (1.0 + railDeploy * 0.08) * (1.0 + Math.sin(time * (isP3 ? 18 : 5.5)) * 0.055);
-    eyeMesh.scale.setScalar(isLiberating ? Math.max(0.42, eyeBaseScale * (1.0 - boss.phaseProgress * 0.35)) : eyePulse);
+    eyeMesh.scale.setScalar(isLiberating ? Math.max(0.36, eyeBaseScale * (1.0 - boss.phaseProgress * 0.48)) : eyePulse);
     eyeMat.uniforms.uHitFlash!.value = boss.hitFlash * 0.32;
-    eyeMat.uniforms.uCharred!.value = isLiberating ? boss.phaseProgress * 0.85 : 0;
-    if (isP3 || isToP3 || boss.stunTimer > 0) {
+    eyeMat.uniforms.uCharred!.value = isLiberating ? Math.min(1, boss.phaseProgress * 0.95) : 0;
+    if (isLiberating) {
+      const fade = Math.max(0.12, 1 - boss.phaseProgress);
+      eyeMat.uniforms.uTint!.value.setRGB(0.9 + fade * 0.3, 0.72 * fade + 0.2, 0.65 * fade + 0.18);
+      eyeMat.uniforms.uEmissiveBoost!.value = Math.max(0.12, 1.4 * fade + (Math.sin(time * 37) > 0.75 ? 0.45 * fade : 0));
+    } else if (isP3 || isToP3 || boss.stunTimer > 0) {
       eyeMat.uniforms.uTint!.value.setRGB(1.25, 0.95, 0.72);
       eyeMat.uniforms.uEmissiveBoost!.value = 2.1 + Math.sin(time * 20) * 0.45;
     } else {
@@ -2714,10 +2750,13 @@ export function createRoute01GantryBossRig(
       eyeMat.uniforms.uEmissiveBoost!.value = 1.45;
     }
 
-    // 二阶段 90% 弧面六边形偏转盾直接消费引擎确定性 shieldVisualX，低帧率下视觉与受击零滞后！
+    // 二阶段 90% 弧面六边形偏转盾直接消费引擎确定性 shieldVisualX，横移期间叠加机械导轨侧倾
+    const shieldVel = dt > 1e-4 ? (boss.shieldVisualX - lastShieldVisualX) / dt : 0;
+    lastShieldVisualX = boss.shieldVisualX;
     shieldMesh.visible = isP2 && boss.stunTimer <= 0;
     shieldMesh.position.x = boss.shieldVisualX;
     shieldMesh.rotation.y = (boss.shieldVisualX / 2.32) * 0.18;
+    shieldMesh.rotation.z = THREE.MathUtils.clamp(-shieldVel * 0.018, -0.11, 0.11);
 
     // 地面猩红轨道预警走廊（严格消费 getLaneHazardBounds，内侧红边精确对应 ±0.20 判定线！）
     if (boss.railTelegraphLane !== null) {
