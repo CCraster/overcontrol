@@ -41,13 +41,13 @@ html.ios-standalone .v2-viewport {
 .v2-hud {
   position: relative;
   padding-top: calc(8px + var(--safe-top));
-  width: calc(100% - 20px);
+  width: calc(100% - 14px);
   z-index: 20;
   max-width: 520px;
   margin: 0 auto;
   display: flex;
   align-items: stretch;
-  gap: 6px;
+  gap: 5px;
 }
 
 .v2-hud-chassis {
@@ -56,8 +56,8 @@ html.ios-standalone .v2-viewport {
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 5px 9px 5px 8px;
+  gap: 6px;
+  padding: 5px 7px 5px 6px;
   background: linear-gradient(180deg, #1b273b 0%, #101725 100%);
   border: 2.5px solid #080b12;
   border-radius: 6px;
@@ -113,24 +113,24 @@ html.ios-standalone .v2-viewport {
   align-items: center;
   justify-content: center;
   gap: 2px;
-  min-width: 48px;
+  min-width: 42px;
   flex-shrink: 0;
 }
 
 .v2-squad-top {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 3px;
 }
 
 .v2-unit-icon {
-  width: 21px;
-  height: 21px;
+  width: 18px;
+  height: 18px;
   filter: drop-shadow(0 0 6px rgba(59, 232, 255, 0.5));
 }
 
 .v2-squad-num {
-  font-size: 22px;
+  font-size: 20px;
   font-weight: 850;
   line-height: 1;
   letter-spacing: -0.02em;
@@ -183,14 +183,14 @@ html.ios-standalone .v2-viewport {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 4px;
 }
 
 .v2-chapter-code {
-  font-size: 10.5px;
+  font-size: 9.5px;
   font-weight: 700;
-  letter-spacing: 0.04em;
-  color: rgba(218, 234, 246, 0.88);
+  letter-spacing: 0.01em;
+  color: rgba(218, 234, 246, 0.92);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -206,10 +206,11 @@ html.ios-standalone .v2-viewport {
 .v2-signal-pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 9.5px;
+  gap: 3px;
+  flex-shrink: 0;
+  font-size: 9px;
   font-weight: 800;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.02em;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   color: #8eeeff;
   white-space: nowrap;
@@ -289,22 +290,27 @@ html.ios-standalone .v2-viewport {
 .v2-ruler-ticks {
   display: flex;
   justify-content: space-between;
-  gap: 6px;
+  align-items: center;
+  gap: 4px;
   font-size: 8.5px;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.01em;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  color: rgba(164, 192, 212, 0.72);
+  color: rgba(164, 192, 212, 0.78);
   white-space: nowrap;
 }
 
 .v2-ruler-ticks > span {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .v2-ruler-ticks .is-red {
-  color: rgba(255, 114, 130, 0.85);
+  flex-shrink: 0;
+  overflow: visible;
+  text-overflow: clip;
+  color: rgba(255, 114, 130, 0.88);
 }
 
 /* 暂停与音频按钮保留至少 40 × 40 px 的触控区域。 */
@@ -623,18 +629,37 @@ html.ios-standalone .v2-viewport {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 5px 9px;
+  gap: 4px;
+  padding: 5px 7px;
   border: 2px solid #090c12;
   border-radius: 6px;
   background: #ffffff;
   color: #101724;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 950;
+  white-space: nowrap;
   box-shadow: 2px 2px 0 #090c12;
   cursor: pointer;
 }
 
+.v2-dbg-quick-toggle span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+
+.v2-dbg-quick-toggle small {
+  padding: 0 3px;
+  border-radius: 3px;
+  background: rgba(16, 23, 36, 0.1);
+  color: #36455a;
+  font-size: 8.5px;
+  font-weight: 850;
+}
+
 .v2-dbg-quick-toggle em {
+  flex-shrink: 0;
   font-style: normal;
   padding: 1px 5px;
   border-radius: 4px;
@@ -1784,15 +1809,17 @@ html.ios-standalone .v2-viewport {
 
 .v2-primary-btn {
   width: 100%;
+  flex-shrink: 0;
   min-height: 48px;
-  padding: 8px 12px;
+  padding: 9px 12px;
   border: 3px solid #090c12;
   border-radius: 7px;
   background: linear-gradient(180deg, #ffd342 0%, #f59c12 100%);
   color: #090c12;
-  font-size: 16px;
+  font-size: 15.5px;
   font-weight: 950;
-  letter-spacing: 0.04em;
+  line-height: 1.32;
+  letter-spacing: 0.03em;
   box-shadow: 4px 4px 0 #090c12;
   cursor: pointer;
   transition: transform 0.08s ease, box-shadow 0.08s ease;
@@ -1805,15 +1832,17 @@ html.ios-standalone .v2-viewport {
 
 .v2-secondary-btn {
   width: 100%;
+  flex-shrink: 0;
   min-height: 44px;
-  padding: 6px 12px;
+  padding: 7px 12px;
   border: 2.5px solid #090c12;
   border-radius: 7px;
   background: #e6f2fc;
   color: #101724;
-  font-size: 15px;
+  font-size: 14.5px;
   font-weight: 900;
-  letter-spacing: 0.04em;
+  line-height: 1.3;
+  letter-spacing: 0.03em;
   box-shadow: 3.5px 3.5px 0 #090c12;
   cursor: pointer;
 }
@@ -2001,6 +2030,8 @@ html.ios-standalone .v2-viewport {
 }
 
 .v2-pause-stamp {
+  flex-shrink: 0;
+  white-space: nowrap;
   padding: 3px 8px;
   background: #ffca2c;
   color: #090c12;
@@ -2009,7 +2040,7 @@ html.ios-standalone .v2-viewport {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
   font-weight: 950;
-  letter-spacing: 0.1em;
+  letter-spacing: 0.08em;
   transform: rotate(-6deg);
   box-shadow: 2.5px 2.5px 0 #090c12;
 }
@@ -2318,6 +2349,26 @@ html.ios-standalone .v2-viewport {
   box-shadow: 0 0 24px rgba(255, 58, 42, 0.42);
 }
 
+.v2-boss-bar.is-omega {
+  border-color: #ffd059;
+  background: linear-gradient(180deg, rgba(52, 10, 22, 0.94) 0%, rgba(22, 7, 15, 0.97) 100%);
+  box-shadow: 0 0 26px rgba(255, 34, 78, 0.56), inset 0 0 12px rgba(255, 206, 86, 0.18);
+}
+
+.v2-boss-bar.is-omega .v2-boss-name em {
+  background: linear-gradient(90deg, #ff2a54 0%, #ffb732 100%);
+  color: #0b0e14;
+}
+
+.v2-boss-bar.is-omega .v2-boss-state {
+  color: #ffd978;
+}
+
+.v2-boss-bar.is-omega .v2-boss-fill {
+  background: linear-gradient(90deg, #ff1c4c 0%, #ff6a26 55%, #ffd95a 100%);
+  box-shadow: 0 0 14px rgba(255, 42, 84, 0.75);
+}
+
 .v2-event-banner {
   position: relative;
   max-width: 100%;
@@ -2559,6 +2610,22 @@ html.ios-standalone .v2-viewport {
   text-shadow: 0 0 22px rgba(255, 206, 78, 0.95);
 }
 
+.v2-cine-overlay.is-omega .v2-cine-banner {
+  background: linear-gradient(180deg, #3c0a1a 0%, #19060d 100%);
+  border-color: #ffd059;
+  border-left: 7px solid #ff244e;
+  box-shadow: 6px 6px 0 #080b12, 0 0 28px rgba(255, 36, 78, 0.65);
+}
+
+.v2-cine-overlay.is-omega .v2-cine-banner em {
+  color: #ffd466;
+}
+
+.v2-cine-overlay.is-omega .v2-cine-banner strong {
+  color: #fff5f7;
+  text-shadow: 0 0 24px rgba(255, 42, 86, 0.95);
+}
+
 .v2-protocol-top-row {
   display: flex;
   align-items: center;
@@ -2758,15 +2825,15 @@ html.ios-standalone .v2-viewport {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 6px;
 }
 
 .v2-hub-logo {
   display: block;
-  height: 36px;
+  height: 28px;
   width: auto;
   aspect-ratio: 960 / 324;
-  max-width: 62%;
+  max-width: 100%;
   object-fit: contain;
   filter: drop-shadow(2px 2px 0 #05070c);
 }
@@ -2776,22 +2843,26 @@ html.ios-standalone .v2-viewport {
   flex-direction: column;
   align-items: flex-end;
   gap: 2px;
+  flex-shrink: 0;
   text-align: right;
 }
 
 .v2-hub-tagline span {
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 800;
   color: #cdd8e6;
+  white-space: nowrap;
 }
 
 .v2-hub-tagline em {
+  flex-shrink: 0;
+  white-space: nowrap;
   font-style: normal;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 10px;
   font-weight: 950;
-  padding: 1px 6px;
-  border-radius: 3px;
+  padding: 2px 6px;
+  border-radius: 4px;
   background: #ffca2c;
   color: #090c12;
 }
@@ -2826,10 +2897,10 @@ html.ios-standalone .v2-viewport {
 
 .v2-hub-tab-dot {
   position: absolute;
-  top: 4px;
-  right: 5px;
-  width: 6px;
-  height: 6px;
+  top: 3px;
+  right: 3px;
+  width: 5px;
+  height: 5px;
   border-radius: 50%;
   background: #3be8ff;
   box-shadow: 0 0 6px #3be8ff;
@@ -2880,6 +2951,10 @@ html.ios-standalone .v2-viewport {
   display: flex;
   flex-direction: column;
   gap: 9px;
+}
+
+.v2-hub-body > * {
+  flex-shrink: 0;
 }
 
 .v2-act-bar {
@@ -3026,12 +3101,13 @@ html.ios-standalone .v2-viewport {
 
 .v2-stage-info-col span {
   display: block;
+  margin-top: 2px;
   font-size: 11px;
   font-weight: 750;
+  line-height: 1.36;
   color: #3f4d66;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow: visible;
 }
 
 .v2-stage-badge-col {
@@ -3079,10 +3155,11 @@ html.ios-standalone .v2-viewport {
 
 .v2-stage-detail-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  margin-bottom: 3px;
+  gap: 4px 8px;
+  margin-bottom: 4px;
 }
 
 .v2-stage-detail-head em {
@@ -3091,12 +3168,14 @@ html.ios-standalone .v2-viewport {
   font-size: 10px;
   font-weight: 950;
   color: #c7253a;
+  white-space: nowrap;
 }
 
 .v2-stage-detail-head span {
-  font-size: 11px;
-  font-weight: 900;
+  font-size: 11.5px;
+  font-weight: 950;
   color: #141d2e;
+  white-space: nowrap;
 }
 
 .v2-stage-detail-card p {
@@ -3114,7 +3193,7 @@ html.ios-standalone .v2-viewport {
 }
 
 .v2-hub-squad-card {
-  padding: 6px 6px 7px;
+  padding: 5px 5px 6px;
   border: 2.5px solid #090c12;
   border-radius: 7px;
   background: #ffffff;
@@ -3175,9 +3254,10 @@ html.ios-standalone .v2-viewport {
 }
 
 .v2-hub-squad-tag {
-  font-size: 9.5px;
+  font-size: 9px;
   font-weight: 800;
-  line-height: 1.25;
+  line-height: 1.28;
+  letter-spacing: -0.01em;
   color: #2f3b52;
 }
 
@@ -3238,7 +3318,9 @@ html.ios-standalone .v2-viewport {
 
 .v2-hub-deploy-btn {
   width: 100%;
+  flex-shrink: 0;
   margin-top: 2px;
+  font-size: 14.5px;
 }
 
 .v2-mode-hero {
@@ -3532,7 +3614,9 @@ html.ios-standalone .v2-viewport {
 
 .v2-master-switch-cue strong {
   display: block;
-  font-size: 14px;
+  font-size: 12.5px;
+  line-height: 1.38;
+  text-wrap: balance;
   font-weight: 950;
   margin-top: 2px;
 }
@@ -3777,21 +3861,22 @@ html.ios-standalone .v2-viewport {
 .v2-hub-brand-left {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 5px;
   min-width: 0;
 }
 
 .v2-hub-back-btn,
 .v2-hub-settings-btn {
-  padding: 4px 8px;
+  padding: 4px 6px;
   border: 2px solid #090c12;
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.12);
   color: #f3f7ff;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 900;
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .v2-hub-back-btn:hover,
@@ -3804,7 +3889,7 @@ html.ios-standalone .v2-viewport {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 6px;
+  gap: 4px;
 }
 
 /* ---------- 1. 沉浸式游戏首页（全屏透出实时 3D 走廊与待命小队） ---------- */
@@ -3853,12 +3938,14 @@ html.ios-standalone .v2-viewport {
 .v2-home-ticker {
   width: 100%;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  padding: 5px 9px;
+  justify-content: space-between;
+  gap: 4px 8px;
+  padding: 6px 9px;
   border: 2px solid #090c12;
   border-radius: 7px;
-  background: rgba(12, 19, 30, 0.86);
+  background: rgba(12, 19, 30, 0.88);
   box-shadow: 3px 3px 0 #090c12;
   color: #e2efff;
   text-align: left;
@@ -3866,10 +3953,11 @@ html.ios-standalone .v2-viewport {
 }
 
 .v2-home-ticker b {
-  order: 1;
   flex-shrink: 0;
-  font-size: 11px;
+  margin-left: auto;
+  font-size: 10.5px;
   color: #ffcb43;
+  white-space: nowrap;
 }
 .v2-home-ticker.is-overridden em {
   background: #49ebff;
@@ -3894,14 +3982,16 @@ html.ios-standalone .v2-viewport {
   font-size: 9.5px;
   font-weight: 950;
   letter-spacing: 0.03em;
+  white-space: nowrap;
 }
 
 .v2-home-ticker span {
+  flex: 1 0 100%;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow: visible;
+  white-space: normal;
   font-size: 11px;
+  line-height: 1.38;
   font-weight: 800;
   color: #d6e7fa;
 }
@@ -3909,19 +3999,22 @@ html.ios-standalone .v2-viewport {
 .v2-home-status-pill {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 5px 10px;
+  gap: 5px;
+  min-width: 0;
+  padding: 5px 8px;
   border: 2px solid #090c12;
   border-radius: 999px;
   background: rgba(15, 23, 36, 0.86);
   box-shadow: 3px 3px 0 #090c12;
   color: #eaf3ff;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 900;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
 }
 
 .v2-home-status-dot {
+  flex-shrink: 0;
   width: 7px;
   height: 7px;
   border-radius: 50%;
@@ -3932,17 +4025,20 @@ html.ios-standalone .v2-viewport {
 .v2-home-top-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  flex-shrink: 0;
+  gap: 5px;
 }
 
 .v2-home-icon-btn {
-  padding: 6px 11px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding: 5px 8px;
   border: 2px solid #090c12;
   border-radius: 8px;
   background: rgba(15, 23, 36, 0.88);
   box-shadow: 3px 3px 0 #090c12;
   color: #f4f8ff;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 900;
   cursor: pointer;
 }
@@ -4247,38 +4343,152 @@ html.ios-standalone .v2-viewport {
 }
 
 .v2-home-sec-btn {
+  position: relative;
+  overflow: hidden;
   padding: 10px 10px;
-  border: 3px solid #090c12;
+  border: 2.5px solid #090c12;
   border-radius: 10px;
-  background: linear-gradient(180deg, #fffdf6 0%, #f1ead8 100%);
-  box-shadow: 4px 4px 0 #090c12;
-  color: #101826;
+  background: linear-gradient(180deg, rgba(22, 34, 52, 0.94) 0%, rgba(12, 20, 34, 0.97) 100%);
+  box-shadow: 3px 3px 0 #090c12, inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  color: #eef6ff;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 2px;
   cursor: pointer;
-  transition: transform 0.12s ease;
+  transition: transform 0.12s ease, border-color 0.14s ease, box-shadow 0.12s ease;
+}
+
+.v2-home-sec-btn::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: #8fa8c4;
 }
 
 .v2-home-sec-btn:active {
   transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 #090c12;
 }
 
-.v2-home-sec-btn.is-hub {
-  background: linear-gradient(180deg, #e3f9ff 0%, #c8eefc 100%);
+.v2-home-sec-btn.is-hub::before {
+  background: #3be8ff;
 }
 
 .v2-home-sec-btn strong {
   font-size: 13.5px;
   font-weight: 950;
+  color: #f2f7ff;
 }
 
 .v2-home-sec-btn small {
   font-size: clamp(9.5px, 2.7vw, 10.5px);
   white-space: nowrap;
   font-weight: 800;
-  color: #3c4d66;
+  color: #93b0cf;
+}
+
+/* 首页作战强度切换条（与小队切换条统一的深海工业视觉语言） */
+.v2-home-intensity-strip {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.v2-home-intensity-pill {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 5px 8px;
+  border: 2px solid #090c12;
+  border-radius: 8px;
+  background: rgba(13, 22, 36, 0.88);
+  box-shadow: 3px 3px 0 #090c12;
+  color: #cddff4;
+  font-size: 11px;
+  cursor: pointer;
+  transition: transform 0.1s ease, background 0.12s ease;
+}
+
+.v2-home-intensity-pill em {
+  font-style: normal;
+  font-size: 9.5px;
+  font-weight: 950;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #84b9e6;
+}
+
+.v2-home-intensity-pill strong {
+  font-size: 11.5px;
+  font-weight: 950;
+  white-space: nowrap;
+}
+
+.v2-hub-body .v2-home-intensity-pill {
+  padding: 5px 4px;
+  gap: 3px;
+}
+
+.v2-hub-body .v2-home-intensity-pill strong {
+  font-size: 10.5px;
+}
+
+.v2-hub-body .v2-home-intensity-pill small {
+  font-size: 9px;
+}
+
+.v2-home-intensity-pill small {
+  font-size: 9.5px;
+  font-weight: 800;
+  color: #8fa9c4;
+  white-space: nowrap;
+}
+
+.v2-home-intensity-pill.is-standard.is-active {
+  background: linear-gradient(180deg, #1b3650 0%, #112438 100%);
+  border-color: #3be8ff;
+  color: #ffffff;
+}
+
+.v2-home-intensity-pill.is-standard.is-active em {
+  background: #3be8ff;
+  color: #081522;
+}
+
+.v2-home-intensity-pill.is-overclock.is-active {
+  background: linear-gradient(180deg, #4b1420 0%, #2d0b14 100%);
+  border-color: #ff475e;
+  color: #fff2f4;
+}
+
+.v2-home-intensity-pill.is-overclock.is-active em {
+  background: #ff475e;
+  color: #ffffff;
+}
+
+.v2-home-intensity-pill.is-overclock.is-active small {
+  color: #ffd06b;
+}
+
+.v2-intensity-hud-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  margin-left: 5px;
+  border-radius: 4px;
+  border: 1.5px solid #090c12;
+  background: linear-gradient(180deg, #ff475e 0%, #d91c3a 100%);
+  color: #fff7f8;
+  font-size: 9.5px;
+  font-weight: 950;
+  letter-spacing: 0.04em;
+  vertical-align: middle;
 }
 
 .v2-home-version {
@@ -4560,29 +4770,34 @@ html.ios-standalone .v2-viewport {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
 }
 
 .v2-story-code {
+  min-width: 0;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 950;
   color: #c81e32;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
 }
 
 .v2-story-top-btns {
   display: flex;
   align-items: center;
-  gap: 6px;
+  flex-shrink: 0;
+  gap: 5px;
 }
 
 .v2-story-mini-btn,
 .v2-story-skip-btn {
-  padding: 4px 8px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding: 4px 7px;
   border: 2px solid #090c12;
   border-radius: 6px;
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 900;
   cursor: pointer;
 }
@@ -4599,8 +4814,8 @@ html.ios-standalone .v2-viewport {
 
 .v2-story-stage {
   position: relative;
-  min-height: 146px;
-  padding: 14px 12px;
+  min-height: 152px;
+  padding: 28px 12px 14px;
   border: 3px solid #090c12;
   border-radius: 10px;
   background: linear-gradient(135deg, #121c2c 0%, #1c2c42 100%);
@@ -4757,7 +4972,7 @@ html.ios-standalone .v2-viewport {
 
 .v2-story-act-node,
 .v2-story-ctrl-chip {
-  padding: 9px 6px;
+  padding: 8px 4px;
   border: 2px solid #090c12;
   border-radius: 8px;
   background: rgba(255, 255, 255, 0.94);
@@ -4790,9 +5005,10 @@ html.ios-standalone .v2-viewport {
 
 .v2-story-act-node strong,
 .v2-story-ctrl-chip strong {
-  font-size: 11.5px;
+  font-size: 10.5px;
   font-weight: 950;
   line-height: 1.25;
+  white-space: nowrap;
 }
 
 .v2-story-act-node em {
@@ -4983,15 +5199,28 @@ html.ios-standalone .v2-viewport {
 }
 
 .v2-setting-label strong {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
   font-size: 12.5px;
   font-weight: 950;
   color: #090c12;
+  white-space: nowrap;
+}
+
+.v2-setting-label strong em {
+  font-style: normal;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  font-weight: 900;
+  color: #0b78a3;
 }
 
 .v2-setting-label span {
   font-size: 10.5px;
   font-weight: 700;
   color: #4b5d76;
+  white-space: nowrap;
 }
 
 .v2-vol-pills,
@@ -5120,6 +5349,11 @@ html.ios-standalone .v2-viewport {
   min-height: 40px;
   padding: 6px 8px;
   font-size: 13px;
+  line-height: 1.28;
+}
+
+.v2-run-intermission .v2-result-actions-pair {
+  grid-template-columns: 1.55fr 1fr;
 }
 
 /* P1-08 战损关键节点时间轴 */
@@ -5294,21 +5528,24 @@ html.ios-standalone .v2-viewport {
   padding: 8px 6px;
 }
 
-.v2-home-sec-btn.is-workshop {
-  background: #fff2cc;
+.v2-home-sec-btn.is-workshop::before {
+  background: #ffb82e;
 }
 
 .v2-home-sec-btn.is-workshop.has-badge {
-  position: relative;
-  border-color: #090c12;
-  background: linear-gradient(180deg, #ffe27a 0%, #ffca2c 100%);
+  border-color: #d99b26;
+  background: linear-gradient(180deg, rgba(38, 34, 24, 0.96) 0%, rgba(19, 22, 34, 0.97) 100%);
+}
+
+.v2-home-sec-btn.is-workshop.has-badge small {
+  color: #ffd166;
 }
 
 .v2-home-sec-btn.is-workshop.has-badge::after {
   content: '';
   position: absolute;
-  top: 6px;
-  right: 6px;
+  top: 7px;
+  right: 7px;
   width: 7px;
   height: 7px;
   border-radius: 50%;
@@ -5452,6 +5689,7 @@ html.ios-standalone .v2-viewport {
 }
 
 .v2-scrap-pill {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -5461,17 +5699,20 @@ html.ios-standalone .v2-viewport {
   background: #141d2e;
   box-shadow: 3px 3px 0 #090c12;
   color: #ffca2c;
+  white-space: nowrap;
 }
 
 .v2-scrap-pill span {
   font-size: 10px;
   font-weight: 800;
   color: #cfe0f5;
+  white-space: nowrap;
 }
 
 .v2-scrap-pill strong {
   font-size: 15px;
   font-weight: 950;
+  white-space: nowrap;
 }
 
 .v2-workshop-sub {
@@ -6024,6 +6265,7 @@ html.ios-standalone .v2-viewport {
 }
 
 .v2-hub-deploy-stack {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: 7px;
@@ -6108,6 +6350,7 @@ html.ios-standalone .v2-viewport {
 }
 
 .v2-danger-btn {
+  flex-shrink: 0;
   padding: 8px 12px;
   border: 2.5px solid #090c12;
   border-radius: 8px;
@@ -6289,9 +6532,12 @@ html.ios-standalone .v2-viewport {
   padding: 8px 8px;
 }
 
-.v2-home-sec-btn.is-archive {
-  background: linear-gradient(180deg, #e8fbff 0%, #cceeff 100%);
-  color: #0b1b2b;
+.v2-home-sec-btn.is-archive::before {
+  background: #36e6a2;
+}
+
+.v2-home-sec-btn.is-archive small {
+  color: #93d6be;
 }
 
 .v2-hub-settings-btn.is-archive {
@@ -6899,8 +7145,10 @@ html.ios-standalone .v2-viewport {
 
 .v2-drill-hud-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 3px 6px;
   margin-bottom: 4px;
 }
 
@@ -6915,15 +7163,17 @@ html.ios-standalone .v2-viewport {
 }
 
 .v2-drill-hud-head strong {
-  flex: 1;
+  order: 2;
+  flex: 1 0 100%;
   min-width: 0;
   font-size: 12px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: 1.32;
+  white-space: normal;
+  overflow: visible;
 }
 
 .v2-drill-hud-btns {
+  order: 1;
   display: flex;
   gap: 4px;
   flex-shrink: 0;
@@ -7004,7 +7254,17 @@ html.ios-standalone .v2-viewport {
 }
 
 @media (min-width: 720px) {
+  .v2-home-actions {
+    max-width: 484px;
+  }
   .v2-home-secondary-row.is-quad {
     grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 7px;
+  }
+  .v2-home-secondary-row.is-quad .v2-home-sec-btn {
+    padding: 8px 4px;
+  }
+  .v2-home-secondary-row.is-quad .v2-home-sec-btn small {
+    font-size: 9.5px;
   }
 }

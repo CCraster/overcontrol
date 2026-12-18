@@ -297,7 +297,10 @@ export class CombatMotion {
       const power = ev.shielded ? 0.38 : ev.feedback?.kind === 'light_loss' ? 0.56 : 1;
       this.kick('hurt', power, -(ev.feedback?.direction ?? 0));
     } else if (ev.type === 'rail_fire' || ev.type === 'omni_ring_burst') {
-      this.kick('rail', ev.type === 'omni_ring_burst' ? 0.68 : 0.7, ev.lane ? -1 : 1);
+      const omegaBoost = ev.type === 'omni_ring_burst' && ev.omega ? 0.86 : ev.type === 'omni_ring_burst' ? 0.68 : 0.7;
+      this.kick('rail', omegaBoost, ev.lane ? -1 : 1);
+    } else if (ev.type === 'boss_phase') {
+      this.kick('blast', ev.phase === 4 ? 1.0 : 0.74, 0);
     } else if (ev.type === 'barrel_exploded' || ev.type === 'pylon_emp' || ev.type === 'boss_part_broken'
       || ev.type === 'boss_shield_broken' || ev.type === 'meta_plaque_shattered') {
       this.kick('blast', 0.78, Math.sign(playerX - ev.x));
@@ -2354,7 +2357,7 @@ export class PlayableFirstScene {
   private syncCombatWorld(snap: M1Snapshot, t: number, visualDt: number, scrollDelta: number): void {
     this.mechRig?.update(t, visualDt, snap.playerX, snap.playerTilt, snap.formation.mechs, this.motion.mech);
     const isRoute01 = Boolean(snap.boss?.active && snap.boss.encounterId === 'boss_route01');
-    const warningScale = snap.relicSummaries.some(item => item.id === 'analog_watch') ? 1.14 : 1;
+    const warningScale = snap.warningScale ?? (snap.relicSummaries.some(item => item.id === 'analog_watch') ? 1.14 : 1);
     this.bossRig?.sync(isRoute01 ? snap.boss : null, t, visualDt, warningScale);
     this.v2EncountersRig?.syncEncounter(isRoute01 ? null : snap.boss, t, warningScale);
     this.v2EncountersRig?.syncMechanics(snap, t);
@@ -2547,20 +2550,34 @@ export class PlayableFirstScene {
       ring.rotation.x += dt * bossSpinBoost * (idx === 1 ? 0.16 : -0.1);
     });
 
-    // 动态环境光照：Boss 战猩红警报频闪 + 解放终结 3.0 秒冷灰走廊化作金色斜射暖阳！
+    // 动态环境光照：Boss 战猩红警报频闪 + OMNI Ω 第四阶段绯金奇点裂变天幕 + 解放终结 3.0 秒金色斜射暖阳！
     const lib = snap.liberationBlend;
-    this.keyLight.color.copy(this.keyCoolColor).lerp(this.warningLight, .26 * pressure).lerp(this.keyWarmColor, lib);
-    this.keyLight.intensity = THREE.MathUtils.lerp(2.4, 3.65, lib);
-    this.hemiLight.color.copy(this.hemiCoolColor).lerp(this.hemiWarmColor, lib);
-    this.hemiLight.groundColor.set(this.actBiomeRig ? '#829bb6' : '#070b12');
+    const omegaAwakened =
+      snap.boss?.active &&
+      snap.boss.bossKind === 'omni99' &&
+      (snap.boss.phase === 'to_phase4' || snap.boss.phase === 4);
+    const omegaBlend = omegaAwakened
+      ? (snap.boss!.phase === 'to_phase4' ? snap.boss!.phaseProgress : snap.boss!.omniOmega?.enraged ? 1.0 : 0.82) * (1 - lib)
+      : 0;
+    const phaseFlashGlow = (snap.boss?.phaseTransitionFlash ?? 0) * (1 - lib);
+    this.keyLight.color
+      .copy(this.keyCoolColor)
+      .lerp(this.warningLight, Math.min(1, 0.26 * pressure + omegaBlend * 0.56 + phaseFlashGlow * 0.35))
+      .lerp(this.keyWarmColor, lib);
+    this.keyLight.intensity = THREE.MathUtils.lerp(2.4 + omegaBlend * 0.55 + phaseFlashGlow * 0.7, 3.65, lib);
+    this.hemiLight.color.copy(this.hemiCoolColor).lerp(this.warningLight, omegaBlend * 0.38).lerp(this.hemiWarmColor, lib);
+    this.hemiLight.groundColor.set(omegaBlend > 0.25 ? '#4c2638' : this.actBiomeRig ? '#829bb6' : '#070b12');
     this.hemiLight.intensity = THREE.MathUtils.lerp(this.actBiomeRig ? 1.25 : 0.48, 0.94, lib);
     if (this.scene.fog instanceof THREE.Fog) {
-      const heat = pressure * (1 - lib);
-      this.scene.fog.near = 34 - heat * 5;
-      this.scene.fog.far = 78 - heat * 10;
-      this.floorUniforms.uFogNear.value = 36 - heat * 5;
-      this.floorUniforms.uFogFar.value = 74 - heat * 10;
-      this.scene.fog.color.copy(this.fogCoolColor).lerp(this.warningLight, .12 * heat).lerp(this.fogWarmColor, lib);
+      const heat = Math.min(1, pressure * (1 - lib) + omegaBlend * 0.35);
+      this.scene.fog.near = 34 - heat * 6;
+      this.scene.fog.far = 78 - heat * 12;
+      this.floorUniforms.uFogNear.value = 36 - heat * 6;
+      this.floorUniforms.uFogFar.value = 74 - heat * 12;
+      this.scene.fog.color
+        .copy(this.fogCoolColor)
+        .lerp(this.warningLight, Math.min(0.65, 0.12 * heat + omegaBlend * 0.36))
+        .lerp(this.fogWarmColor, lib);
       this.floorUniforms.uFogColor.value.copy(this.scene.fog.color);
       this.floorUniforms.uLiberationWarmth.value = lib;
       this.squadRig.setEnvironment(lib, this.scene.fog.color, t);
@@ -2587,9 +2604,11 @@ export class PlayableFirstScene {
       (snap.boss.phase === 'entering' ||
         snap.boss.phase === 'to_phase2' ||
         snap.boss.phase === 'to_phase3' ||
+        snap.boss.phase === 'to_phase4' ||
         snap.boss.phase === 'liberating');
     const cineZoom = cinePhase
-      ? Math.sin(snap.boss!.phaseProgress * Math.PI) * (snap.boss!.phase === 'liberating' ? 0.72 : 0.88)
+      ? Math.sin(snap.boss!.phaseProgress * Math.PI) *
+        (snap.boss!.phase === 'liberating' ? 0.72 : snap.boss!.phase === 'to_phase4' ? 0.95 : 0.88)
       : 0;
 
     const rewardImpulse = snap.status === 'playing' ? this.motion.rewardImpulse(frameStart, reduced) : 0;

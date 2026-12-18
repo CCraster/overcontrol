@@ -28,6 +28,7 @@ export interface Act2Hd2dPack {
   enemyCoilSentinel: THREE.Texture;
   actId: 'act2';
   bossVolt02: THREE.Texture;
+  bossVolt02P3: THREE.Texture;
   eliteArcSweeper: THREE.Texture;
   eliteBroodmother: THREE.Texture;
   dispose: () => void;
@@ -40,6 +41,7 @@ export interface Act3Hd2dPack {
   enemyOrderAegis: THREE.Texture;
   actId: 'act3';
   bossOmni99: THREE.Texture;
+  bossOmni99P4: THREE.Texture;
   eliteHoloSentinel: THREE.Texture;
   eliteMirrorEngineers: THREE.Texture;
   dispose: () => void;
@@ -85,9 +87,11 @@ export interface Hd2dSpritePack {
   eliteTwinShield: THREE.Texture | null;
   eliteCrusher: THREE.Texture | null;
   bossVolt02: THREE.Texture | null;
+  bossVolt02P3: THREE.Texture | null;
   eliteArcSweeper: THREE.Texture | null;
   eliteBroodmother: THREE.Texture | null;
   bossOmni99: THREE.Texture | null;
+  bossOmni99P4: THREE.Texture | null;
   eliteHoloSentinel: THREE.Texture | null;
   eliteMirrorEngineers: THREE.Texture | null;
   activeActId: ActId;
@@ -168,6 +172,7 @@ export function loadActHd2dPack(actId: ActId, maxAnisotropy = 4): ActHd2dPack {
       ...damEnemies(load),
       ...damSwarmEnemies(load),
       bossVolt02: load('boss_volt02_dynamo.webp'),
+      bossVolt02P3: load('boss_volt02_dynamo_p3.webp'),
       eliteArcSweeper: load('elite_act2_sweeper.webp'),
       eliteBroodmother: load('elite_act2_broodmother.webp'),
     };
@@ -177,6 +182,7 @@ export function loadActHd2dPack(actId: ActId, maxAnisotropy = 4): ActHd2dPack {
     ...templeEnemies(load),
     ...templeSwarmEnemies(load),
     bossOmni99: load('boss_omni99_core.webp'),
+    bossOmni99P4: load('boss_omni99_omega_p4.webp'),
     eliteHoloSentinel: load('elite_act3_sentinel.webp'),
     eliteMirrorEngineers: load('elite_act3_mirror_mech.webp'),
   };
@@ -296,9 +302,11 @@ export function loadHd2dSpritePack(
     pack.eliteTwinShield = null;
     pack.eliteCrusher = null;
     pack.bossVolt02 = null;
+    pack.bossVolt02P3 = null;
     pack.eliteArcSweeper = null;
     pack.eliteBroodmother = null;
     pack.bossOmni99 = null;
+    pack.bossOmni99P4 = null;
     pack.eliteHoloSentinel = null;
     pack.eliteMirrorEngineers = null;
   };
@@ -332,9 +340,11 @@ export function loadHd2dSpritePack(
     eliteTwinShield: null,
     eliteCrusher: null,
     bossVolt02: null,
+    bossVolt02P3: null,
     eliteArcSweeper: null,
     eliteBroodmother: null,
     bossOmni99: null,
+    bossOmni99P4: null,
     eliteHoloSentinel: null,
     eliteMirrorEngineers: null,
     activeActId: initialActId,
@@ -388,6 +398,7 @@ export function loadHd2dSpritePack(
           break;
         case 'boss_volt02':
           pack.bossVolt02 = loadActTexOnce('boss_volt02_dynamo.webp');
+          pack.bossVolt02P3 = loadActTexOnce('boss_volt02_dynamo_p3.webp');
           pack.enemyArcStriker = loadActTexOnce('enemy_stage2_3_arc_striker.webp');
           break;
         case 'elite_3_1_holo_sentinel':
@@ -399,6 +410,7 @@ export function loadHd2dSpritePack(
           break;
         case 'boss_omni99':
           pack.bossOmni99 = loadActTexOnce('boss_omni99_core.webp');
+          pack.bossOmni99P4 = loadActTexOnce('boss_omni99_omega_p4.webp');
           pack.enemySanctuarySeraph = loadActTexOnce('enemy_stage3_3_sanctuary_seraph.webp');
           break;
       }

@@ -12,18 +12,18 @@ import { ArchiveTacticalArt } from './ArchiveTacticalArt';
 import { useModalFocusTrap } from './MobileInstallGuideModal';
 
 const CATEGORY_TABS: ReadonlyArray<{ id: ArchiveCategory; label: string }> = [
-  { id: 'enemies', label: '机制敌兵 (13)' },
-  { id: 'elites', label: '关底精英 (6)' },
-  { id: 'bosses', label: '主脑 Boss (3)' },
-  { id: 'weapons_props', label: '武器与机关 (10)' },
+  { id: 'enemies', label: `机制敌兵 (${TACTICAL_ARCHIVE_ENTRIES.filter((e) => e.category === 'enemies').length})` },
+  { id: 'elites', label: `关底精英 (${TACTICAL_ARCHIVE_ENTRIES.filter((e) => e.category === 'elites').length})` },
+  { id: 'bosses', label: `主脑 Boss (${TACTICAL_ARCHIVE_ENTRIES.filter((e) => e.category === 'bosses').length})` },
+  { id: 'weapons_props', label: `武器与机关 (${TACTICAL_ARCHIVE_ENTRIES.filter((e) => e.category === 'weapons_props').length})` },
 ];
 
 const DRILL_GROUP_TABS: ReadonlyArray<{ id: 'all' | TrainingDrillGroup; label: string }> = [
-  { id: 'all', label: '全部 16 课' },
-  { id: 'core', label: '基础技巧 (5)' },
-  { id: 'act', label: '分幕机关 (2)' },
-  { id: 'elites', label: '六大精英 (6)' },
-  { id: 'bosses', label: '关底 Boss (3)' },
+  { id: 'all', label: `全部 ${TRAINING_DRILLS.length} 课` },
+  { id: 'core', label: `基础技巧 (${TRAINING_DRILLS.filter((d) => d.group === 'core').length})` },
+  { id: 'act', label: `分幕机关 (${TRAINING_DRILLS.filter((d) => d.group === 'act').length})` },
+  { id: 'elites', label: `六大精英 (${TRAINING_DRILLS.filter((d) => d.group === 'elites').length})` },
+  { id: 'bosses', label: `关底 Boss (${TRAINING_DRILLS.filter((d) => d.group === 'bosses').length})` },
 ];
 
 function resolvePublicAsset(path: string): string {
@@ -132,7 +132,7 @@ export function TacticalArchiveModal({
             className={`v2-archive-tab-btn${activeTab === 'bestiary' ? ' is-active' : ''}`}
             onClick={() => setActiveTab('bestiary')}
           >
-            敌情与机制图鉴（32）
+            敌情与机制图鉴（{TACTICAL_ARCHIVE_ENTRIES.length}）
           </button>
           <button
             type="button"
@@ -241,9 +241,9 @@ export function TacticalArchiveModal({
 
             <div className="v2-archive-scroll">
               <div className="v2-drill-intro-banner">
-                <strong>全机制自由演练沙盒（16 课全覆盖）</strong>
+                <strong>全机制自由演练沙盒（{TRAINING_DRILLS.length} 课全覆盖）</strong>
                 <span>
-                  复用真实战斗引擎与三幕场景，涵盖全部机制怪、互斥补给、军火箱、大坝断路 EMP、圣殿假门接力、6 大精英与 3 大 Boss。演练自动补员永不战败、不消耗也不污染主线存档，通关后可留在场内持续试招。
+                  复用真实战斗引擎与三幕场景，涵盖全部机制怪、互斥补给、军火箱、大坝断路 EMP、圣殿假门接力、6 大精英与 3 大 Boss（含 OMNI Ω 终局四阶段）。演练自动补员永不战败、不消耗也不污染主线存档，通关后可留在场内持续试招。
                 </span>
               </div>
               <div className="v2-drill-list">

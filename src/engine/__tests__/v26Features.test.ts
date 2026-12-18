@@ -3,14 +3,26 @@ import { join } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createDefaultRunConfig, getWeaponDisplayName } from '../../content/campaign';
+import {
+  createDefaultRunConfig,
+  DAILY_CHALLENGE_VERSION,
+  getWeaponDisplayName,
+  MECHANIC_COUNTER_RULES,
+  OMNI_RING_ANGLE_MULT,
+} from '../../content/campaign';
 import {
   TACTICAL_ARCHIVE_ENTRIES,
   TRAINING_DRILLS,
   TRAINING_DRILL_MAP,
   type TrainingDrillId,
 } from '../../content/tacticalArchive';
-import { createMemoryStorageLockProvider } from '../../storage/saveStore';
+import {
+  applyDefeatScrapPersistence,
+  applyStageClearPersistence,
+  computeRunScrapReward,
+  createDefaultCampaignSaveV2,
+  createMemoryStorageLockProvider,
+} from '../../storage/saveStore';
 import {
   TRAINING_CLEAR_EPOCH_STORAGE_KEY,
   TRAINING_PROGRESS_STORAGE_KEY,
@@ -37,7 +49,16 @@ import {
 } from '../../ui/mobileInstallHint';
 import { LocalRecordNotice, MobileInstallGuideModal } from '../../v2/MobileInstallGuideModal';
 import { TacticalArchiveModal } from '../../v2/TacticalArchiveModal';
-import { M1CoreSimulation, type M1Enemy, type M1Projectile, type M1SpecialEnemyRole } from '../m1Prototype';
+import {
+  M1CoreSimulation,
+  getBossHudDirective,
+  getMechanicExposedMultiplier,
+  type M1Enemy,
+  type M1Projectile,
+  type M1Prop,
+  type M1SpecialEnemyRole,
+} from '../m1Prototype';
+import { evaluateActSpeciesHit } from '../enemies/actEnemies';
 
 type MutableEnv = {
   window?: unknown;
@@ -494,11 +515,12 @@ describe('v2.6.0 全 9 类特殊机制怪防提前蒸发、伤害源穿透矩阵
       expect(target.mechanicTriggered, `${tc.role} 必须触发招牌机制`).toBe(true);
       expect(target.mechanicExposedTimer ?? 0, `${tc.role} 必须开启易伤窗口`).toBeGreaterThan(tc.expectedExposedSec - 0.35);
 
-      // 易伤窗口内精确校验 1.55x 倍率且不再锁血
+      // 易伤窗口内精确校验各角色专属高倍率（1.70x–1.90x）且不再锁血
+      const expectedMult = getMechanicExposedMultiplier(tc.role);
       const exposedHit = f.damageAgainstEnemy(target, 100, 'cyan', undefined, 'projectile');
       expect(exposedHit.exposed, `${tc.role} exposed`).toBe(true);
       expect(exposedHit.hpFloor, `${tc.role} 触发后解除锁血`).toBeUndefined();
-      expect(exposedHit.amount, `${tc.role} 1.55x 易伤`).toBeCloseTo(155, 2);
+      expect(exposedHit.amount, `${tc.role} ${expectedMult}x 易伤`).toBeCloseTo(100 * expectedMult, 2);
 
       // 易伤窗口经真实时间推进自然耗尽后恢复 1.0x（不手动改写计时器，P2-R2-07）
       target.hp = Math.max(target.hp, 10_000);
@@ -529,27 +551,28 @@ describe('v2.6.0 全 9 类特殊机制怪防提前蒸发、伤害源穿透矩阵
     const { f } = setupIsolated('1-3');
     f.spawnSpecialEnemy('cargo_truck', 0, -34);
     const truck = f.enemies[0]!;
-    expect(truck.maxHp).toBe(1250);
+    expect(truck.maxHp).toBe(1580);
     expect(truck.truckState).toBe('approach');
 
-    // 1) 普通弹道压至 40% 下限（500）
+    // 1) 普通弹道压至 45% 下限（Math.ceil(1580 * 0.45) = 711）
+    const expectedFloor = Math.ceil(1580 * 0.45);
     f.damageEnemy(truck, 5000, false, false, 'cyan', undefined, undefined, 'projectile');
-    expect(truck.hp).toBe(500);
+    expect(truck.hp).toBe(expectedFloor);
     expect(truck.dead).toBe(false);
 
     // 2) 导弹溅射同样受锁血限制，不能绕过
     f.damageEnemy(truck, 5000, false, false, undefined, undefined, undefined, 'missile_splash');
-    expect(truck.hp).toBe(500);
+    expect(truck.hp).toBe(expectedFloor);
 
-    // 3) 真实橙核爆炸在冲锋前即可穿透重甲与锁血（500 - 290 = 210）
+    // 3) 真实橙核爆炸在冲锋前即可穿透重甲与锁血（711 - 290 = 421）
     const barrel = f.spawnProp('fuel_barrel', 0, -34, 50);
     f.triggerBarrelExplosion(barrel);
-    expect(truck.hp).toBe(210);
+    expect(truck.hp).toBe(expectedFloor - 290);
 
-    // 4) 再命中一发基础伤害 1 的普通子弹，严禁回弹到 500，且事件伤害记为真实扣血 0
+    // 4) 再命中一发基础伤害 1 的普通子弹，严禁回弹到 45% 锁血下限，且事件伤害记为真实扣血 0
     f.pendingEvents.length = 0;
     f.damageEnemy(truck, 1, false, false, 'cyan', undefined, undefined, 'projectile');
-    expect(truck.hp).toBe(210);
+    expect(truck.hp).toBe(expectedFloor - 290);
     const hitEv = f.pendingEvents.find((e) => e.type === 'hit_enemy' && e.enemyId === truck.id);
     expect(hitEv?.damage).toBe(0);
 
@@ -576,7 +599,7 @@ describe('v2.6.0 全 9 类特殊机制怪防提前蒸发、伤害源穿透矩阵
 
       f.damageEnemy(e1!, 100, false, true, 'cyan', undefined, undefined, 'projectile');
       expect(500 - e1!.hp).toBeCloseTo(100, 1);
-      expect(500 - e2!.hp).toBeCloseTo(105.4, 1);
+      expect(500 - e2!.hp).toBeCloseTo(100 * 0.68 * getMechanicExposedMultiplier('healer_bot'), 1);
     }
     {
       const { f } = setupIsolated('1-3');
@@ -589,7 +612,7 @@ describe('v2.6.0 全 9 类特殊机制怪防提前蒸发、伤害源穿透矩阵
       e1!.mechanicExposedTimer = 2.0;
 
       f.damageEnemy(e1!, 100, false, true, 'cyan', undefined, undefined, 'projectile');
-      expect(500 - e1!.hp).toBeCloseTo(155, 1);
+      expect(500 - e1!.hp).toBeCloseTo(100 * getMechanicExposedMultiplier('healer_bot'), 1);
       expect(500 - e2!.hp).toBeCloseTo(68, 1);
     }
 
@@ -621,10 +644,10 @@ describe('v2.6.0 404 战术档案 32 词条全视觉映射、16 课实战演练�
     restoreEnv = null;
   });
 
-  it('精确校验全部 32 词条：18 条精准 HD-2D 资产（两帧图集 cols=2）+ 14 条专属矢量插画，0 错配 0 占位', () => {
+  it('精确校验全部 33 词条：19 条精准 HD-2D 资产（两帧图集 cols=2）+ 14 条专属矢量插画，0 错配 0 占位', () => {
     const publicRoot = join(process.cwd(), 'public');
-    expect(TACTICAL_ARCHIVE_ENTRIES).toHaveLength(32);
-    expect(TRAINING_DRILLS).toHaveLength(16);
+    expect(TACTICAL_ARCHIVE_ENTRIES).toHaveLength(33);
+    expect(TRAINING_DRILLS).toHaveLength(17);
 
     let hd2dCount = 0;
     let svgCount = 0;
@@ -640,7 +663,7 @@ describe('v2.6.0 404 战术档案 32 词条全视觉映射、16 课实战演练�
         svgCount += 1;
       }
     }
-    expect(hd2dCount).toBe(18);
+    expect(hd2dCount).toBe(19);
     expect(svgCount).toBe(14);
 
     // 校验两张两帧图集精确 cols=2
@@ -668,7 +691,8 @@ describe('v2.6.0 404 战术档案 32 词条全视觉映射、16 课实战演练�
         onClose: () => {},
       }),
     );
-    expect(htmlBestiary).toContain('敌情与机制图鉴（32）');
+    expect(htmlBestiary).toContain(`敌情与机制图鉴（${TACTICAL_ARCHIVE_ENTRIES.length}）`);
+    expect(htmlBestiary).toContain('主脑 Boss (4)');
     expect(htmlBestiary).toContain('v2-archive-svg');
     expect(htmlBestiary).toContain('background-size:200% 100%');
     expect(htmlBestiary).not.toContain('v2-archive-thumb is-icon');
@@ -681,7 +705,9 @@ describe('v2.6.0 404 战术档案 32 词条全视觉映射、16 课实战演练�
         onClose: () => {},
       }),
     );
-    expect(htmlDrills).toContain('DRILL-16');
+    expect(htmlDrills).toContain('DRILL-17');
+    expect(htmlDrills).toContain(`全部 ${TRAINING_DRILLS.length} 课`);
+    expect(htmlDrills).toContain('关底 Boss (4)');
     expect(htmlDrills).toContain('已演练');
   });
 
@@ -1255,9 +1281,9 @@ describe('v2.6.0 404 战术档案 32 词条全视觉映射、16 课实战演练�
     const homeTsx = readFileSync(join(process.cwd(), 'src', 'v2', 'HomeAndStoryShell.tsx'), 'utf8');
     expect(homeTsx).toContain('TRAINING_DRILLS.length');
     expect(homeTsx).not.toContain('10 课演练');
-    // 校验包版本已升级至 2.6.0（P2-09）
+    // 校验包版本已升级至 2.7.0
     const pkg = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8')) as { version: string };
-    expect(pkg.version).toBe('2.6.0');
+    expect(pkg.version).toBe('2.7.0');
   });
 
   it('跨帧率演练确定性（P1-R3-01）：6/20/30/60/90/120 Hz 下 DRILL-12 有效伤害、通关时刻与 DRILL-01 过门判定严格一致', () => {
@@ -1965,5 +1991,1686 @@ describe('v2.6.0 404 战术档案 32 词条全视觉映射、16 课实战演练�
       env.restore();
       restoreEnv = null;
     }
+  });
+});
+
+describe('v2.7.0 硬核反制、高压协议、暗色首页与 OMNI Ω 第四阶段全链路回归', () => {
+  it('首页底部四键已统一为深海工业暗底 + 顶边功能色条，且提供高压协议切换条', () => {
+    const css = readFileSync(join(process.cwd(), 'src', 'v2', 'v2Styles.css'), 'utf8');
+    expect(css).toMatch(/\.v2-home-sec-btn\s*\{[^}]*linear-gradient\(180deg,\s*rgba\(22,\s*34,\s*52/);
+    expect(css).not.toMatch(/\.v2-home-sec-btn\.is-workshop\.has-badge\s*\{[^}]*#fff4cc/);
+    expect(css).toContain('.v2-home-intensity-strip');
+    expect(css).toContain('.v2-boss-bar.is-omega');
+    expect(css).toContain('.v2-cine-overlay.is-omega');
+
+    const publicRoot = join(process.cwd(), 'public');
+    expect(existsSync(join(publicRoot, 'assets/hd2d/boss_volt02_dynamo_p3.webp'))).toBe(true);
+    expect(existsSync(join(publicRoot, 'assets/hd2d/boss_omni99_omega_p4.webp'))).toBe(true);
+  });
+
+  it('高压协议（overclock）带来独立倍率提升与 +30% 零件加成，且每日异常严格排除', () => {
+    const stdReward = computeRunScrapReward({
+      victory: true,
+      rank: 'A',
+      progress: 1,
+      kills: 40,
+      mode: 'campaign',
+      combatIntensity: 'standard',
+    });
+    const ocReward = computeRunScrapReward({
+      victory: true,
+      rank: 'A',
+      progress: 1,
+      kills: 40,
+      mode: 'campaign',
+      combatIntensity: 'overclock',
+    });
+    expect(ocReward).toBe(Math.round(stdReward * 1.3));
+
+    const dailyStd = computeRunScrapReward({
+      victory: true,
+      rank: 'A',
+      progress: 1,
+      kills: 40,
+      mode: 'daily_breach',
+      combatIntensity: 'standard',
+    });
+    const dailyOc = computeRunScrapReward({
+      victory: true,
+      rank: 'A',
+      progress: 1,
+      kills: 40,
+      mode: 'daily_breach',
+      combatIntensity: 'overclock',
+    });
+    expect(dailyOc).toBe(dailyStd);
+
+    const save = createDefaultCampaignSaveV2();
+    expect(save.selectedCombatIntensity).toBe('standard');
+    const clearOc = applyStageClearPersistence(
+      save,
+      {
+        runId: 'oc-clear-1',
+        stageId: '1-1',
+        squadId: 'engineers',
+        rank: 'A',
+        score: 18000,
+        elapsedSec: 88,
+        kills: 40,
+        ascensionLevel: 0,
+        mode: 'campaign',
+        debugTainted: false,
+        combatIntensity: 'overclock',
+      },
+      () => true,
+    );
+    const clearStd = applyStageClearPersistence(
+      save,
+      {
+        runId: 'std-clear-1',
+        stageId: '1-1',
+        squadId: 'engineers',
+        rank: 'A',
+        score: 18000,
+        elapsedSec: 88,
+        kills: 40,
+        ascensionLevel: 0,
+        mode: 'campaign',
+        debugTainted: false,
+        combatIntensity: 'standard',
+      },
+      () => true,
+    );
+    expect(clearOc.earnedScrap).toBeGreaterThan(clearStd.earnedScrap);
+
+    const defeatStd = applyDefeatScrapPersistence(
+      save,
+      {
+        runId: 'std-defeat-1',
+        progress: 0.7,
+        kills: 20,
+        mode: 'campaign',
+        combatIntensity: 'standard',
+      },
+      () => true,
+    );
+    const defeatOc = applyDefeatScrapPersistence(
+      save,
+      {
+        runId: 'oc-defeat-1',
+        progress: 0.7,
+        kills: 20,
+        mode: 'campaign',
+        combatIntensity: 'overclock',
+      },
+      () => true,
+    );
+    expect(defeatOc.earnedScrap).toBe(Math.round(defeatStd.earnedScrap * 1.3));
+
+    // 高压协议下敌兵血量严格提升 +28%、首领血量 +25%、来袭战损 +30%（至少 +1）
+    const simStd = new M1CoreSimulation({ ...createDefaultRunConfig('1-3', 'engineers', 7701), combatIntensity: 'standard' });
+    const simOc = new M1CoreSimulation({ ...createDefaultRunConfig('1-3', 'engineers', 7701), combatIntensity: 'overclock' });
+    simStd.startRun();
+    simOc.startRun();
+    const fStd = simStd as unknown as {
+      enemies: M1Enemy[];
+      spawnSpecialEnemy: (r: M1SpecialEnemyRole, lane: 0 | 1, z: number) => void;
+      damageSquad: (lost: number, x: number, z: number, cause: string, id: number) => void;
+    };
+    const fOc = simOc as unknown as typeof fStd;
+    fStd.enemies.length = 0;
+    fOc.enemies.length = 0;
+    fStd.spawnSpecialEnemy('cargo_truck', 0, -30);
+    fOc.spawnSpecialEnemy('cargo_truck', 0, -30);
+    expect(fOc.enemies[0]!.maxHp).toBe(Math.round(fStd.enemies[0]!.maxHp * 1.28));
+
+    const stdBefore = simStd.getSnapshot().troopCount;
+    const ocBefore = simOc.getSnapshot().troopCount;
+    fStd.damageSquad(2, 0, 1.45, 'enemy_swarm', 101);
+    fOc.damageSquad(2, 0, 1.45, 'enemy_swarm', 101);
+    expect(ocBefore - simOc.getSnapshot().troopCount).toBe(3);
+    expect(stdBefore - simStd.getSnapshot().troopCount).toBe(2);
+  });
+
+  it('方案 B 硬核克制反差：硬打非克制大幅减伤，触发正确反制大幅增伤（含 200 维修强奶与棱镜 0.22x 折射）', () => {
+    const { f } = setupIsolated('3-2');
+    f.spawnSpecialEnemy('prism_weaver', 0, -28);
+    const real = f.enemies.find((e) => e.role === 'prism_weaver' && !e.isHoloDecoy)!;
+    const decoy = f.enemies.find((e) => e.role === 'prism_weaver' && e.isHoloDecoy)!;
+    expect(decoy.maxHp).toBeGreaterThanOrEqual(195);
+
+    const beforeBreak = f.damageAgainstEnemy(real, 100, 'cyan', undefined, 'projectile');
+    expect(beforeBreak.amount).toBeCloseTo(22, 1);
+
+    // 击碎幻影后立刻开启 1.90x 破幻易伤
+    f.damageEnemy(decoy, 5000, false, false, 'cyan', undefined, undefined, 'projectile');
+    expect(decoy.dead).toBe(true);
+    const afterBreak = f.damageAgainstEnemy(real, 100, 'cyan', undefined, 'projectile');
+    expect(afterBreak.exposed).toBe(true);
+    expect(afterBreak.amount).toBeCloseTo(190, 1);
+
+    // 分幕物种硬核反差校验
+    const seraph: M1Enemy = {
+      ...real,
+      species: 'sanctuary_seraph',
+      phaseCloakActive: true,
+    };
+    const plainProj = { weaponId: 'rivet_rifle', kind: 'cyan', source: 'player', x: 0, originX: 0 } as M1Projectile;
+    const sonicProj = { weaponId: 'sonic_cannon', kind: 'wave', source: 'player', x: 0, originX: 0 } as M1Projectile;
+    expect(evaluateActSpeciesHit(seraph, plainProj, 0, false).multiplier).toBeCloseTo(0.46, 2);
+    const shatter = evaluateActSpeciesHit(seraph, sonicProj, 0, false);
+    expect(shatter.multiplier).toBeCloseTo(1.68, 2);
+    expect(shatter.shatteredEffect).toBe('mirage_shatter');
+
+    // 分幕物种全覆盖：hydro_skimmer / coil_sentinel 正面电弧 / order_aegis 绕侧不与通用 2.25x 叠乘
+    const hydro: M1Enemy = { ...real, role: 'drone', species: 'hydro_skimmer' };
+    expect(evaluateActSpeciesHit(hydro, plainProj, 0, false).multiplier).toBeCloseTo(0.78, 2);
+    const arcProj = { weaponId: 'arc_coil', kind: 'cyan', source: 'player', x: 0, originX: 0 } as M1Projectile;
+    expect(evaluateActSpeciesHit(hydro, arcProj, 0, false).multiplier).toBeCloseTo(1.62, 2);
+
+    const aegis: M1Enemy = { ...real, role: 'shieldbot', species: 'order_aegis', shieldActive: true, shieldLane: 1, x: 1.6 };
+    const flankProj = { weaponId: 'rivet_rifle', kind: 'cyan', source: 'player', x: 1.6, originX: -1.6 } as M1Projectile;
+    const aegisHit = evaluateActSpeciesHit(aegis, flankProj, -1.6, false);
+    expect(aegisHit.multiplier).toBeCloseTo(2.25, 2);
+    expect(aegisHit.replacesFlankMult).toBe(true);
+  });
+
+  it('3-3 OMNI Ω 第四阶段全周期：双拍裁决、奇点过载锚瘫痪 1.85x 破核、半血二档狂暴与击杀胜利', () => {
+    const sim = new M1CoreSimulation(createDefaultRunConfig('3-3', 'couriers', 330777));
+    sim.jumpToDebugPhase('encounter_p4', 330777);
+    let snap = sim.getSnapshot();
+    expect(snap.boss?.bossKind).toBe('omni99');
+    expect(snap.boss?.phase).toBe(4);
+    expect(snap.boss?.omniOmega?.enraged).toBe(false);
+
+    // 常态 0.42x 奇点护幕下直接硬打伤害明显偏低
+    const f = sim as unknown as {
+      boss: NonNullable<typeof snap.boss>;
+      playerX: number;
+      targetX: number;
+      props: M1Prop[];
+      spawnProp: (kind: string, lane: 0 | 1, z: number, hp: number) => M1Prop;
+      triggerBarrelExplosion: (
+        prop: M1Prop,
+        byFriendlyFire?: boolean,
+        triggerSource?: 'player' | 'turret' | 'auto' | 'collision',
+        suppressGenericCallout?: boolean,
+        shotOriginX?: number,
+      ) => void;
+    };
+    const hpBeforeShielded = f.boss.hp;
+    sim.setTargetX(0);
+    for (let i = 0; i < 36; i += 1) sim.step(1 / 60);
+    const shieldedDmg = hpBeforeShielded - f.boss.hp;
+    expect(shieldedDmg).toBeGreaterThan(0);
+
+    // 停在中线 x=0 无法借过载锚瘫痪 OMNI Ω（P1-01 防停手白赢）
+    const centerAnchor = f.spawnProp('fuel_barrel', 1, -14, 100);
+    centerAnchor.omegaAnchorCycle = f.boss.omniOmega!.cycle;
+    centerAnchor.omegaAnchorSafeLane = 1;
+    f.playerX = f.targetX = 0;
+    f.triggerBarrelExplosion(centerAnchor, false, 'player', false, 0);
+    expect(sim.getSnapshot().boss?.stunTimer).toBe(0);
+
+    // 主动切至安全侧引爆本轮奇点过载锚 -> 瘫痪 2.4s + 开启 1.85x 核心破防，同时间窗口输出飙升
+    f.boss.omniOmega!.judgment = {
+      lane: 0,
+      beat: 0,
+      progress: 0.4,
+      phase: 'charging',
+      burstFlash: 0,
+      followupDelay: 0,
+      hitAnyBeat: false,
+      chargeDuration: 0.96,
+      remainingSec: 0.58,
+    };
+    const anchor = f.spawnProp('fuel_barrel', 1, -14, 100);
+    anchor.omegaAnchorCycle = f.boss.omniOmega!.cycle;
+    anchor.omegaAnchorSafeLane = 1;
+    f.playerX = f.targetX = 1.65;
+    anchor.hp = 0;
+    f.triggerBarrelExplosion(anchor, false, 'player', false, 1.65);
+    snap = sim.getSnapshot();
+    expect(snap.boss?.stunTimer).toBeGreaterThan(2.0);
+    expect(snap.boss?.omniOmega?.exposedTimer).toBeGreaterThan(2.2);
+    expect(snap.boss?.omniOmega?.anchorsBroken).toBe(1);
+
+    const hpBeforeExposed = f.boss.hp;
+    for (let i = 0; i < 36; i += 1) sim.step(1 / 60);
+    const exposedDmg = hpBeforeExposed - f.boss.hp;
+    expect(exposedDmg).toBeGreaterThan(shieldedDmg * 2.5);
+
+    // P2-05：残血 0.4 时再引爆锚绝不反向回血至 1
+    f.boss.omniOmega!.hp = 0.4;
+    f.boss.hp = 0.4;
+    f.boss.stunTimer = 0;
+    f.boss.omniOmega!.judgment = {
+      lane: 0,
+      beat: 0,
+      progress: 0.4,
+      phase: 'charging',
+      burstFlash: 0,
+      followupDelay: 0,
+      hitAnyBeat: false,
+      chargeDuration: 0.96,
+      remainingSec: 0.58,
+    };
+    const lowAnchor = f.spawnProp('fuel_barrel', 1, -14, 100);
+    lowAnchor.omegaAnchorCycle = f.boss.omniOmega!.cycle;
+    lowAnchor.omegaAnchorSafeLane = 1;
+    lowAnchor.hp = 0;
+    f.triggerBarrelExplosion(lowAnchor, false, 'player', false, 1.65);
+    expect(f.boss.omniOmega!.hp).toBeCloseTo(0.4, 5);
+
+    // 压入 50% 血线以下触发真狂暴二档（enraged=true + phaseTransitionFlash）
+    f.boss.omniOmega!.hp = Math.round(f.boss.omniOmega!.maxHp * 0.45);
+    f.boss.hp = f.boss.omniOmega!.hp;
+    f.boss.stunTimer = 0;
+    (sim as unknown as { hitstopTimer: number }).hitstopTimer = 0;
+    sim.step(1 / 60);
+    expect(sim.getSnapshot().boss?.omniOmega?.enraged).toBe(true);
+
+    // 击杀 OMNI Ω 进入 liberating -> victory
+    f.boss.omniOmega!.hp = 1;
+    f.boss.hp = 1;
+    f.boss.omniOmega!.exposedTimer = 2.0;
+    sim.setTargetX(0);
+    let sawVictory = false;
+    for (let i = 0; i < 320 && !sawVictory; i += 1) {
+      const res = sim.step(1 / 60);
+      if (res.events.some((e) => e.type === 'victory')) sawVictory = true;
+    }
+    expect(sawVictory).toBe(true);
+    expect(sim.getSnapshot().status).toBe('victory');
+  });
+
+  it('DRILL-17（OMNI Ω 奇点暴走演练）：120 秒挂机与单次站危险侧均绝不通关，仅安全侧破锚 + 1.85x 核心伤害可完课且无正式剧情语音', () => {
+    // 1) 负向反作弊：挂机 120 秒绝不能完成任意目标，且不播放正式开场/结局语音（P2-03）
+    const afk = new M1CoreSimulation(createDefaultRunConfig('3-3', 'couriers', 17));
+    afk.startTrainingDrill('boss_act3_omni_omega');
+    const drillVoices: string[] = [];
+    for (let i = 0; i < 120 * 10; i += 1) {
+      const r = afk.step(0.1);
+      for (const ev of r.events) if (ev.type === 'voice') drillVoices.push(ev.lineId);
+    }
+    const afkDrill = afk.getSnapshot().trainingDrill!;
+    expect(afkDrill.completed).toBe(false);
+    expect(afkDrill.objectives.some((o) => o.done)).toBe(false);
+    expect(drillVoices).not.toContain('omni99_intro_3_3');
+    expect(drillVoices).not.toContain('omni99_boss_entry');
+    expect(drillVoices).not.toContain('omni99_epilogue');
+
+    // 2) 负向反作弊（P1-07）：开局仅向右滑一次并停手，危险道与站位重合不得自动完课
+    const rightAfk = new M1CoreSimulation(createDefaultRunConfig('3-3', 'couriers', 17));
+    rightAfk.startTrainingDrill('boss_act3_omni_omega');
+    rightAfk.setTargetX(1.68, 0);
+    for (let i = 0; i < 60 * 10; i += 1) {
+      rightAfk.step(1 / 60);
+    }
+    expect(rightAfk.getSnapshot().trainingDrill?.completed).toBe(false);
+    expect(rightAfk.getSnapshot().trainingDrill?.objectives[0]?.done).toBe(false);
+
+    // 3) 正向实操：等真实裁决投放安全侧奇点锚，主动切到安全侧击爆破锚并在 1.85x 窗口集火完课
+    const play = new M1CoreSimulation(createDefaultRunConfig('3-3', 'couriers', 17));
+    play.startTrainingDrill('boss_act3_omni_omega');
+    const playVoices: string[] = [];
+    for (let i = 0; i < 60 * 18; i += 1) {
+      const s = play.getSnapshot();
+      if (s.trainingDrill?.completed) break;
+      const anchor = s.props.find((p) => !p.destroyed && p.kind === 'fuel_barrel' && p.omegaAnchorSafeLane !== undefined);
+      if (s.boss?.stunTimer && s.boss.stunTimer > 0) {
+        play.setTargetX(0);
+      } else if (anchor) {
+        play.setTargetX(anchor.x);
+      } else if (s.boss?.omniOmega?.judgment?.phase === 'charging') {
+        play.setTargetX(s.boss.omniOmega.judgment.lane === 0 ? 1.76 : -1.76);
+      }
+      const res = play.step(1 / 60);
+      for (const ev of res.events) if (ev.type === 'voice') playVoices.push(ev.lineId);
+    }
+    expect(play.getSnapshot().trainingDrill?.completed).toBe(true);
+
+    // 4) 演练内击杀 OMNI Ω 不进入 victory 死锁、自动重生新实例、且不播正式结局 omni99_epilogue
+    const firstId = play.getSnapshot().boss?.bossInstanceId;
+    const fPlay = play as unknown as { boss: { hp: number; omniOmega?: { hp: number; exposedTimer: number } | null } };
+    fPlay.boss.hp = 1;
+    if (fPlay.boss.omniOmega) {
+      fPlay.boss.omniOmega.hp = 1;
+      fPlay.boss.omniOmega.exposedTimer = 2;
+    }
+    play.setTargetX(0);
+    for (let i = 0; i < 260; i += 1) {
+      const res = play.step(1 / 60);
+      for (const ev of res.events) if (ev.type === 'voice') playVoices.push(ev.lineId);
+    }
+    expect(play.getSnapshot().status).toBe('playing');
+    expect(play.getSnapshot().boss?.bossInstanceId).not.toBe(firstId);
+    expect(playVoices).not.toContain('omni99_epilogue');
+    expect(playVoices).not.toContain('omni99_boss_entry');
+    expect(playVoices).not.toContain('omni99_intro_3_3');
+  });
+
+  it('Codex R1 全量回归：P4 拉闸停手不白赢、高压急停致死保护、P4 同帧互杀隔离、导弹独立溅射、双拍有效滑步、单调进度与高压部件强化', () => {
+    // 1) P1-02：高压协议下剩余 6 兵 + 1 次急停撞 5 伤集装箱（实际 7 伤致死）必须触发急停保底 3 兵且记录 requestedLoss=7
+    const ocSim = new M1CoreSimulation({
+      ...createDefaultRunConfig('1-1', 'engineers', 7701),
+      combatIntensity: 'overclock',
+    });
+    ocSim.startRun();
+    const fOc = ocSim as unknown as {
+      troopCount: number;
+      aegisCharges: number;
+      estopCharges: number;
+      invulnTimer: number;
+      damageSquad: (loss: number, x: number, z: number, cause: 'container_block', id: number) => void;
+    };
+    fOc.troopCount = 6;
+    fOc.aegisCharges = 0;
+    fOc.estopCharges = 1;
+    fOc.invulnTimer = 0;
+    fOc.damageSquad(5, 0, 0, 'container_block', 99);
+    expect(ocSim.getSnapshot().status).toBe('playing');
+    expect(ocSim.getSnapshot().troopCount).toBe(3);
+    expect(ocSim.getSnapshot().estopCharges).toBe(0);
+    expect(ocSim.getDamageRecords().at(-1)?.requestedLoss).toBe(7);
+
+    // 2) P1-03：P4 同帧互杀（裁决致死 + 在途子弹命中 1 HP 核心）必须只触发战败，绝不同时进入解放或播 omni99_epilogue
+    const mkSim = new M1CoreSimulation(createDefaultRunConfig('3-3', 'engineers', 7702));
+    mkSim.jumpToBossPhase4(7702);
+    const fMk = mkSim as unknown as {
+      troopCount: number;
+      aegisCharges: number;
+      invulnTimer: number;
+      dashShieldTimer: number;
+      hitstopTimer: number;
+      playerX: number;
+      targetX: number;
+      boss: NonNullable<ReturnType<M1CoreSimulation['getSnapshot']>['boss']>;
+      projectiles: M1Projectile[];
+    };
+    fMk.troopCount = 1;
+    fMk.aegisCharges = 0;
+    fMk.invulnTimer = 0;
+    fMk.dashShieldTimer = 0;
+    fMk.hitstopTimer = 0;
+    fMk.playerX = fMk.targetX = -1.6;
+    fMk.boss.hp = 1;
+    fMk.boss.omniOmega!.hp = 1;
+    fMk.boss.omniOmega!.exposedTimer = 2;
+    fMk.boss.omniOmega!.judgment = {
+      lane: 0,
+      beat: 0,
+      progress: 0.999,
+      phase: 'charging',
+      burstFlash: 0,
+      followupDelay: 0,
+      hitAnyBeat: false,
+      chargeDuration: 0.96,
+      remainingSec: 0.001,
+    };
+    fMk.projectiles.push({
+      id: 99999,
+      x: 0,
+      y: 1,
+      z: fMk.boss.z + 0.2,
+      originX: -1.6,
+      vx: 0,
+      vz: -30,
+      damage: 500,
+      kind: 'cyan',
+      source: 'player',
+      pierceLeft: 0,
+      life: 0.5,
+      weaponId: 'rivet_rifle',
+    });
+    const mkRes = mkSim.step(1 / 60);
+    expect(mkRes.snapshot.status).toBe('defeat');
+    expect(mkRes.snapshot.boss?.phase).toBe(4);
+    expect(mkRes.events.some((e) => e.type === 'defeat')).toBe(true);
+    expect(mkRes.events.some((e) => e.type === 'liberation')).toBe(false);
+    expect(mkRes.events.some((e) => e.type === 'voice' && e.lineId === 'omni99_epilogue')).toBe(false);
+
+    // 3) P1-04：getTroopDpsScale() 明确断言 6 兵 1.0x 与高兵力封顶 2.62x（+162% 额外上限）
+    const dpsSim = new M1CoreSimulation(createDefaultRunConfig('1-3', 'engineers', 7703));
+    const fDps = dpsSim as unknown as { troopCount: number; getTroopDpsScale: () => number };
+    fDps.troopCount = 6;
+    expect(fDps.getTroopDpsScale()).toBeCloseTo(1.0, 5);
+    fDps.troopCount = 99;
+    expect(fDps.getTroopDpsScale()).toBeCloseTo(2.62, 5);
+
+    // 4) P1-06：导弹溅射严格按原始基础伤害 0.58x 与溅射目标自身倍率独立结算，绝不继承主目标侧击/物种倍率
+    const spSim = new M1CoreSimulation(createDefaultRunConfig('3-2', 'engineers', 7704));
+    spSim.startRun();
+    const fSp = spSim as unknown as {
+      beatsFired: boolean[];
+      enemies: M1Enemy[];
+      projectiles: M1Projectile[];
+      fireCooldown: number;
+      playerX: number;
+      targetX: number;
+      spawnSpecialEnemy: (role: M1SpecialEnemyRole, lane: 0 | 1, z: number, hp?: number) => void;
+    };
+    fSp.beatsFired.fill(true);
+    fSp.enemies = [];
+    fSp.projectiles = [];
+    fSp.fireCooldown = 100;
+    fSp.playerX = fSp.targetX = -1.6;
+    fSp.spawnSpecialEnemy('shieldbot', 1, -15, 500);
+    fSp.spawnSpecialEnemy('drone', 1, -16, 500);
+    const [primaryAegis, bystander] = fSp.enemies;
+    primaryAegis!.species = 'order_aegis';
+    primaryAegis!.shieldActive = true;
+    primaryAegis!.shieldLane = 1;
+    bystander!.species = 'spider_404';
+    const bystanderHpBefore = bystander!.hp;
+    fSp.projectiles.push({
+      id: 88888,
+      x: primaryAegis!.x,
+      y: 1,
+      z: primaryAegis!.z + 0.1,
+      originX: -1.6,
+      vx: 0,
+      vz: -20,
+      damage: 100,
+      kind: 'missile',
+      source: 'player',
+      pierceLeft: 0,
+      life: 0.5,
+      weaponId: 'micro_missiles',
+    });
+    spSim.step(1 / 60);
+    expect(bystanderHpBefore - bystander!.hp).toBeCloseTo(58, 1);
+
+    // 5) P1-09 + P1-10：P4 双拍裁决剩余时间由引擎输出、二拍无锚时 HUD 提示「闪避」，完整躲避双拍记为 2 次有效滑步 0 次空滑
+    const dSim = new M1CoreSimulation(createDefaultRunConfig('3-3', 'couriers', 7705));
+    dSim.jumpToBossPhase4(7705);
+    const fD = dSim as unknown as {
+      boss: NonNullable<ReturnType<M1CoreSimulation['getSnapshot']>['boss']>;
+      playerX: number;
+      targetX: number;
+      dashCooldown: number;
+      purposefulDashes: number;
+      emptyDashes: number;
+      triggerArcDash: (from: 0 | 1, to: 0 | 1) => void;
+    };
+    fD.boss.omniOmega!.anchorLane = null;
+    fD.boss.omniOmega!.judgment = {
+      lane: 0,
+      beat: 1,
+      progress: 0.4,
+      phase: 'charging',
+      burstFlash: 0,
+      followupDelay: 0,
+      hitAnyBeat: false,
+      chargeDuration: 0.77,
+      remainingSec: 0.462,
+    };
+    expect(getBossHudDirective(fD.boss)).toBe('奇点反手二拍封左 · 切右闪避!');
+    fD.purposefulDashes = 0;
+    fD.emptyDashes = 0;
+    fD.triggerArcDash(0, 1);
+    expect(fD.purposefulDashes).toBe(1);
+    expect(fD.emptyDashes).toBe(0);
+
+    // 6) P1-11 + P1-12 + P2-01 + P2-02 + P2-04：单调关卡进度、高压协议牌匾/四环 +25% 血量、档案数值与引擎同源、jumpToBossPhase4 清空旧连闯残留、每日版本升级
+    const runSim = new M1CoreSimulation({
+      ...createDefaultRunConfig('1-3', 'engineers', 7706),
+      mode: 'overcontrol_run',
+      carryOver: { coreBuild: 'missile_turrets', relicLevels: { red_estop: 1 }, weaponModules: ['arc_chain_mod'] },
+    });
+    runSim.startRun();
+    runSim.jumpToBossPhase4(7706);
+    const p4Snap = runSim.getSnapshot();
+    expect(p4Snap.turrets).toHaveLength(0);
+    expect(p4Snap.estopCharges).toBe(0);
+    expect(p4Snap.weaponModules).toEqual([]);
+    expect(p4Snap.progress).toBeGreaterThanOrEqual(0.92);
+
+    // 3-3 拉闸 -> to_phase4 -> P4 进度严格单调递增不倒退
+    const monoSim = new M1CoreSimulation(createDefaultRunConfig('3-3', 'engineers', 7707));
+    monoSim.jumpToBossPhase3(7707);
+    const beforePullProg = monoSim.getSnapshot().progress;
+    monoSim.setTargetX(1.65);
+    for (let i = 0; i < 15; i += 1) monoSim.step(0.1);
+    monoSim.setTargetX(0);
+    for (let i = 0; i < 15; i += 1) monoSim.step(0.1);
+    expect(monoSim.setMasterSwitchPull(1, true)).toBe(true);
+    let prevProg = beforePullProg;
+    for (let i = 0; i < 25; i += 1) {
+      const nextProg = monoSim.step(0.1).snapshot.progress;
+      expect(nextProg).toBeGreaterThanOrEqual(prevProg - 1e-9);
+      prevProg = nextProg;
+    }
+
+    // 高压协议 OMNI 假牌匾血量 4375（3500 * 1.25）
+    const ocOmni = new M1CoreSimulation({
+      ...createDefaultRunConfig('3-3', 'engineers', 7708),
+      combatIntensity: 'overclock',
+    });
+    ocOmni.jumpToBossPhase2(7708);
+    expect(ocOmni.getSnapshot().boss?.metaPlaque?.maxHp).toBe(4375);
+
+    // P1-01 实测复现回归：重机甲 + 齐射拉下物理总闸后完全停手在中线 x=0，绝不可靠自动火力击爆过载锚无伤白赢
+    const p4Afk = new M1CoreSimulation({
+      ...createDefaultRunConfig('3-3', 'engineers', 100001),
+      carryOver: { coreBuild: 'heavy_mech_flak', synergyBuild: 'twin_barrages', troops: 78 },
+    });
+    p4Afk.jumpToBossPhase3(100001);
+    const fAfkP4 = p4Afk as unknown as { troopCount: number; coreBuild: string; synergyBuild: string; syncMechPromotion: () => void };
+    fAfkP4.troopCount = 78;
+    fAfkP4.coreBuild = 'heavy_mech_flak';
+    fAfkP4.synergyBuild = 'twin_barrages';
+    fAfkP4.syncMechPromotion();
+    p4Afk.setTargetX(1.65);
+    for (let i = 0; i < 12; i += 1) p4Afk.step(0.1);
+    p4Afk.setTargetX(0);
+    for (let i = 0; i < 12; i += 1) p4Afk.step(0.1);
+    expect(p4Afk.setMasterSwitchPull(1, true)).toBe(true);
+    // 拉闸后完全停止任何输入，持续运行至战败或 60 秒
+    for (let i = 0; i < 60 * 10 && p4Afk.getSnapshot().status === 'playing'; i += 1) {
+      p4Afk.step(0.1);
+    }
+    const p4AfkEnd = p4Afk.getSnapshot();
+    expect(p4AfkEnd.status).not.toBe('victory');
+    expect(p4AfkEnd.boss?.omniOmega?.anchorsBroken ?? 0).toBe(0);
+
+    // P1-08 严格核心伤害归因回归：DRILL-17 中杂兵暴击与 1.55x 完美闪避窗口伤害绝不计入破锚爆发进度
+    const d17 = new M1CoreSimulation(createDefaultRunConfig('3-3', 'couriers', 17));
+    d17.startTrainingDrill('boss_act3_omni_omega');
+    const fD17 = d17 as unknown as {
+      boss: NonNullable<ReturnType<M1CoreSimulation['getSnapshot']>['boss']>;
+      pendingEvents: Array<Record<string, unknown>>;
+      trainingDrill: { omegaAnchorAuthorizedBossId: number | null; omegaAnchorAuthorizedWindowId: number; omegaBurstDamage: number } | null;
+      advanceTrainingDrill: (dt: number) => void;
+    };
+    fD17.trainingDrill!.omegaAnchorAuthorizedBossId = fD17.boss.bossInstanceId;
+    fD17.trainingDrill!.omegaAnchorAuthorizedWindowId = 1;
+    fD17.boss.omniOmega!.breakWindowId = 2;
+    fD17.boss.omniOmega!.exposedReason = 'perfect_dodge';
+    fD17.boss.omniOmega!.exposedTimer = 1.8;
+    // 注入非核心暴击（无 bossInstanceId）+ 完美闪避窗口核心暴击（omegaExposeReason='perfect_dodge'）
+    fD17.pendingEvents.push(
+      { type: 'hit_enemy', enemyId: 999, x: 0, z: -10, damage: 1800, crit: true, shielded: false },
+      {
+        type: 'hit_enemy',
+        x: 0,
+        z: -12,
+        damage: 1800,
+        crit: true,
+        shielded: false,
+        bossInstanceId: fD17.boss.bossInstanceId,
+        omegaExposeReason: 'perfect_dodge',
+        omegaBreakWindowId: 2,
+      },
+    );
+    fD17.advanceTrainingDrill(1 / 60);
+    expect(fD17.trainingDrill!.omegaBurstDamage).toBe(0);
+    expect(d17.getSnapshot().trainingDrill?.objectives[1]?.done).toBe(false);
+
+    // P2-01 + P2-04：档案数值与引擎唯一事实源一致，每日挑战版本已隔离
+    expect(DAILY_CHALLENGE_VERSION).toBe('v2-daily-3');
+    expect(
+      TACTICAL_ARCHIVE_ENTRIES.find((e) => e.id === 'enemy_cargo_truck')?.armorOrTriggerNote,
+    ).toContain(`${MECHANIC_COUNTER_RULES.cargo_truck.preLightMult.toFixed(2)}x`);
+    expect(
+      TACTICAL_ARCHIVE_ENTRIES.find((e) => e.id === 'boss_omni99')?.counterTips.join(' '),
+    ).toContain(`${OMNI_RING_ANGLE_MULT.armor.toFixed(2)}x`);
+  });
+
+  it('Codex R2 全量回归：二拍反冲不撞锚白赢、线圈盾卫电弧侧击不叠乘、开箱不吞在途弹丸、链闪尊重分幕物种护甲及 6 项 P2 闭环', () => {
+    // 1) R2-P1-01：DRILL-17 首拍停留中线，二拍出现封左提示时反向冲进左危险道，旧锚已清零且绝不撞爆破锚或完课，也不记有效滑步
+    const r2Drill = new M1CoreSimulation(createDefaultRunConfig('3-3', 'couriers', 17));
+    r2Drill.startTrainingDrill('boss_act3_omni_omega');
+    let sawBeat1 = false;
+    let sawStunOnBeat1 = false;
+    for (let fIdx = 0; fIdx < 240; fIdx += 1) {
+      const s = r2Drill.getSnapshot();
+      const j = s.boss?.omniOmega?.judgment;
+      if (!sawBeat1 && j?.phase === 'charging' && j.beat === 1) {
+        sawBeat1 = true;
+        // 确认进入二拍时已无残留奇点过载锚
+        const staleAnchors = s.props.filter((p) => !p.destroyed && p.omegaAnchorCycle !== undefined);
+        expect(staleAnchors).toHaveLength(0);
+        expect(s.boss?.omniOmega?.anchorLane).toBeNull();
+        // 反向冲进二拍危险道
+        r2Drill.setTargetX(j.lane === 0 ? -1.68 : 1.68, fIdx / 60);
+      }
+      const res = r2Drill.step(1 / 60);
+      if (sawBeat1 && res.events.some((e) => e.type === 'barrel_exploded' && e.omegaAnchorStunned)) {
+        sawStunOnBeat1 = true;
+      }
+    }
+    expect(sawBeat1).toBe(true);
+    expect(sawStunOnBeat1).toBe(false);
+    expect(r2Drill.getSnapshot().trainingDrill?.completed).toBe(false);
+    expect(r2Drill.getSnapshot().trainingDrill?.objectives[0]?.done).toBe(false);
+    expect((r2Drill as unknown as { purposefulDashes: number }).purposefulDashes).toBe(0);
+
+    // 2) R2-P1-02 + R3-P1-02 + R3-P1-03：coil_sentinel 首击正面破盾 215、侧击 225（不叠乘），过载期间连续电弧严格按 1.75x 且不续杯时长；真实 shield_lockdown 种子 100002 下 order_aegis 维持独立 225、coil_sentinel 侧击 260
+    const hitHeavyShield = (
+      stageId: '2-1' | '3-1',
+      seed: number,
+      species: 'coil_sentinel' | 'order_aegis',
+      originX: number,
+      weaponId: 'arc_coil' | 'dual_pulse',
+      modules: string[] = [],
+      overrideNormalMutator = false,
+      extraFollowupArcHits = 0,
+    ) => {
+      const sim = new M1CoreSimulation(createDefaultRunConfig(stageId, 'engineers', seed));
+      sim.startRun();
+      const f = sim as unknown as {
+        fireCooldown: number;
+        mutator: { id: string };
+        enemies: Array<Record<string, unknown>>;
+        projectiles: Array<Record<string, unknown>>;
+        props: unknown[];
+        gates: unknown[];
+        hitstopTimer: number;
+        spawnSpecialEnemy: (role: string, lane: 0 | 1, z: number, hp: number) => void;
+      };
+      if (overrideNormalMutator) f.mutator = { id: 'standard_test' };
+      f.fireCooldown = 999;
+      f.hitstopTimer = 0;
+      f.enemies = [];
+      f.props = [];
+      f.gates = [];
+      f.spawnSpecialEnemy('shieldbot', 1, -10, 5000);
+      const target = f.enemies[0]!;
+      target.species = species;
+      target.shieldActive = true;
+      target.shieldLane = 1;
+      target.shieldVisualYaw = -0.34;
+      target.speciesOverloadTimer = 0;
+      const hits: number[] = [];
+      const timers: number[] = [];
+      for (let i = 0; i <= extraFollowupArcHits; i += 1) {
+        if (i > 0) {
+          // 推进 0.5s 观察过载计时器自然递减且不会被后续电弧命中重新续杯至 2.8s
+          f.projectiles = [];
+          for (let step = 0; step < 30; step += 1) {
+            f.fireCooldown = 999;
+            sim.step(1 / 60);
+          }
+        }
+        const before = target.hp as number;
+        f.fireCooldown = 999;
+        f.hitstopTimer = 0;
+        f.projectiles = [
+          {
+            id: 901 + i,
+            x: target.x as number,
+            z: (target.z as number) + 0.2,
+            vx: 0,
+            vz: -30,
+            damage: 100,
+            life: 2,
+            kind: 'cyan',
+            source: 'player',
+            originX,
+            weaponId,
+            modules,
+            pierceLeft: 0,
+          },
+        ];
+        sim.step(1 / 60);
+        hits.push(before - (target.hp as number));
+        timers.push((target.speciesOverloadTimer as number) ?? 0);
+      }
+      return { mutatorId: f.mutator.id, hits, timers };
+    };
+    // shieldVisualYaw < 0 时护盾面向负 X 侧（左侧来弹为正面，右侧来弹为侧击）
+    const frontArcChain = hitHeavyShield('2-1', 8801, 'coil_sentinel', -1.6, 'arc_coil', [], true, 2);
+    expect(frontArcChain.hits[0]).toBeCloseTo(215, 1);
+    expect(frontArcChain.hits[1]).toBeCloseTo(175, 1);
+    expect(frontArcChain.hits[2]).toBeCloseTo(175, 1);
+    // 第二、三击过载计时器持续递减，不再无限刷新至 2.8s
+    expect(frontArcChain.timers[1]!).toBeLessThan(2.35);
+    expect(frontArcChain.timers[2]!).toBeLessThan(1.85);
+
+    const flankArcChain = hitHeavyShield('2-1', 8801, 'coil_sentinel', 1.6, 'arc_coil', [], true, 2);
+    expect(flankArcChain.hits[0]).toBeCloseTo(225, 1);
+    expect(flankArcChain.hits[1]).toBeCloseTo(175, 1);
+    expect(flankArcChain.hits[2]).toBeCloseTo(175, 1);
+
+    const flankArcModChain = hitHeavyShield('2-1', 8801, 'coil_sentinel', 1.6, 'dual_pulse', ['arc_chain_mod'], true, 1);
+    expect(flankArcModChain.hits[0]).toBeCloseTo(225, 1);
+    expect(flankArcModChain.hits[1]).toBeCloseTo(175, 1);
+
+    // R4-P2-02：绝缘重盾过载精确 168 个 60Hz 固定步（2.8s）即恢复护盾，不被浮点残差（4.77e-15）拖延至第 169 步
+    const step168Sim = new M1CoreSimulation(createDefaultRunConfig('2-1', 'engineers', 8806));
+    step168Sim.startRun();
+    const f168 = step168Sim as unknown as {
+      fireCooldown: number;
+      hitstopTimer: number;
+      mutator: { id: string };
+      enemies: Array<Record<string, unknown>>;
+      projectiles: Array<Record<string, unknown>>;
+      props: unknown[];
+      gates: unknown[];
+      spawnSpecialEnemy: (role: string, lane: 0 | 1, z: number, hp: number) => void;
+    };
+    f168.mutator = { id: 'standard_test' };
+    f168.fireCooldown = 999;
+    f168.hitstopTimer = 0;
+    f168.enemies = [];
+    f168.props = [];
+    f168.gates = [];
+    f168.spawnSpecialEnemy('shieldbot', 1, -18, 5000);
+    const coil168 = f168.enemies[0]!;
+    coil168.species = 'coil_sentinel';
+    coil168.shieldActive = true;
+    coil168.shieldLane = -1;
+    coil168.shieldVisualYaw = -0.34;
+    coil168.speciesOverloadTimer = 0;
+    const hp0 = coil168.hp as number;
+    f168.projectiles = [
+      { id: 920, x: coil168.x as number, z: (coil168.z as number) + 0.2, vx: 0, vz: -30, damage: 100, life: 2, kind: 'cyan', source: 'player', originX: -1.6, weaponId: 'arc_coil', pierceLeft: 0 },
+    ];
+    step168Sim.step(1 / 60);
+    expect(hp0 - (coil168.hp as number)).toBeCloseTo(215, 1);
+    expect(coil168.shieldActive).toBe(false);
+    // 推进 167 步后在第 168 步（满 2.8s）开枪，stepFixed 先更新行为再结算弹道，第 168 步即恢复护盾并触发新一轮 215 破盾
+    for (let s = 0; s < 167; s += 1) {
+      f168.fireCooldown = 999;
+      f168.projectiles = [];
+      coil168.z = -18;
+      step168Sim.step(1 / 60);
+    }
+    expect(coil168.shieldActive).toBe(false);
+    const hpBefore168 = coil168.hp as number;
+    f168.fireCooldown = 999;
+    f168.hitstopTimer = 0;
+    coil168.z = -18;
+    f168.projectiles = [
+      { id: 921, x: coil168.x as number, z: (coil168.z as number) + 0.2, vx: 0, vz: -30, damage: 100, life: 2, kind: 'cyan', source: 'player', originX: -1.6, weaponId: 'arc_coil', pierceLeft: 0 },
+    ];
+    step168Sim.step(1 / 60);
+    expect(hpBefore168 - (coil168.hp as number)).toBeCloseTo(215, 1);
+    expect(coil168.speciesOverloadTimer).toBeCloseTo(2.8, 3);
+
+    // R3-P1-03：真实 shield_lockdown 种子 100002 下 order_aegis 独立固定 225、coil_sentinel 侧击 260（不回归、不叠乘）
+    const lockdownAegis = hitHeavyShield('3-1', 100002, 'order_aegis', 1.6, 'dual_pulse', [], false, 0);
+    expect(lockdownAegis.mutatorId).toBe('shield_lockdown');
+    expect(lockdownAegis.hits[0]).toBeCloseTo(225, 1);
+    const lockdownCoilFlank = hitHeavyShield('2-1', 100002, 'coil_sentinel', 1.6, 'arc_coil', [], false, 0);
+    expect(lockdownCoilFlank.mutatorId).toBe('shield_lockdown');
+    expect(lockdownCoilFlank.hits[0]).toBeCloseTo(260, 1);
+    const lockdownCoilFront = hitHeavyShield('2-1', 100002, 'coil_sentinel', -1.6, 'arc_coil', [], false, 0);
+    expect(lockdownCoilFront.hits[0]).toBeCloseTo(215, 1);
+
+    // 3) R2-P1-03 + R3-P1-01：开箱延迟至本步全部弹丸结算完毕后生效，同轮三枚霰弹任意遍历顺序下当帧伤害、恢复后累计伤害、剩余弹丸坐标与穿透次数完全一致
+    const runCrateOrder = (crateBreakerFirst: boolean) => {
+      const sim = new M1CoreSimulation(createDefaultRunConfig('1-2', 'engineers', 8802));
+      sim.startRun();
+      const f = sim as unknown as {
+        fireCooldown: number;
+        hitstopTimer: number;
+        playerX: number;
+        enemies: Array<Record<string, unknown>>;
+        gates: unknown[];
+        props: Array<Record<string, unknown>>;
+        projectiles: Array<Record<string, unknown>>;
+        spawnProp: (kind: string, lane: 0 | 1, z: number, hp: number, rewardWeaponId?: string) => void;
+        spawnSpecialEnemy: (role: string, lane: 0 | 1, z: number, hp: number) => void;
+      };
+      f.fireCooldown = 999;
+      f.hitstopTimer = 0;
+      f.playerX = -0.58;
+      f.enemies = [];
+      f.gates = [];
+      f.props = [];
+      f.spawnProp('weapon_crate', 0, -11.45, 1, 'breach_shotgun');
+      f.spawnSpecialEnemy('drone', 0, -12.6, 500);
+      const loader = f.enemies[0]!;
+      loader.species = 'freight_loader';
+      loader.x = -1.19;
+      loader.z = -12.6;
+      const beforeHp = loader.hp as number;
+      const crateX = f.props[0]!.x as number;
+      const breaker = {
+        id: 1,
+        x: crateX,
+        z: -11.2,
+        vx: 0,
+        vz: -30,
+        damage: 30,
+        life: 1.2,
+        kind: 'flak',
+        source: 'player',
+        originX: -0.58,
+        weaponId: 'breach_shotgun',
+        pierceLeft: 0,
+      };
+      const pelletHit = {
+        id: 2,
+        x: -1.19,
+        z: -12.3,
+        vx: -2.2,
+        vz: -30,
+        damage: 30,
+        life: 1.2,
+        kind: 'flak',
+        source: 'player',
+        originX: -0.58,
+        weaponId: 'breach_shotgun',
+        pierceLeft: 1,
+      };
+      const pelletEdge = {
+        id: 3,
+        x: -1.12,
+        z: -12.25,
+        vx: -1.8,
+        vz: -30,
+        damage: 30,
+        life: 1.2,
+        kind: 'flak',
+        source: 'player',
+        originX: -0.58,
+        weaponId: 'breach_shotgun',
+        pierceLeft: 1,
+      };
+      f.projectiles = crateBreakerFirst ? [breaker, pelletHit, pelletEdge] : [pelletHit, pelletEdge, breaker];
+      sim.step(1 / 60);
+      const statusAtOpen = sim.getSnapshot().status;
+      const dmgAtOpen = beforeHp - (loader.hp as number);
+      const remainingSnap = f.projectiles
+        .map((p) => ({
+          id: p.id as number,
+          x: Number((p.x as number).toFixed(4)),
+          z: Number((p.z as number).toFixed(4)),
+          pierceLeft: p.pierceLeft as number,
+        }))
+        .sort((a, b) => a.id - b.id);
+      sim.selectWeaponCrateOption('extract_module');
+      for (let i = 0; i < 6; i += 1) {
+        f.fireCooldown = 999;
+        sim.step(1 / 60);
+      }
+      const totalDmgAfterResume = beforeHp - (loader.hp as number);
+      return {
+        statusAtOpen,
+        dmgAtOpen,
+        totalDmgAfterResume,
+        remainingSnap,
+      };
+    };
+    const firstOrder = runCrateOrder(true);
+    const lastOrder = runCrateOrder(false);
+    expect(firstOrder.statusAtOpen).toBe('choosing');
+    expect(lastOrder.statusAtOpen).toBe('choosing');
+    expect(firstOrder.dmgAtOpen).toBeGreaterThan(0);
+    expect(firstOrder.dmgAtOpen).toBeCloseTo(lastOrder.dmgAtOpen, 4);
+    expect(firstOrder.totalDmgAfterResume).toBeCloseTo(lastOrder.totalDmgAfterResume, 4);
+    expect(firstOrder.remainingSnap).toEqual(lastOrder.remainingSnap);
+
+    // R4-P1-01：多枚真实霰弹同帧竞争同一个 1 HP 军火箱时，全部 6 种数组排列的当帧伤害、恢复后累计伤害与剩余弹丸 ID 必须完全一致
+    const perms: Array<[number, number, number]> = [
+      [0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0],
+    ];
+    const runCompetingCratePerm = (perm: [number, number, number]) => {
+      const sim = new M1CoreSimulation(createDefaultRunConfig('1-2', 'engineers', 8802));
+      sim.startRun();
+      const f = sim as unknown as {
+        fireCooldown: number;
+        hitstopTimer: number;
+        playerX: number;
+        weaponId: string;
+        enemies: Array<Record<string, unknown>>;
+        gates: unknown[];
+        props: Array<Record<string, unknown>>;
+        projectiles: Array<Record<string, unknown>>;
+        spawnProp: (kind: string, lane: 0 | 1, z: number, hp: number, rewardWeaponId?: string) => void;
+        spawnSpecialEnemy: (role: string, lane: 0 | 1, z: number, hp: number) => void;
+      };
+      f.weaponId = 'breach_shotgun';
+      f.playerX = -0.8;
+      sim.setTargetX(-0.8);
+      f.hitstopTimer = 0;
+      f.enemies = [];
+      f.gates = [];
+      f.props = [];
+      f.projectiles = [];
+      f.spawnProp('weapon_crate', 0, -11.45, 1, 'arc_coil');
+      f.spawnSpecialEnemy('drone', 0, -12.6, 500);
+      const loader = f.enemies[0]!;
+      loader.species = 'freight_loader';
+      const beforeHp = loader.hp as number;
+      // 发射一轮真实破门霰弹（3 枚），随后按给定排列重排数组并推进至开箱
+      f.fireCooldown = 0;
+      sim.step(1 / 60);
+      expect(f.projectiles).toHaveLength(3);
+      f.projectiles = perm.map((idx) => f.projectiles[idx]!);
+      let openDmg = 0;
+      for (let i = 0; i < 20; i += 1) {
+        f.fireCooldown = 999;
+        sim.step(1 / 60);
+        if (sim.getSnapshot().status === 'choosing') {
+          openDmg = beforeHp - (loader.hp as number);
+          break;
+        }
+      }
+      expect(sim.getSnapshot().status).toBe('choosing');
+      const remainingIds = f.projectiles.map((p) => p.id as number).sort((a, b) => a - b);
+      sim.selectWeaponCrateOption('extract_module');
+      for (let i = 0; i < 12; i += 1) {
+        f.fireCooldown = 999;
+        sim.step(1 / 60);
+      }
+      return {
+        openDmg: Number(openDmg.toFixed(4)),
+        totalDmg: Number((beforeHp - (loader.hp as number)).toFixed(4)),
+        remainingIds,
+      };
+    };
+    const permBaseline = runCompetingCratePerm(perms[0]!);
+    for (const perm of perms.slice(1)) {
+      expect(runCompetingCratePerm(perm)).toEqual(permBaseline);
+    }
+
+    // R4-P1-02：1-3 即时换装过载加特林箱时，同帧已发射的旧铆钉枪弹丸无论遍历顺序前后均不得提前继承加特林链闪
+    const runGatlingInstantCrate = (breakerFirst: boolean) => {
+      const sim = new M1CoreSimulation(createDefaultRunConfig('1-3', 'engineers', 8807));
+      sim.startRun();
+      const f = sim as unknown as {
+        fireCooldown: number;
+        hitstopTimer: number;
+        coreBuild: string | null;
+        enemies: Array<Record<string, unknown>>;
+        gates: unknown[];
+        props: Array<Record<string, unknown>>;
+        projectiles: Array<Record<string, unknown>>;
+        spawnProp: (kind: string, lane: 0 | 1, z: number, hp: number, rewardWeaponId?: string) => void;
+        spawnSpecialEnemy: (role: string, lane: 0 | 1, z: number, hp: number) => void;
+      };
+      f.coreBuild = null;
+      f.fireCooldown = 999;
+      f.hitstopTimer = 0;
+      f.enemies = [];
+      f.gates = [];
+      f.props = [];
+      f.spawnProp('weapon_crate', 0, -10, 1, 'overload_gatling');
+      f.spawnSpecialEnemy('drone', 1, -10, 500);
+      f.spawnSpecialEnemy('drone', 1, -12, 500);
+      const e1 = f.enemies[0]!;
+      const e2 = f.enemies[1]!;
+      const e1Before = e1.hp as number;
+      const e2Before = e2.hp as number;
+      const crateX = f.props[0]!.x as number;
+      const breaker = { id: 10, x: crateX, z: -9.8, vx: 0, vz: -30, damage: 11, life: 1.5, kind: 'cyan', source: 'player', originX: crateX, weaponId: 'rivet_rifle', pierceLeft: 0 };
+      const shot1 = { id: 11, x: e1.x as number, z: -9.8, vx: 0, vz: -30, damage: 11, life: 1.5, kind: 'cyan', source: 'player', originX: e1.x as number, weaponId: 'rivet_rifle', pierceLeft: 0 };
+      const shot2 = { id: 12, x: e1.x as number, z: -9.8, vx: 0, vz: -30, damage: 11, life: 1.5, kind: 'cyan', source: 'player', originX: e1.x as number, weaponId: 'rivet_rifle', pierceLeft: 0 };
+      f.projectiles = breakerFirst ? [breaker, shot1, shot2] : [shot1, shot2, breaker];
+      const stepRes = sim.step(1 / 60);
+      return {
+        weaponAfter: stepRes.snapshot.weaponId,
+        e1Dmg: Number((e1Before - (e1.hp as number)).toFixed(4)),
+        e2Dmg: Number((e2Before - (e2.hp as number)).toFixed(4)),
+        chainEvents: stepRes.events.filter((ev) => ev.type === 'chain_arc').length,
+      };
+    };
+    const gatlingFirst = runGatlingInstantCrate(true);
+    const gatlingLast = runGatlingInstantCrate(false);
+    expect(gatlingFirst.weaponAfter).toBe('overload_gatling');
+    expect(gatlingLast.weaponAfter).toBe('overload_gatling');
+    expect(gatlingFirst.e2Dmg).toBe(0);
+    expect(gatlingFirst.chainEvents).toBe(0);
+    expect(gatlingFirst).toEqual(gatlingLast);
+
+    // R5-P1-01：翻红门同帧触发 nap_promo 导弹时必须在本固定步立即结算击落贴脸无人机，防止下一帧战败
+    const napSim = new M1CoreSimulation(createDefaultRunConfig('1-3', 'engineers', 100000));
+    napSim.startRun();
+    const fNap = napSim as unknown as {
+      troopCount: number;
+      aegisCharges: number;
+      estopCharges: number;
+      playerX: number;
+      fireCooldown: number;
+      hitstopTimer: number;
+      mutator: { id: string };
+      enemies: Array<Record<string, unknown>>;
+      gates: Array<Record<string, unknown>>;
+      props: unknown[];
+      projectiles: Array<Record<string, unknown>>;
+      spawnSpecialEnemy: (role: string, lane: 0 | 1, z: number, hp: number) => void;
+    };
+    fNap.mutator = { id: 'nap_promo' };
+    fNap.troopCount = 1;
+    fNap.aegisCharges = 0;
+    fNap.estopCharges = 0;
+    fNap.playerX = 0;
+    napSim.setTargetX(0);
+    fNap.fireCooldown = 999;
+    fNap.hitstopTimer = 0;
+    fNap.props = [];
+    fNap.enemies = [];
+    fNap.gates = [
+      {
+        id: 801,
+        lane: 0,
+        x: -1.68,
+        z: -12,
+        width: 3.1,
+        kind: 'troop',
+        value: -1,
+        initialValue: -4,
+        maxValue: 6,
+        chargeAccum: 39,
+        chargeStepHp: 40,
+        flippedFromRed: false,
+        overclocked: false,
+        consumed: false,
+        hitFlash: 0,
+      },
+    ];
+    fNap.spawnSpecialEnemy('drone', 1, 0.55, 12);
+    const closeDrone = fNap.enemies[0]!;
+    fNap.enemies = [closeDrone];
+    closeDrone.x = 0.55;
+    closeDrone.z = 0.55;
+    closeDrone.hp = 12;
+    closeDrone.maxHp = 12;
+    fNap.projectiles = [
+      {
+        id: 802,
+        x: -1.68,
+        z: -11.8,
+        vx: 0,
+        vz: -46,
+        damage: 500,
+        life: 1.5,
+        kind: 'cyan',
+        source: 'player',
+        originX: -1.68,
+        weaponId: 'rivet_rifle',
+        pierceLeft: 0,
+      },
+    ];
+    const napFlipStep = napSim.step(1 / 60);
+    expect(closeDrone.hp).toBe(0);
+    expect(napFlipStep.snapshot.kills).toBe(1);
+    // R6-P2-01：翻门后存在 0.035s 命中停顿，必须持续推进至 elapsed 首次实际增长后再断言恢复推进与存活
+    const flipElapsed = napFlipStep.snapshot.elapsed;
+    let napResumedSnap = napFlipStep.snapshot;
+    for (let s = 0; s < 15 && napResumedSnap.elapsed <= flipElapsed; s += 1) {
+      fNap.fireCooldown = 999;
+      napResumedSnap = napSim.step(1 / 60).snapshot;
+    }
+    expect(napResumedSnap.elapsed).toBeGreaterThan(flipElapsed);
+    expect(napResumedSnap.status).toBe('playing');
+    expect(napResumedSnap.troopCount).toBeGreaterThan(0);
+    expect(napResumedSnap.kills).toBe(1);
+
+    // R5-P1-02：双发微导弹竞争同一 1 HP 军火箱时，排序预判必须与真实导弹转向轨迹一致，由较早接触箱体的第二枚（更快 vz=-42）先开箱消耗
+    const runDualMissileCompete = (reverseOrder: boolean) => {
+      const mSim = new M1CoreSimulation(createDefaultRunConfig('1-2', 'engineers', 8809));
+      mSim.startRun();
+      const fM = mSim as unknown as {
+        playerX: number;
+        weaponId: string;
+        fireCooldown: number;
+        hitstopTimer: number;
+        enemies: Array<Record<string, unknown>>;
+        gates: unknown[];
+        props: Array<Record<string, unknown>>;
+        projectiles: Array<Record<string, unknown>>;
+        spawnProp: (kind: string, lane: 0 | 1, z: number, hp: number, rewardWeaponId?: string) => void;
+        spawnSpecialEnemy: (role: string, lane: 0 | 1, z: number, hp: number) => void;
+      };
+      fM.weaponId = 'micro_missiles';
+      fM.playerX = -1.535;
+      mSim.setTargetX(-1.535);
+      fM.hitstopTimer = 0;
+      fM.enemies = [];
+      fM.gates = [];
+      fM.props = [];
+      fM.projectiles = [];
+      fM.spawnProp('weapon_crate', 0, -2.54, 1, 'arc_coil');
+      fM.spawnSpecialEnemy('drone', 0, -20, 500);
+      fM.enemies[0]!.x = -1.76;
+      fM.enemies[0]!.z = -20;
+      fM.fireCooldown = 0;
+      mSim.step(1 / 60);
+      expect(fM.projectiles).toHaveLength(2);
+      const firstId = fM.projectiles[0]!.id as number;
+      const secondId = fM.projectiles[1]!.id as number;
+      if (reverseOrder) fM.projectiles.reverse();
+      for (let step = 0; step < 6; step += 1) {
+        fM.fireCooldown = 999;
+        mSim.step(1 / 60);
+        if (mSim.getSnapshot().status === 'choosing') break;
+      }
+      expect(mSim.getSnapshot().status).toBe('choosing');
+      return {
+        firstId,
+        secondId,
+        survivorIds: fM.projectiles.map((p) => p.id as number),
+      };
+    };
+    const missileForward = runDualMissileCompete(false);
+    const missileReversed = runDualMissileCompete(true);
+    // 第二枚导弹 vz=-42 先于第一枚 vz=-38 接触军火箱，必须由第二枚被消耗、第一枚存活，且正反序完全一致
+    expect(missileForward.survivorIds).toEqual([missileForward.firstId]);
+    expect(missileReversed.survivorIds).toEqual([missileReversed.firstId]);
+
+    // R6-P1-01：同帧炮台击杀导弹原锁定目标触发导弹重新索敌时，立即重算剩余导弹竞争顺序，确保实际更早接触箱体的第二枚被消耗、正反序一致
+    const runTurretRetargetDualMissile = (reverseOrder: boolean) => {
+      const tSim = new M1CoreSimulation(createDefaultRunConfig('1-2', 'engineers', 8809));
+      tSim.startRun();
+      const fT = tSim as unknown as {
+        playerX: number;
+        targetX: number;
+        weaponId: string;
+        fireCooldown: number;
+        hitstopTimer: number;
+        turrets: Array<Record<string, unknown>>;
+        enemies: Array<Record<string, unknown>>;
+        gates: unknown[];
+        props: Array<Record<string, unknown>>;
+        projectiles: Array<Record<string, unknown>>;
+        deployTurret: (side: -1 | 1, duration: number) => void;
+        spawnProp: (kind: string, lane: 0 | 1, z: number, hp: number, rewardWeaponId?: string) => void;
+        spawnSpecialEnemy: (role: string, lane: 0 | 1, z: number, hp: number) => void;
+      };
+      fT.weaponId = 'micro_missiles';
+      fT.playerX = -1.84;
+      fT.targetX = -1.84;
+      fT.hitstopTimer = 0;
+      fT.turrets = [];
+      fT.enemies = [];
+      fT.gates = [];
+      fT.props = [];
+      fT.projectiles = [];
+      fT.spawnProp('weapon_crate', 0, -3.04, 1, 'arc_coil');
+      fT.spawnSpecialEnemy('drone', 0, -20, 500);
+      const leftDrone = fT.enemies[0]!;
+      fT.enemies = [leftDrone];
+      leftDrone.x = -1.76;
+      leftDrone.z = -20;
+      leftDrone.hp = 500;
+      leftDrone.maxHp = 500;
+      fT.spawnSpecialEnemy('drone', 1, -10, 1);
+      const rightDrone = fT.enemies[1]!;
+      fT.enemies = [leftDrone, rightDrone];
+      rightDrone.x = 1.76;
+      rightDrone.z = -10;
+      rightDrone.hp = 1;
+      rightDrone.maxHp = 1;
+      // 右侧炮台首步开火
+      fT.deployTurret(1, 20);
+      fT.turrets[0]!.fireCooldown = 0;
+      fT.fireCooldown = 999;
+      tSim.step(1 / 60);
+      // 第 2、3 步等待，第 4 步微导弹齐射两发
+      for (let s = 2; s <= 3; s += 1) {
+        fT.fireCooldown = 999;
+        if (fT.turrets[0]) fT.turrets[0].fireCooldown = 999;
+        tSim.step(1 / 60);
+      }
+      const beforeLaunchIds = new Set(fT.projectiles.map((p) => p.id as number));
+      fT.fireCooldown = 0;
+      if (fT.turrets[0]) fT.turrets[0].fireCooldown = 999;
+      tSim.step(1 / 60);
+      const launched = fT.projectiles.filter((p) => !beforeLaunchIds.has(p.id as number));
+      expect(launched).toHaveLength(2);
+      const mFirstId = launched[0]!.id as number;
+      const mSecondId = launched[1]!.id as number;
+      if (reverseOrder) fT.projectiles.reverse();
+      for (let s = 5; s <= 10; s += 1) {
+        fT.fireCooldown = 999;
+        if (fT.turrets[0]) fT.turrets[0].fireCooldown = 999;
+        tSim.step(1 / 60);
+        if (tSim.getSnapshot().status === 'choosing') break;
+      }
+      expect(tSim.getSnapshot().status).toBe('choosing');
+      expect(rightDrone.dead).toBe(true);
+      const survivingMissileIds = fT.projectiles.filter((p) => p.kind === 'missile').map((p) => p.id as number);
+      tSim.selectWeaponCrateOption('equip');
+      // R7-P2-02：按开箱恢复后的推进步数记录第 21 步（仍为 500）与首次实际命中步数（第 22 步降至 438.08），独立验证伤害时序
+      let hpAtPostStep21 = leftDrone.hp as number;
+      let firstHitPostStep = -1;
+      for (let postStep = 1; postStep <= 26; postStep += 1) {
+        fT.fireCooldown = 999;
+        if (fT.turrets[0]) fT.turrets[0].fireCooldown = 999;
+        tSim.step(1 / 60);
+        if (postStep === 21) hpAtPostStep21 = Number((leftDrone.hp as number).toFixed(2));
+        if (firstHitPostStep < 0 && (leftDrone.hp as number) < 500) firstHitPostStep = postStep;
+      }
+      return {
+        mFirstId,
+        mSecondId,
+        survivingMissileIds,
+        hpAtPostStep21,
+        firstHitPostStep,
+        leftDroneHpAfter: Number((leftDrone.hp as number).toFixed(2)),
+      };
+    };
+    const retargetFwd = runTurretRetargetDualMissile(false);
+    const retargetRev = runTurretRetargetDualMissile(true);
+    expect(retargetFwd.survivingMissileIds).toEqual([retargetFwd.mFirstId]);
+    expect(retargetRev.survivingMissileIds).toEqual([retargetRev.mFirstId]);
+    expect(retargetFwd.hpAtPostStep21).toBe(500);
+    expect(retargetFwd.firstHitPostStep).toBe(22);
+    expect(retargetFwd.leftDroneHpAfter).toBeCloseTo(438.08, 2);
+    expect(retargetRev.hpAtPostStep21).toBe(500);
+    expect(retargetRev.firstHitPostStep).toBe(22);
+    expect(retargetFwd.leftDroneHpAfter).toBe(retargetRev.leftDroneHpAfter);
+
+    // R7-P1-01：翻门殉爆超载（mod_gate_detonate_overdrive）经闸门消耗提前退出并范围击杀右侧目标时，单一出口同样触发剩余双微导弹重排
+    const runGateShockRetargetDualMissile = (reverseOrder: boolean) => {
+      const gSim = new M1CoreSimulation({
+        ...createDefaultRunConfig('3-1', 'engineers', 100009),
+        mode: 'overcontrol_run',
+        compactRunNode: true,
+      });
+      gSim.startRun();
+      const fG = gSim as unknown as {
+        playerX: number;
+        targetX: number;
+        weaponId: string;
+        fireCooldown: number;
+        hitstopTimer: number;
+        mods: string[];
+        turrets: Array<Record<string, unknown>>;
+        enemies: Array<Record<string, unknown>>;
+        gates: Array<Record<string, unknown>>;
+        props: Array<Record<string, unknown>>;
+        projectiles: Array<Record<string, unknown>>;
+        deployTurret: (side: -1 | 1, duration: number) => void;
+        spawnProp: (kind: string, lane: 0 | 1, z: number, hp: number, rewardWeaponId?: string) => void;
+        spawnSpecialEnemy: (role: string, lane: 0 | 1, z: number, hp: number) => void;
+      };
+      fG.mods = ['mod_gate_detonate_overdrive'];
+      fG.weaponId = 'micro_missiles';
+      fG.playerX = -1.84;
+      fG.targetX = -1.84;
+      fG.hitstopTimer = 0;
+      fG.turrets = [];
+      fG.enemies = [];
+      fG.props = [];
+      fG.projectiles = [];
+      fG.spawnProp('weapon_crate', 0, -2.95, 1, 'arc_coil');
+      fG.spawnSpecialEnemy('drone', 0, -20, 500);
+      const leftDrone = fG.enemies[0]!;
+      fG.enemies = [leftDrone];
+      leftDrone.x = -1.76;
+      leftDrone.z = -20;
+      leftDrone.hp = 500;
+      leftDrone.maxHp = 500;
+      fG.spawnSpecialEnemy('drone', 1, -10, 1);
+      const rightDrone = fG.enemies[1]!;
+      fG.enemies = [leftDrone, rightDrone];
+      rightDrone.x = 1.76;
+      rightDrone.z = -10;
+      rightDrone.hp = 1;
+      rightDrone.maxHp = 1;
+      fG.gates = [
+        {
+          id: 950,
+          lane: 1,
+          x: 1.68,
+          z: -9.25,
+          width: 3.1,
+          kind: 'troop',
+          value: -1,
+          initialValue: -4,
+          maxValue: 6,
+          chargeAccum: 39,
+          chargeStepHp: 40,
+          flippedFromRed: false,
+          overclocked: false,
+          consumed: false,
+          hitFlash: 0,
+        },
+      ];
+      fG.deployTurret(1, 20);
+      fG.turrets[0]!.fireCooldown = 0;
+      fG.fireCooldown = 999;
+      gSim.step(1 / 60);
+      for (let s = 2; s <= 3; s += 1) {
+        fG.fireCooldown = 999;
+        if (fG.turrets[0]) fG.turrets[0].fireCooldown = 999;
+        gSim.step(1 / 60);
+      }
+      const beforeLaunchIds = new Set(fG.projectiles.map((p) => p.id as number));
+      fG.fireCooldown = 0;
+      if (fG.turrets[0]) fG.turrets[0].fireCooldown = 999;
+      gSim.step(1 / 60);
+      const launched = fG.projectiles.filter((p) => !beforeLaunchIds.has(p.id as number));
+      expect(launched).toHaveLength(2);
+      const mFirstId = launched[0]!.id as number;
+      if (reverseOrder) fG.projectiles.reverse();
+      for (let s = 5; s <= 10; s += 1) {
+        fG.fireCooldown = 999;
+        if (fG.turrets[0]) fG.turrets[0].fireCooldown = 999;
+        gSim.step(1 / 60);
+        if (gSim.getSnapshot().status === 'choosing') break;
+      }
+      expect(gSim.getSnapshot().status).toBe('choosing');
+      expect(rightDrone.dead).toBe(true);
+      const survivingMissileIds = fG.projectiles.filter((p) => p.kind === 'missile').map((p) => p.id as number);
+      gSim.selectWeaponCrateOption('equip');
+      let effectiveStepsToHit = 0;
+      let prevElapsed = gSim.getSnapshot().elapsed;
+      for (let k = 0; k < 35; k += 1) {
+        fG.fireCooldown = 999;
+        if (fG.turrets[0]) fG.turrets[0].fireCooldown = 999;
+        const snap = gSim.step(1 / 60).snapshot;
+        if (snap.elapsed > prevElapsed) {
+          effectiveStepsToHit += 1;
+          prevElapsed = snap.elapsed;
+        }
+        if ((leftDrone.hp as number) < 500) break;
+      }
+      return { mFirstId, survivingMissileIds, effectiveStepsToHit };
+    };
+    const gateShockFwd = runGateShockRetargetDualMissile(false);
+    const gateShockRev = runGateShockRetargetDualMissile(true);
+    expect(gateShockFwd.survivingMissileIds).toEqual([gateShockFwd.mFirstId]);
+    expect(gateShockRev.survivingMissileIds).toEqual([gateShockRev.mFirstId]);
+    expect(gateShockFwd.effectiveStepsToHit).toBe(20);
+    expect(gateShockRev.effectiveStepsToHit).toBe(20);
+
+    // R7-P2-01：20 敌兵 + 1 活跃军火箱 + 12 枚未命中弹丸（末枚为导弹）时，未命中弹丸绝不重复扫描敌群锁血状态（总调用保持 <= 40）
+    const perfSim = new M1CoreSimulation(createDefaultRunConfig('1-2', 'engineers', 8810));
+    perfSim.startRun();
+    const fP = perfSim as unknown as {
+      fireCooldown: number;
+      hitstopTimer: number;
+      enemies: Array<Record<string, unknown>>;
+      gates: unknown[];
+      props: Array<Record<string, unknown>>;
+      projectiles: Array<Record<string, unknown>>;
+      spawnProp: (kind: string, lane: 0 | 1, z: number, hp: number, rewardWeaponId?: string) => void;
+      spawnSpecialEnemy: (role: string, lane: 0 | 1, z: number, hp: number) => void;
+      isPinnedAtMechanicFloor: (enemy: unknown) => boolean;
+    };
+    fP.fireCooldown = 999;
+    fP.hitstopTimer = 0;
+    fP.gates = [];
+    fP.props = [];
+    fP.enemies = [];
+    fP.spawnProp('weapon_crate', 0, -25, 100, 'arc_coil');
+    for (let i = 0; i < 20; i += 1) {
+      fP.spawnSpecialEnemy('drone', 1, -28 - (i % 5) * 0.5, 500);
+    }
+    fP.enemies = fP.enemies.slice(0, 20);
+    for (let i = 0; i < 20; i += 1) {
+      fP.enemies[i]!.x = 1.68;
+      fP.enemies[i]!.z = -28 - (i % 5) * 0.5;
+    }
+    fP.projectiles = Array.from({ length: 12 }, (_, i) => ({
+      id: 1100 + i,
+      x: -1.68,
+      z: -2 - i * 0.3,
+      vx: 0,
+      vz: -30,
+      damage: 20,
+      life: 1.5,
+      kind: i === 11 ? 'missile' : 'cyan',
+      source: 'player',
+      originX: -1.68,
+      weaponId: i === 11 ? 'micro_missiles' : 'rivet_rifle',
+      pierceLeft: 0,
+    }));
+    const origPinned = fP.isPinnedAtMechanicFloor.bind(perfSim);
+    let pinnedCalls = 0;
+    fP.isPinnedAtMechanicFloor = (enemy: unknown) => {
+      pinnedCalls += 1;
+      return origPinned(enemy);
+    };
+    perfSim.step(1 / 60);
+    expect(pinnedCalls).toBeLessThanOrEqual(40);
+
+    // 4) R2-P1-04：arc_chain_mod 与 chain_overload 两条链闪路径均对相位防御态 sanctuary_seraph 独立应用 0.46x 分幕护甲（100*0.68*0.46 = 31.28）
+    const testChainSpeciesArmor = (mode: 'arc_chain_mod' | 'chain_overload') => {
+      const sim = new M1CoreSimulation(createDefaultRunConfig('3-3', 'engineers', 8803));
+      sim.startRun();
+      const f = sim as unknown as {
+        elapsed: number;
+        fireCooldown: number;
+        hitstopTimer: number;
+        synergyBuild: string | null;
+        enemies: Array<Record<string, unknown>>;
+        props: unknown[];
+        gates: unknown[];
+        projectiles: Array<Record<string, unknown>>;
+        spawnSpecialEnemy: (role: string, lane: 0 | 1, z: number, hp: number) => void;
+      };
+      f.fireCooldown = 999;
+      f.hitstopTimer = 0;
+      f.enemies = [];
+      f.props = [];
+      f.gates = [];
+      f.synergyBuild = mode === 'chain_overload' ? 'chain_overload' : null;
+      f.spawnSpecialEnemy('drone', 0, -10, 500);
+      f.spawnSpecialEnemy('drone', 1, -10, 500);
+      const first = f.enemies[0]!;
+      const seraph = f.enemies[1]!;
+      first.species = 'spider_404';
+      seraph.species = 'sanctuary_seraph';
+      // 校准 elapsed 处于 sanctuary_seraph 真实的圣盾相位周期内（cycle >= 2.9）
+      const idOffset = ((seraph.id as number) * 0.51) % 4.0;
+      f.elapsed = ((3.2 - idOffset) % 4.0 + 4.0) % 4.0;
+      seraph.phaseCloakActive = true;
+      const beforeSeraph = seraph.hp as number;
+      f.projectiles = [
+        {
+          id: 951,
+          x: first.x as number,
+          z: -9.8,
+          vx: 0,
+          vz: -30,
+          damage: 100,
+          life: 2,
+          kind: 'cyan',
+          source: 'player',
+          originX: first.x as number,
+          weaponId: 'rivet_rifle',
+          modules: mode === 'arc_chain_mod' ? ['arc_chain_mod'] : [],
+          pierceLeft: 0,
+        },
+      ];
+      sim.step(1 / 60);
+      expect(seraph.phaseCloakActive).toBe(true);
+      return beforeSeraph - (seraph.hp as number);
+    };
+    expect(testChainSpeciesArmor('arc_chain_mod')).toBeCloseTo(31.28, 2);
+    expect(testChainSpeciesArmor('chain_overload')).toBeCloseTo(31.28, 2);
+
+    // 5) R2-P2-01 + R2-P2-02 + R2-P2-03：DRILL-17 不允许跨破防窗口累计 1600 伤、破锚末尾 0.2s HUD 不误报完美闪避、演练 Boss 重生进度回落 93%
+    const d17Win = new M1CoreSimulation(createDefaultRunConfig('3-3', 'couriers', 17));
+    d17Win.startTrainingDrill('boss_act3_omni_omega');
+    const fWin = d17Win as unknown as {
+      boss: NonNullable<ReturnType<M1CoreSimulation['getSnapshot']>['boss']>;
+      pendingEvents: Array<Record<string, unknown>>;
+      trainingDrill: { omegaAnchorAuthorizedBossId: number | null; omegaAnchorAuthorizedWindowId: number; omegaBurstDamage: number } | null;
+      advanceTrainingDrill: (dt: number) => void;
+    };
+    // 窗口 1 注入合法破锚 + 800 伤，再开启窗口 2 注入合法破锚 + 800 伤 -> 必须重置，不得跨窗累计达 1600
+    fWin.boss.omniOmega!.breakWindowId = 1;
+    fWin.pendingEvents.push(
+      {
+        type: 'barrel_exploded',
+        source: 'fuel_barrel',
+        omegaAnchorStunned: true,
+        omegaAnchorSafeLane: 0,
+        triggerSource: 'player',
+        shotOriginX: -1.6,
+        playerX: -1.6,
+      },
+      {
+        type: 'hit_enemy',
+        damage: 800,
+        bossInstanceId: fWin.boss.bossInstanceId,
+        omegaExposeReason: 'anchor_stun',
+        omegaBreakWindowId: 1,
+      },
+    );
+    fWin.advanceTrainingDrill(1 / 60);
+    expect(fWin.trainingDrill!.omegaBurstDamage).toBe(800);
+    fWin.boss.omniOmega!.breakWindowId = 2;
+    fWin.pendingEvents.push(
+      {
+        type: 'barrel_exploded',
+        source: 'fuel_barrel',
+        omegaAnchorStunned: true,
+        omegaAnchorSafeLane: 0,
+        triggerSource: 'player',
+        shotOriginX: -1.6,
+        playerX: -1.6,
+      },
+      {
+        type: 'hit_enemy',
+        damage: 800,
+        bossInstanceId: fWin.boss.bossInstanceId,
+        omegaExposeReason: 'anchor_stun',
+        omegaBreakWindowId: 2,
+      },
+    );
+    fWin.advanceTrainingDrill(1 / 60);
+    expect(fWin.trainingDrill!.omegaBurstDamage).toBe(800);
+    expect(d17Win.getSnapshot().trainingDrill?.objectives[1]?.done).toBe(false);
+
+    // R2-P2-02：stunTimer=0、exposedTimer=0.2、exposedReason='anchor_stun' 时 HUD 仍显示破锚瘫痪集火，绝不误报完美闪避
+    fWin.boss.stunTimer = 0;
+    fWin.boss.omniOmega!.exposedTimer = 0.2;
+    fWin.boss.omniOmega!.exposedReason = 'anchor_stun';
+    fWin.boss.omniOmega!.judgment = null;
+    expect(getBossHudDirective(fWin.boss)).toContain('奇点锚点过载');
+    expect(getBossHudDirective(fWin.boss)).not.toContain('双拍完美闪避');
+
+    // R2-P2-03：演练 Boss 击杀重生后进度重新回到 93%（不再永久卡 100%）
+    fWin.boss.hp = 1;
+    fWin.boss.omniOmega!.hp = 1;
+    fWin.boss.omniOmega!.exposedTimer = 2;
+    d17Win.setTargetX(0);
+    for (let i = 0; i < 240; i += 1) d17Win.step(1 / 60);
+    expect(d17Win.getSnapshot().progress).toBeLessThan(0.99);
+
+    // 6) R2-P2-04 + R2-P2-05 + R2-P2-06：高压 warningScale 透传快照、Debug omni_rings 尊重高压 6250 HP、图鉴明确基础 195 HP
+    const ocRings = new M1CoreSimulation({
+      ...createDefaultRunConfig('3-3', 'engineers', 8804),
+      combatIntensity: 'overclock',
+    });
+    ocRings.jumpToDebugPhase('omni_rings', 8804);
+    const ocSnap = ocRings.getSnapshot();
+    expect(ocSnap.warningScale).toBeCloseTo(0.88, 3);
+    expect(ocSnap.boss?.dataRings?.[0]?.maxHp).toBe(6250);
+    expect(
+      TACTICAL_ARCHIVE_ENTRIES.find((e) => e.id === 'enemy_prism_weaver')?.armorOrTriggerNote,
+    ).toContain('基础 195 HP');
+
+    // 7) 历史同帧战败 + 金色押运车完整链路回归（R3-P2-01）：同帧致命激光墙 + 击破金色押运车严禁复活兵力、发放连击/格式分/军火箱或弹出增兵浮字
+    const convoyDefeat = new M1CoreSimulation(createDefaultRunConfig('1-2', 'engineers', 8805));
+    convoyDefeat.startRun();
+    const fCd = convoyDefeat as unknown as {
+      troopCount: number;
+      aegisCharges: number;
+      estopCharges: number;
+      playerX: number;
+      fireCooldown: number;
+      hitstopTimer: number;
+      intercepted: number;
+      combo: number;
+      formatScore: number;
+      enemies: unknown[];
+      gates: unknown[];
+      props: Array<Record<string, unknown>>;
+      projectiles: Array<Record<string, unknown>>;
+      spawnProp: (kind: string, lane: 0 | 1, z: number, hp: number, rewardWeaponId?: string) => void;
+    };
+    fCd.aegisCharges = 0;
+    fCd.estopCharges = 0;
+    fCd.troopCount = 4;
+    fCd.playerX = -1.68;
+    convoyDefeat.setTargetX(-1.68);
+    fCd.fireCooldown = 999;
+    fCd.hitstopTimer = 0;
+    fCd.enemies = [];
+    fCd.gates = [];
+    fCd.props = [];
+    fCd.spawnProp('laser_wall', 0, 1.25, 1);
+    fCd.spawnProp('gold_convoy', 1, -10, 1, 'breach_shotgun');
+    const convoyX = fCd.props[1]!.x as number;
+    fCd.projectiles = [
+      {
+        id: 991,
+        x: convoyX,
+        z: -9.8,
+        vx: 0,
+        vz: -30,
+        damage: 80,
+        life: 1.5,
+        kind: 'cyan',
+        source: 'player',
+        originX: convoyX,
+        pierceLeft: 0,
+      },
+    ];
+    const defeatStep = convoyDefeat.step(1 / 60);
+    expect(defeatStep.snapshot.status).toBe('defeat');
+    expect(defeatStep.snapshot.troopCount).toBe(0);
+    expect(fCd.intercepted).toBe(0);
+    expect(fCd.combo).toBe(0);
+    expect(fCd.formatScore).toBe(0);
+    expect(defeatStep.snapshot.score).toBe(0);
+    expect(fCd.props.some((p) => p.kind === 'weapon_crate')).toBe(false);
+    expect(defeatStep.snapshot.callouts.some((c) => c.text.includes('截获军火箱'))).toBe(false);
+    expect(defeatStep.events.some((ev) => ev.type === 'obstacle_broken' && ev.kind === 'gold_convoy')).toBe(true);
+
+    // R4-P2-01：1-3 真实互斥组（mutexGroupId=2）战败同帧击破押运车，严禁关闭对侧红门、触发 mutex_claimed 或弹出互斥锁定浮字
+    const mutexDefeat = new M1CoreSimulation(createDefaultRunConfig('1-3', 'engineers', 8808));
+    mutexDefeat.startRun();
+    const fMd = mutexDefeat as unknown as {
+      troopCount: number;
+      aegisCharges: number;
+      estopCharges: number;
+      playerX: number;
+      fireCooldown: number;
+      hitstopTimer: number;
+      enemies: unknown[];
+      gates: Array<Record<string, unknown>>;
+      props: Array<Record<string, unknown>>;
+      projectiles: Array<Record<string, unknown>>;
+      spawnProp: (kind: string, lane: 0 | 1, z: number, hp: number, rewardWeaponId?: string, mutexGroupId?: number) => void;
+    };
+    fMd.aegisCharges = 0;
+    fMd.estopCharges = 0;
+    fMd.troopCount = 4;
+    fMd.playerX = -1.68;
+    mutexDefeat.setTargetX(-1.68);
+    fMd.fireCooldown = 999;
+    fMd.hitstopTimer = 0;
+    fMd.enemies = [];
+    fMd.props = [];
+    fMd.gates = [
+      {
+        id: 777,
+        lane: 0,
+        x: -1.68,
+        z: -10,
+        width: 3.1,
+        kind: 'troop',
+        value: -6,
+        maxValue: 8,
+        consumed: false,
+        hitFlash: 0,
+        mutexGroupId: 2,
+      },
+    ];
+    fMd.spawnProp('laser_wall', 0, 1.25, 1);
+    fMd.spawnProp('gold_convoy', 1, -10, 1, 'overload_gatling', 2);
+    const mdConvoyX = fMd.props[1]!.x as number;
+    fMd.projectiles = [
+      { id: 992, x: mdConvoyX, z: -9.8, vx: 0, vz: -30, damage: 80, life: 1.5, kind: 'cyan', source: 'player', originX: mdConvoyX, pierceLeft: 0 },
+    ];
+    const mdStep = mutexDefeat.step(1 / 60);
+    expect(mdStep.snapshot.status).toBe('defeat');
+    expect(mdStep.snapshot.troopCount).toBe(0);
+    expect(fMd.gates[0]!.consumed).toBe(false);
+    expect(mdStep.events.some((ev) => ev.type === 'mutex_claimed')).toBe(false);
+    expect(mdStep.snapshot.callouts.some((c) => c.text.includes('互斥锁定'))).toBe(false);
+    expect(mdStep.events.some((ev) => ev.type === 'obstacle_broken' && ev.kind === 'gold_convoy')).toBe(true);
   });
 });

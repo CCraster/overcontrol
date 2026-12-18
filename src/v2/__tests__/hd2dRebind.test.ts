@@ -654,7 +654,8 @@ describe('P1-11 & P1-04 HD-2D 跨幕冷启动重绑与电弧带几何尺标校�
     hd.ensureEncounterLoaded('boss_volt02');
     hd.ensureEncounterLoaded('boss_volt02');
     expect(hd.enemyVoltLeech).toBe(patrolMap);
-    expect(loadedUrls).toHaveLength(requests + 8);
+    expect(loadedUrls).toHaveLength(requests + 9);
+    expect(hd.bossVolt02P3?.name).toContain('boss_volt02_dynamo_p3.webp');
     expect(loadedUrls.filter((u) => u.includes('enemy_act')).slice(-4)).toEqual([
       expect.stringContaining('enemy_act2_volt_leech.webp'),
       expect.stringContaining('enemy_act2_capacitor_warden.webp'),
@@ -668,6 +669,7 @@ describe('P1-11 & P1-04 HD-2D 跨幕冷启动重绑与电弧带几何尺标校�
       hd.enemyHydroSkimmer!,
       hd.enemyCoilSentinel!,
       hd.enemyArcStriker!,
+      hd.bossVolt02P3!,
     ].map((t) => vi.spyOn(t, 'dispose'));
     hd.setActiveAct('act3');
     previous.forEach((spy) => expect(spy).toHaveBeenCalledTimes(1));
@@ -676,7 +678,9 @@ describe('P1-11 & P1-04 HD-2D 跨幕冷启动重绑与电弧带几何尺标校�
     expect(hd.enemyHydroSkimmer).toBeNull();
     expect(hd.enemyCoilSentinel).toBeNull();
     expect(hd.enemyArcStriker).toBeNull();
+    expect(hd.bossVolt02P3).toBeNull();
     hd.ensureEncounterLoaded('boss_omni99');
+    expect(hd.bossOmni99P4?.name).toContain('boss_omni99_omega_p4.webp');
     expect(hd.enemyPrismWeaver?.name).toContain('enemy_act3_prism_weaver.webp');
     expect(hd.enemyAuditDrone?.name).toContain('enemy_act3_audit_drone.webp');
     expect(hd.enemyMirageWisp?.name).toContain('enemy_act3_mirage_wisp.webp');

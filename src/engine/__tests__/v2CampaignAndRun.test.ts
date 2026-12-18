@@ -98,6 +98,18 @@ function steer(s: M1Snapshot): number {
   if (b?.masterSwitch?.active)
     return b.masterSwitch.needsExit && Math.abs(b.masterSwitch.startPlayerX) <= 0.55 ? 1.6 : 0;
   if (b?.metaPlaque?.active) return b.metaPlaque.sealX;
+  if (b?.bossKind === 'omni99' && b.phase === 4 && b.omniOmega) {
+    const om = b.omniOmega;
+    const barrel = s.props.find((p) => p.kind === 'fuel_barrel' && !p.destroyed && p.z > -26 && p.z < 1.2);
+    if (om.judgment?.phase === 'charging') {
+      const safeX = -laneX(om.judgment.lane);
+      if (barrel && Math.sign(barrel.x) === Math.sign(safeX)) return barrel.x;
+      return safeX;
+    }
+    if (b.stunTimer > 0 || om.exposedTimer > 0) return 0;
+    if (barrel) return barrel.x;
+    return s.elapsed % 2.4 < 1.2 ? -0.9 : 0.9;
+  }
   const e = b?.eliteState;
   if (e?.lockedLane != null) return -laneX(e.lockedLane);
   const charge = s.enemies.find((v) => v.role === 'drone' && v.scale > 1.3 && v.z > -9 && v.z < 2);
@@ -253,7 +265,7 @@ describe('三幕九关完整流程', () => {
       expect(s.earnedAchievements).toEqual(evaluateRunAchievements(s, r.profile));
       if (stage.id === '3-3') expect(s.earnedAchievements).toContain('总闸终结者');
       expect(s.boss).toMatchObject({ encounterId: stage.encounterId, isActBoss: stage.isActBoss, active: false });
-      expect(r.phases).toEqual(stage.isActBoss ? [1, 2, 3] : [1, 2]);
+      expect(r.phases).toEqual(stage.id === '3-3' ? [1, 2, 3, 4] : stage.isActBoss ? [1, 2, 3] : [1, 2]);
       expect(s.actId).toBe(stage.actId);
       expect(r.tactics).toBeGreaterThan(0);
       expect(r.victories).toBe(1);
@@ -1073,13 +1085,26 @@ describe('OMNI v9.9 主动操作与终局', () => {
     sim.releaseMasterSwitchPull();
     expect(sw.pullProgress).toBe(0);
     expect(sw.phase).toBe('ready_center');
-    // 亲手拉满并提交后正式断电解放
+    // 亲手拉满并提交后先触发 v2.7.0 方案 A 假断电反转 -> OMNI Ω 第四阶段觉醒，击杀 OMNI Ω 后正式解放胜利
     expect(sim.setMasterSwitchPull(1, true)).toBe(true);
-    const events = step(300);
+    const awakenEvents = step(120);
     expect(sw.pulled).toBe(true);
-    expect(events.filter((e) => e.type === 'master_switch_pulled')).toHaveLength(1);
-    expect(events.filter((e) => e.type === 'victory')).toHaveLength(1);
-    expect(events).toContainEqual({ type: 'voice', lineId: 'omni99_epilogue' });
+    expect(awakenEvents.filter((e) => e.type === 'master_switch_pulled')).toHaveLength(1);
+    expect(awakenEvents).toContainEqual({ type: 'boss_phase', phase: 4 });
+    const omegaSnap = sim.getSnapshot();
+    expect(omegaSnap.status).toBe('playing');
+    expect(omegaSnap.boss?.phase).toBe(4);
+    expect(omegaSnap.boss?.omniOmega?.maxHp).toBeGreaterThan(0);
+
+    // 击溃 OMNI Ω 第四阶段奇点核心后正式进入解放并播报 omni99_epilogue 与 victory
+    f.boss!.omniOmega!.hp = 1;
+    f.boss!.hp = 1;
+    f.boss!.omniOmega!.exposedTimer = 2;
+    f.fireCooldown = 0;
+    sim.setTargetX(0);
+    const victoryEvents = step(260);
+    expect(victoryEvents.filter((e) => e.type === 'victory')).toHaveLength(1);
+    expect(victoryEvents).toContainEqual({ type: 'voice', lineId: 'omni99_epilogue' });
     expect(sim.getSnapshot().status).toBe('victory');
   });
   it('120 种初始位置与帧间隔下挂机与纯归中不触发，主动归中后显式拉闸均可完成', () => {
@@ -1134,7 +1159,7 @@ describe('战损归因', () => {
     const summary = sim.getSnapshot().damageSummary;
     expect(summary).toMatchObject({
       totalActualLoss: 8,
-      totalRequestedLoss: 27,
+      totalRequestedLoss: 28,
       recordsCount: 5,
       preventedHits: { aegis: 1, invuln: 1, dash_shield: 1 },
       primaryLossSource: { role: 'red_gate', actualLoss: 7 },
@@ -1142,7 +1167,7 @@ describe('战损归因', () => {
       finalBlow: {
         sourceEntityId: id,
         sourceRole: 'healer_bot',
-        requestedLoss: 2,
+        requestedLoss: 3,
         actualLoss: 1,
         troopsBefore: 1,
         troopsAfter: 0,
@@ -1387,7 +1412,7 @@ describe('连闯成长、针对补丁和挑战模式', () => {
       const boss = setup('2-3', { ascensionLevel: level });
       const b = boss.encounter();
       boss.step(20);
-      expect(b.attackTimer).toBeCloseTo(0.75 - 20 * dt * (level === 5 ? 1.14 : 1));
+      expect(b.attackTimer).toBeCloseTo(0.75 - 20 * dt * 1.06 * (level === 5 ? 1.14 : 1));
     }
   });
   it('普通热更新即时推送并实际改变下一道红门的充能阈值', () => {
@@ -1539,14 +1564,15 @@ describe('R2 出击身份、世界坐标与主动交互', () => {
       expect(snap.boss?.masterSwitch?.pulled, String(key)).toBe(false);
       expect(sim.setMasterSwitchPull(1, true), String(key)).toBe(true);
       let pulls = 0,
-        victories = 0;
-      for (let n = 0; n < 45 && snap.status === 'playing'; n++) {
+        omegaAwakens = 0;
+      for (let n = 0; n < 24 && snap.boss?.phase !== 4; n++) {
         const result = sim.step(0.1);
         pulls += result.events.filter((e) => e.type === 'master_switch_pulled').length;
-        victories += result.events.filter((e) => e.type === 'victory').length;
+        omegaAwakens += result.events.filter((e) => e.type === 'boss_phase' && e.phase === 4).length;
         snap = result.snapshot;
       }
-      expect([snap.status, pulls, victories], String(key)).toEqual(['victory', 1, 1]);
+      expect([snap.status, snap.boss?.phase, pulls, omegaAwakens], String(key)).toEqual(['playing', 4, 1, 1]);
+      expect(snap.boss?.omniOmega?.maxHp, String(key)).toBeGreaterThan(0);
     }
   }, 60000);
 
@@ -2551,7 +2577,8 @@ describe('v2.1 分幕普通敌人与检查站协议', () => {
     const w = f.enemies[0]!;
     shoot(w.x, w.z);
     step();
-    expect(w.hp).toBeCloseTo(455);
+    // v2.7.0 方案 B：盾机未充能脉冲前享 0.45x 机制防蒸发护甲 + 正面迎面 0.28x 装甲减伤（100 * 0.45 * 0.28 = 12.6）
+    expect(w.hp).toBeCloseTo(487.4);
     expect(w.wardenPulseProgress).toBeGreaterThan(0);
     step(87);
     expect(sim.getDamageRecords().at(-1)?.sourceRole).toBe('capacitor_warden');
@@ -2669,7 +2696,8 @@ describe('v2.1 分幕普通敌人与检查站协议', () => {
     const heavy = setup('2-1', { carryOver: { coreBuild: 'heavy_mech_flak' } }).f;
     heavy.spawnSpecialEnemy('capacitor_warden', 0, -8, 200);
     heavy.damageEnemy(heavy.enemies[0]!, 100, false, false, 'flak');
-    expect(heavy.enemies[0]!.hp).toBeCloseTo(82);
+    // v2.7.0 方案 B：重武器对未触发脉冲的蓄能盾机为 0.75x 预备减伤 × 机甲 +18% = 88.5
+    expect(heavy.enemies[0]!.hp).toBeCloseTo(111.5);
   });
 
   it.each(['missile_turrets', 'courier_afterimage'] as const)('%s 单发破幻与齐射声波，分身消散', (coreBuild) => {
@@ -2703,10 +2731,11 @@ describe('v2.1 分幕普通敌人与检查站协议', () => {
     const target = f.enemies[0]!;
     f.dashCooldown = 0.8;
     f.damageEnemy(target, 100, false, false, sonic.kind, sonic);
-    expect(target.hp).toBeCloseTo(400);
+    // v2.7.0 方案 B：未完成锁道的审计机对重型/声波具 0.72x 机制减伤（100 * 0.72 = 72）
+    expect(target.hp).toBeCloseTo(428);
     expect(f.dashCooldown).toBeCloseTo(0.8);
     f.damageEnemy(target, 100, false, false, blade.kind, blade);
-    expect(target.hp).toBeCloseTo(282);
+    expect(target.hp).toBeCloseTo(428 - 100 * 0.72 * 1.18);
     expect(f.dashCooldown).toBeCloseTo(0.6);
   });
 
@@ -2722,15 +2751,16 @@ describe('v2.1 分幕普通敌人与检查站协议', () => {
       return f.enemies.map((e, i) => before[i]! - e.hp);
     };
     const first = hit();
-    expect(first[0]).toBeCloseTo(12);
+    // v2.7.0 方案 B：分身存活时棱镜真身受 0.22x 折射护甲，未锁道狙击机受 0.42x 预备减伤
+    expect(first[0]).toBeCloseTo(12 * 0.22);
     expect(first[1]).toBeCloseTo(8.16);
-    expect(first[2]).toBeCloseTo(6.8);
+    expect(first[2]).toBeCloseTo(6.8 * 0.42);
     real!.vulnerability = other!.vulnerability = 1;
     expect(echo!.vulnerability).toBeFalsy();
     const second = hit();
-    expect(second[0]).toBeCloseTo(12 * 1.22);
+    expect(second[0]).toBeCloseTo(12 * 0.22 * 1.22);
     expect(second[1]).toBeCloseTo(8.16);
-    expect(second[2]).toBeCloseTo(6.8 * 1.22);
+    expect(second[2]).toBeCloseTo(6.8 * 0.42 * 1.22);
   });
 
   it('圣殿新月刃强化真身和审计伤害，滑步延长护盾，破幻只返还一次冷却', () => {
@@ -2756,9 +2786,10 @@ describe('v2.1 分幕普通敌人与检查站协议', () => {
       );
       return hp - enemy.hp;
     });
-    expect(hits[0]).toBeCloseTo(11.8);
-    expect(hits[1]).toBeCloseTo(10);
-    expect(hits[2]).toBeCloseTo(11.8);
+    // v2.7.0 方案 B：分身存活时真身 0.22x × 新月刃 1.18x；分身吃新月刃 2.2x 破幻暴击；未锁道审计机 0.72x × 1.18x
+    expect(hits[0]).toBeCloseTo(11.8 * 0.22);
+    expect(hits[1]).toBeCloseTo(22);
+    expect(hits[2]).toBeCloseTo(11.8 * 0.72);
     expect(f.dashCooldown).toBeCloseTo(cooldown - 0.4);
   });
 

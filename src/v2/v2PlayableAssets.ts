@@ -353,6 +353,9 @@ export function createTargetBrackets(parent: THREE.Group) {
         mark(e.weakpointX, 2.25, b.z + 1.46, .63);
       const ring = b.dataRings?.find(r => !r.broken);
       if (ring) mark(ring.weakNodeX, 3.4 + Math.sin(ring.angle) * 1.45, b.z + 1.3, .54);
+      if (b.bossKind === 'omni99' && b.phase === 4 && b.omniOmega && (b.stunTimer > 0 || b.omniOmega.exposedTimer > 0)) {
+        mark(b.x, 3.55, b.z + 1.35, 1.08);
+      }
     }
     parts.end();
   }
@@ -761,9 +764,9 @@ export function createDynamicPropPools(
 
   const cabinet = new IndustrialBatch(kit);
   cabinet.box('#45596f', [0, 0.14, 0], [1.59, 0.28, 1.21]);
-  cabinet.box('ceramic', [0, 1.04, 0], [1.06, 1.56, 0.81]);
+  cabinet.box('#ccd5dd', [0, 1.04, 0], [1.06, 1.56, 0.81]);
   cabinet.box('#35475c', [0, 1.09, 0.42], [0.69, 0.86, 0.08]);
-  cabinet.box('safety', [0, 0.47, 0.42], [1.04, 0.24, 0.06]);
+  cabinet.box('#f2b830', [0, 0.47, 0.42], [1.04, 0.24, 0.06]);
   cabinet.box('#25344b', [0, 1.79, 0], [1.29, 0.14, 1.04]);
   cabinet.box('#182536', [0, 2.02, 0.21], [1.28, 0.14, 0.08]);
   const lever = new IndustrialBatch(kit);
@@ -2611,24 +2614,37 @@ export function createRoute01GantryBossRig(
     const p1CraneDip = isP1 && boss.attackTimer < 0.65 ? Math.sin((1 - Math.max(0, boss.attackTimer) / 0.65) * Math.PI) * -0.26 : 0;
     const p3RecoilZ = isP3 && boss.railBeamFlash > 0.02 ? -boss.railBeamFlash * 0.44 : 0;
     const p3AimLane = boss.railTelegraphLane ?? boss.p3FollowupLane;
-    const p3Yaw = isP3 && p3AimLane != null ? (p3AimLane === 0 ? 0.055 : -0.055) : 0;
-    const shakeAmp = isLiberating ? 0.26 : isToP3 || isToP2 ? 0.15 : boss.stunTimer > 0 ? 0.12 : 0;
-    const shakeX = shakeAmp > 0 ? Math.sin(time * 50) * shakeAmp : 0;
+    const p3Yaw = isP3 && p3AimLane != null ? (p3AimLane === 0 ? 0.065 : -0.065) : 0;
+    const phaseFlash = boss.phaseTransitionFlash ?? 0;
+    const phaseSurge = phaseFlash > 0.02 ? Math.sin(phaseFlash * Math.PI) * 0.09 : 0;
+    const capRecoilX = isP2 ? (boss.capRightHitFlash - boss.capLeftHitFlash) * 0.14 : 0;
+    const shakeAmp = isLiberating
+      ? 0.26
+      : isToP3 || isToP2 || phaseFlash > 0.1
+        ? Math.max(0.16, phaseFlash * 0.22)
+        : boss.stunTimer > 0
+          ? 0.14
+          : 0;
+    const shakeX = shakeAmp > 0 ? Math.sin(time * 52) * shakeAmp : 0;
     const hitBack = -boss.hitFlash * 0.18;
-    const sinkY = isLiberating ? -boss.phaseProgress * 0.9 : 0;
-    bossRoot.position.set(shakeX, dropY + sinkY + p1CraneDip, boss.z + hitBack + p3RecoilZ);
-    bossRoot.scale.setScalar(1.0);
+    const sinkY = isLiberating ? -boss.phaseProgress * 0.9 : boss.stunTimer > 0 ? -0.18 : 0;
+    bossRoot.position.set(shakeX + capRecoilX, dropY + sinkY + p1CraneDip, boss.z + hitBack + p3RecoilZ);
+    bossRoot.scale.setScalar(1.0 + phaseSurge);
 
     bodyGroup.rotation.set(
       isEntering
         ? 0.05
         : isToP3
-          ? -0.06 * Math.sin(boss.phaseProgress * Math.PI)
+          ? -0.075 * Math.sin(boss.phaseProgress * Math.PI)
           : isP3 && boss.railBeamFlash > 0.02
-            ? -boss.railBeamFlash * 0.07
+            ? -boss.railBeamFlash * 0.085
             : -boss.hitFlash * 0.035,
       p3Yaw,
-      isLiberating ? Math.sin(time * 28) * 0.08 + boss.phaseProgress * 0.09 : 0,
+      isLiberating
+        ? Math.sin(time * 28) * 0.08 + boss.phaseProgress * 0.09
+        : boss.stunTimer > 0
+          ? Math.sin(time * 16) * 0.045
+          : 0,
     );
 
     // 龙门主体、监视主眼与双翼散热电容舱 HD-2D 材质动态绑定（P1-11：兼容 Act 2/3 冷启动切回 Act 1 与首屏懒加载！）
@@ -2649,18 +2665,19 @@ export function createRoute01GantryBossRig(
     gantryMesh.position.y = useShatteredArt ? 2.92 : gantryCenterY;
 
     const capHitActive = isP2 && (boss.capLeftHitFlash > 0.05 || boss.capRightHitFlash > 0.05);
-    gantryMat.uniforms.uHitFlash!.value = capHitActive ? 0.0 : boss.hitFlash * 0.14;
+    gantryMat.uniforms.uHitFlash!.value = Math.max(phaseFlash * 0.55, capHitActive ? 0.0 : boss.hitFlash * 0.14);
     gantryMat.uniforms.uCharred!.value = isLiberating ? boss.phaseProgress * 0.65 : 0;
     if (useShatteredArt) {
-      gantryMat.uniforms.uTint!.value.setRGB(1.12, 0.96, 0.9);
-      gantryMat.uniforms.uEmissiveBoost!.value = 1.55 + Math.sin(time * 18) * 0.35;
+      const overdrivePulse = 0.5 + 0.5 * Math.sin(time * 20);
+      gantryMat.uniforms.uTint!.value.setRGB(1.16 + overdrivePulse * 0.08, 0.94 - overdrivePulse * 0.04, 0.88);
+      gantryMat.uniforms.uEmissiveBoost!.value = 1.65 + overdrivePulse * 0.45 + phaseFlash * 0.8;
     } else if (isP1 && boss.attackTimer < 0.7) {
       // P1 封道投放前警示灯高亮脉动
       gantryMat.uniforms.uTint!.value.setRGB(1.08, 0.95, 0.92);
       gantryMat.uniforms.uEmissiveBoost!.value = 1.15 + Math.sin(time * 22) * 0.25;
     } else {
       gantryMat.uniforms.uTint!.value.setRGB(1.0, 1.0, 1.0);
-      gantryMat.uniforms.uEmissiveBoost!.value = 0.92;
+      gantryMat.uniforms.uEmissiveBoost!.value = 0.92 + phaseFlash * 0.75;
     }
 
     // 更新左右翼下独立 HD-2D 散热电容舱（明确表达充能 / 暴露 / 受损过热 / 短路熄灭四态）

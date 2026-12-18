@@ -99,7 +99,7 @@ function stepStorm(b: M1BossState, arena: Arena, dt: number, x: number, warningS
     // 余波持续至下轮预警前，单个落点只结算一次伤害。
     if (inStorm && !zone.hit) {
       zone.hit = true;
-      arena.api.hurt(run ? 13 : 11, 'boss_storm_strike', zone.id);
+      arena.api.hurt(run ? 14 : 13, 'boss_storm_strike', zone.id);
     }
   }
   arena.storms = arena.storms.filter((zone) => zone.progress < 2.35);
@@ -117,17 +117,24 @@ export function stepVolt(
   if (b.stunTimer > 0) return;
   if (b.phase === 1 && b.hp <= b.maxHp * 0.66 && b.p1Attacks >= 2) {
     b.phase = 2;
+    b.phaseTransitionFlash = 1.0;
+    b.phaseTransitionPhase = 2;
     b.attackTimer = 0;
     arena.conduits = [];
+    arena.api.emit({ type: 'shockwave', x: b.x, z: b.z, color: '#3be8ff', radius: 9.5 });
     arena.api.emit({ type: 'boss_phase', phase: 2 });
     arena.api.emit({ type: 'voice', lineId: 'volt02_boss_phase2' });
   }
   if (b.phase === 2) {
     if (b.capLeftBroken && b.capRightBroken) {
       b.phase = 3;
+      b.phaseTransitionFlash = 1.0;
+      b.phaseTransitionPhase = 3;
       b.attackTimer = 0;
       b.armorDetached = true;
       b.hp = Math.min(b.hp, b.maxHp * 0.34);
+      arena.api.emit({ type: 'shockwave', x: b.x, z: b.z, color: '#cc64ff', radius: 11.0 });
+      arena.api.emit({ type: 'shockwave', x: b.x, z: b.z, color: '#3be8ff', radius: 7.5 });
       arena.api.emit({ type: 'boss_phase', phase: 3 });
       arena.api.emit({ type: 'voice', lineId: 'volt02_boss_phase3' });
     } else rotateTurbines(b, dt);

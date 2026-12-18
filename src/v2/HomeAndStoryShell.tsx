@@ -4,10 +4,12 @@ import pkg from '../../package.json';
 import { createDailyBreachDefinition, formatUtcDateKey } from '../campaign/dailyChallenge';
 import {
   ACTS,
+  COMBAT_INTENSITY_CONFIGS,
   PLAYABLE_SQUAD_CONFIGS,
   PLAYABLE_SQUAD_MAP,
   STAGE_MAP,
   WORKSHOP_UPGRADE_CONFIGS,
+  type CombatIntensity,
   type PlayableSquadId,
   type StageId,
 } from '../content/campaign';
@@ -90,6 +92,7 @@ export interface HomeScreenProps {
   hidden?: boolean;
   onLogoTap?: () => void;
   onSelectSquad: (squadId: PlayableSquadId) => void;
+  onSelectIntensity?: (intensity: CombatIntensity) => void;
   /** 弹窗遮住首页时立即撤销当前手势。 */
   controlsDisabled?: boolean;
   /** 横向拖动达到 8px 后，按相邻采样传递 CSS 像素增量。 */
@@ -137,6 +140,7 @@ export function HomeScreen(props: HomeScreenProps) {
     hidden = false,
     onLogoTap,
     onSelectSquad,
+    onSelectIntensity,
     onPokeLobby,
     onDrive,
     onDriveEnd,
@@ -277,6 +281,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const campaign = save.selectedAscensionLevel === 0 && save.campaignProgress?.nextStageId === stageDef.id
     ? save.campaignProgress : null;
   const inherited = campaign?.squadId === save.selectedSquadId;
+  const selectedIntensity: CombatIntensity = save.selectedCombatIntensity === 'overclock' ? 'overclock' : 'standard';
   const activeActCarry = !inherited && !save.selectedAscensionLevel ? save.actCarryOver?.[stageDef.actId] : null;
   const deployLabel = save.selectedAscensionLevel > 0 ? `PATCH LV.${save.selectedAscensionLevel}`
     : inherited ? '继承推进'
@@ -538,6 +543,32 @@ export function HomeScreen(props: HomeScreenProps) {
           })}
         </div>
 
+        {onSelectIntensity ? (
+          <div className="v2-home-intensity-strip" role="radiogroup" aria-label="作战强度切换">
+            {COMBAT_INTENSITY_CONFIGS.map((tier) => {
+              const active = selectedIntensity === tier.id;
+              return (
+                <button
+                  key={tier.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  disabled={disabled}
+                  className={`v2-home-intensity-pill is-${tier.id} ${active ? 'is-active' : ''}`}
+                  onClick={() => {
+                    if (active) return;
+                    onSelectIntensity(tier.id);
+                  }}
+                >
+                  <em>{tier.code}</em>
+                  <strong>{tier.label}</strong>
+                  <small>{tier.id === 'overclock' ? '+30% 零件' : '硬核基线'}</small>
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+
         {activeRun ? (
           <button
             type="button"
@@ -570,6 +601,7 @@ export function HomeScreen(props: HomeScreenProps) {
           <span>{deployLabel} · {stageDef.id} {stageDef.title}</span>
           <small>
             {squadDef.code} {squadDef.leaderName} · {inherited ? `${campaign.troops} 兵 · ${campaign.aegisCharges} 层盾` : `[${stageDef.gameplayFormatTag}]`}
+            {selectedIntensity === 'overclock' ? ' · 高压协议' : ''}
             {activeActCarry && stageDef.indexInAct > 1 ? ` · 携「${activeActCarry.badgeText}」` : ''}
           </small>
         </button>
@@ -775,7 +807,7 @@ function StoryArchive({ onFinishToHome, onInteractAudio }: StoryIntroModalProps)
                   onInteractAudio?.(index);
                 }}
               >
-                {autoPlay ? '自动播放：开' : '自动播放：停'}
+                {autoPlay ? '自动：开' : '自动：停'}
               </button>
               <button
                 type="button"
@@ -950,10 +982,11 @@ export function SettingsModal(props: SettingsModalProps) {
     return (
       <div className="v2-setting-row">
         <div className="v2-setting-label">
-          <strong>{label}</strong>
-          <span>
-            {sub} · {pct}%
-          </span>
+          <strong>
+            {label}
+            <em>{pct}%</em>
+          </strong>
+          <span>{sub}</span>
         </div>
         <div className="v2-vol-pills" role="group" aria-label={label}>
           {VOLUME_STEPS.map((step) => {

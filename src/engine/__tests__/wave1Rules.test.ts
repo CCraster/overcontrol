@@ -38,7 +38,7 @@ function open(sim: M1CoreSimulation, weapon: 'arc_coil' | 'sonic_cannon' | 'brea
 }
 
 it('2026 全年逐日复现，8 关 × 6 项针对性补丁全部出现', () => {
-  expect(DAILY_CHALLENGE_VERSION).toBe('v2-daily-2');
+  expect(DAILY_CHALLENGE_VERSION).toBe('v2-daily-3');
   const pairs = new Set<string>();
   for (let day = 1; day <= 365; day++) {
     const date = new Date(Date.UTC(2026, 0, day)).toISOString().slice(0, 10);

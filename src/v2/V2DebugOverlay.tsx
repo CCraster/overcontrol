@@ -271,7 +271,9 @@ export function V2DebugOverlay(props: V2DebugOverlayProps) {
                   className={`v2-dbg-quick-toggle ${godMode ? 'is-on' : ''}`}
                   onClick={() => props.onToggleGodMode?.(!godMode)}
                 >
-                  <span>无敌（可写档）</span>
+                  <span>
+                    无敌<small>写档</small>
+                  </span>
                   <em>{godMode ? 'ON' : 'OFF'}</em>
                 </button>
               ) : null}
@@ -283,7 +285,9 @@ export function V2DebugOverlay(props: V2DebugOverlayProps) {
                   className={`v2-dbg-quick-toggle ${damageBoost ? 'is-boost-on' : ''}`}
                   onClick={() => props.onToggleDamageBoost?.(!damageBoost)}
                 >
-                  <span>1.5x 伤害（可写档）</span>
+                  <span>
+                    1.5x 伤害<small>写档</small>
+                  </span>
                   <em>{damageBoost ? 'ON' : 'OFF'}</em>
                 </button>
               ) : null}

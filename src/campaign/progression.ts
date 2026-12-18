@@ -63,15 +63,15 @@ export const CAMPAIGN_MAX_ENTRY_AEGIS = 2;
  * 裸装重打、1-3 黄金基线、全城越权、每日异常与 Patch 进阶均保持 1.0）。
  */
 export const CAMPAIGN_INHERITED_ENEMY_HP_SCALE: Record<ActId, number> = {
-  act1: 1.0,
-  act2: 1.32,
-  act3: 1.44,
+  act1: 1.06,
+  act2: 1.46,
+  act3: 1.62,
 };
 
 export const CAMPAIGN_INHERITED_BOSS_HP_SCALE: Record<ActId, number> = {
-  act1: 1.0,
-  act2: 1.36,
-  act3: 1.48,
+  act1: 1.05,
+  act2: 1.46,
+  act3: 1.62,
 };
 
 export interface CampaignProgressionSaveV1 {

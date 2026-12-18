@@ -803,6 +803,7 @@ function settleVictory(tx: StorageTransactionContext, params: VictoryParams): Vi
     elapsedSec: snap.elapsed,
     kills: snap.kills,
     ascensionLevel: snap.ascensionLevel,
+    combatIntensity: snap.combatIntensity,
     debugTainted: isTainted,
     dailyChallenge,
     earnedAchievements: earnedAch,
@@ -987,6 +988,7 @@ function settleDefeat(tx: StorageTransactionContext, params: DefeatParams): Defe
     progress: snap.progress,
     kills: snap.kills,
     mode: snap.runMode,
+    combatIntensity: snap.combatIntensity,
     debugTainted: isTainted,
   });
   return {

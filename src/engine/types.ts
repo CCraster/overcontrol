@@ -181,6 +181,9 @@ export type SimEvent =
       attackSource?: 'player' | 'turret' | 'auto';
       decoySide?: 0 | 1;
       weakpointExposed?: boolean;
+      /** OMNI Ω 第四阶段奇点核心受击窗口归因（演练场精确绑定 1.85x 破锚窗口，排除杂兵暴击与闪避窗口） */
+      omegaExposeReason?: 'anchor_stun' | 'perfect_dodge';
+      omegaBreakWindowId?: number;
     }
   | {
       type: 'kill_enemy';
@@ -258,6 +261,10 @@ export type SimEvent =
       triggerSource?: 'player' | 'turret' | 'auto' | 'collision';
       /** 货车撞爆油桶时关联发起冲锋的货车实体 ID（P1-R4-02） */
       attackerEnemyId?: number;
+      /** OMNI Ω 第四阶段奇点过载锚引爆归因（绑定所属裁决轮次、安全道与是否成功瘫痪） */
+      omegaAnchorCycle?: number;
+      omegaAnchorSafeLane?: 0 | 1;
+      omegaAnchorStunned?: boolean;
     }
   | { type: 'squad_promoted'; x: number; z: number; mechs: number }
   | {
@@ -273,13 +280,13 @@ export type SimEvent =
   | { type: 'turret_deployed'; x: number; z: number }
   | { type: 'shockwave'; x: number; z: number; color: string; radius: number; protocol?: boolean }
   | { type: 'boss_entry' }
-  | { type: 'boss_phase'; phase: 1 | 2 | 3 }
+  | { type: 'boss_phase'; phase: 1 | 2 | 3 | 4 }
   | { type: 'boss_part_broken'; x: number; z: number; part: 'left_cap' | 'right_cap' }
   | { type: 'boss_stunned'; x: number; z: number }
   | { type: 'boss_shield_broken'; x: number; z: number }
   | { type: 'rail_charge'; lane: 0 | 1 }
   | { type: 'rail_fire'; lane: 0 | 1 }
-  | { type: 'omni_ring_burst'; lane: 0 | 1 }
+  | { type: 'omni_ring_burst'; lane: 0 | 1; omega?: boolean }
   | { type: 'liberation' }
   | { type: 'arc_conduit_zap'; lane: 0 | 1 }
   | { type: 'breaker_cut'; x: number; z: number; lane: 0 | 1 }

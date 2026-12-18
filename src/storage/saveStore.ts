@@ -7,6 +7,7 @@ import {
   WORKSHOP_UPGRADE_MAP,
   type ActId,
   type ActCarryOverSupply,
+  type CombatIntensity,
   type WorkshopUpgradeId,
   type RunMode,
   PLAYABLE_SQUAD_CONFIGS,
@@ -129,6 +130,8 @@ export interface CampaignSaveV2 {
   selectedSquadId: PlayableSquadId;
   selectedStageId: StageId;
   selectedAscensionLevel: 0 | 1 | 2 | 3 | 4 | 5;
+  /** 首页与调度中枢共享的作战强度档位（standard / overclock），默认标准反攻 */
+  selectedCombatIntensity?: CombatIntensity;
   campaignFlags: CampaignFlagsV2;
   dailyRecords: DailyRecordV2[];
   achievements: string[];
@@ -357,6 +360,7 @@ export function createDefaultCampaignSaveV2(): CampaignSaveV2 {
     selectedSquadId: 'engineers',
     selectedStageId: '1-1',
     selectedAscensionLevel: 0,
+    selectedCombatIntensity: 'standard',
     campaignFlags: {
       workshopUnlocked: false,
       act1TrialUnlocked: false,
@@ -631,6 +635,8 @@ export function parseCampaignSaveV2(raw: unknown): CampaignSaveV2 {
     | 3
     | 4
     | 5;
+  const selectedCombatIntensity: CombatIntensity =
+    obj.selectedCombatIntensity === 'overclock' ? 'overclock' : 'standard';
   const campaignProgress = sanitizeCampaignProgressionSave(obj.campaignProgress, unlockedStages, unlockedSquads);
 
   return {
@@ -652,6 +658,7 @@ export function parseCampaignSaveV2(raw: unknown): CampaignSaveV2 {
     selectedSquadId,
     selectedStageId,
     selectedAscensionLevel,
+    selectedCombatIntensity,
     campaignFlags: {
       workshopUnlocked: completedStages.includes('1-1'),
       act1TrialUnlocked: completedStages.includes('1-3'),
@@ -877,15 +884,17 @@ export function computeRunScrapReward(params: {
   progress: number;
   kills: number;
   mode: RunMode;
+  combatIntensity?: CombatIntensity;
   debugTainted?: boolean;
 }): number {
   if (params.debugTainted) return 0;
   const kills = Number.isFinite(params.kills) ? Math.max(0, params.kills) : 0;
+  const intensityMult = params.combatIntensity === 'overclock' && params.mode !== 'daily_breach' ? 1.3 : 1.0;
   if (params.victory) {
     const base = params.rank === 'S' ? 75 : params.rank === 'A' ? 60 : 45;
-    return base + Math.min(20, Math.floor(kills / 5));
+    return Math.round((base + Math.min(20, Math.floor(kills / 5))) * intensityMult);
   }
-  return 12 + Math.floor(clamp01(params.progress, 0) * 14) + Math.min(6, Math.floor(kills / 10));
+  return Math.round((12 + Math.floor(clamp01(params.progress, 0) * 14) + Math.min(6, Math.floor(kills / 10))) * intensityMult);
 }
 
 /** 胜败共用结算记录，保留完整 runId 历史，旧对局在新对局之后重放仍然幂等。 */
@@ -900,7 +909,7 @@ function settleRun(save: CampaignSaveV2, runId: string, kills: number, earnedScr
 
 export function applyDefeatScrapPersistence(
   save: CampaignSaveV2,
-  params: { runId: string; progress: number; kills: number; mode: RunMode; debugTainted?: boolean },
+  params: { runId: string; progress: number; kills: number; mode: RunMode; combatIntensity?: CombatIntensity; debugTainted?: boolean },
   writer: (data: CampaignSaveV2) => boolean,
 ): {
   next: CampaignSaveV2;
@@ -940,6 +949,7 @@ export interface StageClearPayload {
   elapsedSec: number;
   kills: number;
   ascensionLevel: 0 | 1 | 2 | 3 | 4 | 5;
+  combatIntensity?: CombatIntensity;
   debugTainted: boolean;
   dailyChallenge?: {
     challengeId: string;
@@ -1121,6 +1131,7 @@ export function applyStageClearPersistence(
     kills: payload.kills,
     progress: 1,
     mode: resolvedMode,
+    combatIntensity: payload.combatIntensity,
   });
   const settlement = settleRun(current, payload.runId, payload.kills, earnedScrap);
   const achSet = new Set<string>(current.achievements);
@@ -2232,7 +2243,7 @@ export type CampaignAction =
   | { kind: 'init_campaign_progression'; squadId: PlayableSquadId; stageSeed: number; campaignId?: string; replace?: boolean }
   | { kind: 'reconcile_campaign_workshop' }
   | { kind: 'reset_campaign_progression' }
-  | { kind: 'preferences'; patch: Partial<Pick<CampaignSaveV2, 'selectedStageId' | 'selectedSquadId' | 'selectedAscensionLevel'>> & {
+  | { kind: 'preferences'; patch: Partial<Pick<CampaignSaveV2, 'selectedStageId' | 'selectedSquadId' | 'selectedAscensionLevel' | 'selectedCombatIntensity'>> & {
       settings?: Partial<PlayerSettings>; storyIntroSeen?: boolean;
     } };
 
@@ -2293,15 +2304,22 @@ export function applyCampaignAction(current: CampaignSaveV2, action: CampaignAct
         break;
       }
       case 'preferences': {
-        const { selectedStageId, selectedSquadId, selectedAscensionLevel, settings, storyIntroSeen } = action.patch;
+        const { selectedStageId, selectedSquadId, selectedAscensionLevel, selectedCombatIntensity, settings, storyIntroSeen } = action.patch;
         if ((selectedStageId && !save.unlockedStages.includes(selectedStageId)) ||
            (selectedSquadId && !save.unlockedSquads.includes(selectedSquadId)) ||
            (selectedAscensionLevel && selectedAscensionLevel > save.campaignFlags.highestAscensionUnlocked))
           return reject('所选关卡、小队或进阶等级尚未解锁。');
+        const nextIntensity: CombatIntensity =
+          selectedCombatIntensity === 'overclock'
+            ? 'overclock'
+            : selectedCombatIntensity === 'standard'
+              ? 'standard'
+              : (save.selectedCombatIntensity ?? 'standard');
         next = {
           ...save, selectedStageId: selectedStageId ?? save.selectedStageId,
           selectedSquadId: selectedSquadId ?? save.selectedSquadId,
           selectedAscensionLevel: selectedAscensionLevel ?? save.selectedAscensionLevel,
+          selectedCombatIntensity: nextIntensity,
           settings: { ...save.settings, ...settings },
           campaignFlags: { ...save.campaignFlags, storyIntroSeen: storyIntroSeen ?? save.campaignFlags.storyIntroSeen },
         };

@@ -3,9 +3,29 @@ import type { WeaponId } from './types';
 
 export const RULESET_VERSION = '2.0.0';
 export const CONTENT_VERSION = '2.0.0';
-export const DAILY_CHALLENGE_VERSION = 'v2-daily-2';
+export const DAILY_CHALLENGE_VERSION = 'v2-daily-3';
 /** 独立评分规则版本（用于隔离不同评分规则下的每日异常最高分与评级记录，不改动当日题目本身） */
 export const SCORING_RULESET_VERSION = 's3';
+
+/** 全 9 类特殊机制怪硬核护甲与破招易伤单一事实源（引擎判定与 404 战术档案共用，杜绝文案与数值漂移） */
+export const MECHANIC_COUNTER_RULES = {
+  cargo_truck: { preLightMult: 0.25, preHeavyMult: 0.44, hpFloorRatio: 0.45, exposedMult: 1.7, exposedSec: 2.4 },
+  healer_bot: { preLightMult: 0.42, preHeavyMult: 0.78, hpFloorRatio: 0.35, exposedMult: 1.8, exposedSec: 2.0 },
+  volt_leech: { preLightMult: 0.45, preHeavyMult: 0.76, hpFloorRatio: 0.35, exposedMult: 1.8, exposedSec: 1.8 },
+  sniper_drone: { preLightMult: 0.42, preHeavyMult: 0.72, hpFloorRatio: 0.35, exposedMult: 1.8, exposedSec: 2.2 },
+  crane_builder: { preLightMult: 0.42, preHeavyMult: 0.72, hpFloorRatio: 0.35, exposedMult: 1.75, exposedSec: 2.0 },
+  capacitor_warden: { preLightMult: 0.45, preHeavyMult: 0.75, hpFloorRatio: 0.35, exposedMult: 1.8, exposedSec: 2.2 },
+  audit_turret_drone: { preLightMult: 0.42, preHeavyMult: 0.72, hpFloorRatio: 0.35, exposedMult: 1.8, exposedSec: 2.4 },
+  patch_drone: { preLightMult: 0.45, preHeavyMult: 0.75, hpFloorRatio: 0.35, exposedMult: 1.8, exposedSec: 2.2 },
+  prism_weaver: { preLightMult: 0.22, preHeavyMult: 0.22, hpFloorRatio: 0.35, exposedMult: 1.9, exposedSec: 2.8 },
+} as const;
+
+/** OMNI v9.9 二阶段四重数据环角度缺口倍率单一事实源（引擎与战术档案共用） */
+export const OMNI_RING_ANGLE_MULT = {
+  onNode: 1.0,
+  edge: 0.72,
+  armor: 0.34,
+} as const;
 
 export type ActId = 'act1' | 'act2' | 'act3';
 export type StageId = '1-1' | '1-2' | '1-3' | '2-1' | '2-2' | '2-3' | '3-1' | '3-2' | '3-3';
@@ -57,6 +77,52 @@ export type MechanicId =
   | 'physical_switch';
 
 export type RunMode = 'campaign' | 'overcontrol_run' | 'daily_breach' | 'advanced_patch';
+/** 全局战斗强度档位：标准反攻（v2.7 硬核克制基线）与高压协议（开局即开放，强化敌军压力并附 +30% 零件战利品） */
+export type CombatIntensity = 'standard' | 'overclock';
+
+export interface CombatIntensityDef {
+  id: CombatIntensity;
+  code: string;
+  label: string;
+  shortDesc: string;
+  enemyHpMult: number;
+  bossHpMult: number;
+  clockRateMult: number;
+  warningScaleMult: number;
+  damageMult: number;
+  scrapBonusMult: number;
+}
+
+export const COMBAT_INTENSITY_CONFIGS: readonly CombatIntensityDef[] = [
+  {
+    id: 'standard',
+    code: 'STD',
+    label: '标准反攻',
+    shortDesc: '硬核机制克制 · 完整三幕平衡',
+    enemyHpMult: 1.0,
+    bossHpMult: 1.0,
+    clockRateMult: 1.0,
+    warningScaleMult: 1.0,
+    damageMult: 1.0,
+    scrapBonusMult: 1.0,
+  },
+  {
+    id: 'overclock',
+    code: 'OC+',
+    label: '高压协议',
+    shortDesc: '敌军强化提速 · 零件 +30%',
+    enemyHpMult: 1.28,
+    bossHpMult: 1.25,
+    clockRateMult: 1.15,
+    warningScaleMult: 0.88,
+    damageMult: 1.3,
+    scrapBonusMult: 1.3,
+  },
+];
+
+export const COMBAT_INTENSITY_MAP: Record<CombatIntensity, CombatIntensityDef> = Object.fromEntries(
+  COMBAT_INTENSITY_CONFIGS.map((c) => [c.id, c]),
+) as Record<CombatIntensity, CombatIntensityDef>;
 export type StageRank = 'S' | 'A' | 'B';
 
 export type OmniTargetedPatchId =
@@ -236,6 +302,8 @@ export interface RunConfig {
   contentVersion: string;
   /** 0 = 标准模式；1–5 = 机制型 Patch 进阶等级 */
   ascensionLevel?: 0 | 1 | 2 | 3 | 4 | 5;
+  /** 作战强度：standard = 标准反攻；overclock = 高压协议（敌军强化 +30% 零件） */
+  combatIntensity?: CombatIntensity;
   /** Overcontrol Run 或高阶模式下由 OMNI 激活的针对性补丁 */
   activeTargetedPatches?: readonly OmniTargetedPatchId[];
   /** Overcontrol Run 跨幕继承或激活的终极改装 */
@@ -604,7 +672,7 @@ export const STAGES: readonly StageDefinition[] = [
     beatDistances: [38, 120, 204, 297, 382, 466, 552, 643, 728, 816],
     checkpointDistances: [296, 642],
     mechanics: ['red_blue_gates', 'fuel_barrels', 'laser_walls', 'containers', 'cargo_trucks', 'mutex_drops'],
-    tacticalBrief: '第 1 幕品质标杆决战：完成双检查站 3×3 构筑融合，拆毁偏转盾双电容并正面反制高压轨道炮！',
+    tacticalBrief: '第 1 幕终极调度决战：完成双检查站 3×3 构筑融合，拆毁偏转盾双电容并正面反制高压轨道炮！',
     encounterTip: 'P1 翻应急门扩编，P2 绕开六边形偏转盾逐个轰爆左右散热电容，P3 切道躲避或打桶断轨！',
     sRankScoreThreshold: 6050,
     aRankScoreThreshold: 3800,
@@ -869,7 +937,7 @@ export const STAGES: readonly StageDefinition[] = [
     encounterCode: 'OMNI v9.9',
     encounterName: 'OMNI v9.9 总控核心',
     durationTargetSec: [110, 150],
-    encounterDurationTargetSec: [35, 55],
+    encounterDurationTargetSec: [35, 62],
     runDistance: 807,
     beatDistances: [0, 48, 102, 158, 210, 268, 321, 374, 426, 483, 537, 594, 643, 699, 750],
     checkpointDistances: [262, 531],

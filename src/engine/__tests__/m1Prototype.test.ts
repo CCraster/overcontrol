@@ -287,8 +287,8 @@ describe('OVERCONTROL CH.01《404 物流枢纽 · 1-3》导演 2.0、6 角色生
       }
     }
     expect(checkedPiercing).toBeGreaterThan(0);
-    // 唯一受击一次（wave 绕过盾卫护盾走侧击 2.1× = 105 伤害，绝不跨帧 3× 扣 315）
-    expect(1000 - enemy.hp).toBeCloseTo(105, 1);
+    // 唯一受击一次（wave 绕过盾卫护盾走侧击 2.25× = 112.5 伤害，绝不跨帧 3× 扣 337.5）
+    expect(1000 - enemy.hp).toBeCloseTo(112.5, 1);
 
     // 2) 单发新月刃穿过单扇红门跨多帧严格只充能 1 次（P1-09）
     simAny.enemies = [];
@@ -485,9 +485,9 @@ describe('OVERCONTROL CH.01《404 物流枢纽 · 1-3》导演 2.0、6 角色生
       return before - sim.getSnapshot().troopCount;
     };
     expect(testRailAtX(1, -0.21)).toBe(0);
-    expect(testRailAtX(1, -0.19)).toBe(10);
+    expect(testRailAtX(1, -0.19)).toBe(12);
     expect(testRailAtX(0, 0.21)).toBe(0);
-    expect(testRailAtX(0, 0.19)).toBe(10);
+    expect(testRailAtX(0, 0.19)).toBe(12);
   });
 
   it('P1-01 同种子固定状态词条精确兑现回归：双十一橙核严格 2.0×、盾墙封控激光墙严格 0.5×', () => {
@@ -717,7 +717,7 @@ describe('OVERCONTROL CH.01《404 物流枢纽 · 1-3》导演 2.0、6 角色生
       const safe = runTruckBoundary(safeX);
       const hit = runTruckBoundary(hitX);
       expect(safe.hitLost, `503 货车 lane=${lane} safeX=${safeX} 不应受击`).toBe(0);
-      expect(hit.hitLost, `503 货车 lane=${lane} hitX=${hitX} 必须受击 -7`).toBe(7);
+      expect(hit.hitLost, `503 货车 lane=${lane} hitX=${hitX} 必须受击 -8`).toBe(8);
     }
 
     // 401 狙击锁定右道与左道临界边界（无盾无敌）
@@ -767,7 +767,7 @@ describe('OVERCONTROL CH.01《404 物流枢纽 · 1-3》导演 2.0、6 角色生
         return { hitLost };
       };
       expect(runSniperBoundary(safeX).hitLost, `401 狙击 lane=${lane} safeX=${safeX} 不应受击`).toBe(0);
-      expect(runSniperBoundary(hitX).hitLost, `401 狙击 lane=${lane} hitX=${hitX} 必须受击 -5`).toBe(5);
+      expect(runSniperBoundary(hitX).hitLost, `401 狙击 lane=${lane} hitX=${hitX} 必须受击 -7`).toBe(7);
     }
   });
 

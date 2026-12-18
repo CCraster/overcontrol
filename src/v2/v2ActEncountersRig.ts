@@ -29,7 +29,7 @@ export interface V2ActEncountersRig {
   dispose: () => void;
 }
 
-function resolveEncounterTexture(hd2d: Hd2dSpritePack, encounterId: EncounterId): THREE.Texture {
+function resolveEncounterTexture(hd2d: Hd2dSpritePack, encounterId: EncounterId, boss?: V2BossExtView): THREE.Texture {
   switch (encounterId) {
     case 'elite_1_1_twin_shield':
       return hd2d.eliteTwinShield ?? hd2d.shieldbotWalk;
@@ -40,12 +40,18 @@ function resolveEncounterTexture(hd2d: Hd2dSpritePack, encounterId: EncounterId)
     case 'elite_2_2_spider_broodmother':
       return hd2d.eliteBroodmother ?? hd2d.spiderWalk;
     case 'boss_volt02':
+      if (boss && (boss.phase === 3 || boss.armorDetached || boss.phase === 'liberating')) {
+        return hd2d.bossVolt02P3 ?? hd2d.bossVolt02 ?? hd2d.bossGantry;
+      }
       return hd2d.bossVolt02 ?? hd2d.bossGantry;
     case 'elite_3_1_holo_sentinel':
       return hd2d.eliteHoloSentinel ?? hd2d.shieldbotWalk;
     case 'elite_3_2_mirror_engineers':
       return hd2d.eliteMirrorEngineers ?? hd2d.mechHero;
     case 'boss_omni99':
+      if (boss && (boss.phase === 'to_phase4' || boss.phase === 4 || Boolean(boss.omniOmega))) {
+        return hd2d.bossOmni99P4 ?? hd2d.bossOmni99 ?? hd2d.bossGantry;
+      }
       return hd2d.bossOmni99 ?? hd2d.bossGantry;
     default:
       return hd2d.bossGantry;
@@ -471,6 +477,7 @@ export function createV2ActEncountersRig(
 
   const copper = new THREE.Color(2.15, 1.05, 0.34);
   const splitCrimson = new THREE.Color(2.35, 0.34, 0.42);
+  const omegaCrimson = new THREE.Color(2.65, 0.24, 0.46);
   const resolveEliteWarningPattern = (kind: EliteAttackKind | undefined): WarningPattern => kind ?? 'elite';
   let voltVisualState: {
     x: number;
@@ -485,12 +492,26 @@ export function createV2ActEncountersRig(
     podRightZ?: number;
     capLeftBroken: boolean;
     capRightBroken: boolean;
+    phaseFlash: number;
+  } | null = null;
+  let omniVisualState: {
+    x: number;
+    z: number;
+    isOmega: boolean;
+    isToP4: boolean;
+    enraged: boolean;
+    exposed: boolean;
+    phaseFlash: number;
+    phaseProgress: number;
+    judgmentLane: 0 | 1 | null;
+    judgmentCharging: boolean;
   } | null = null;
 
   const syncEncounter = (boss: V2BossExtView | null, time: number, warningScale = 1) => {
     const encId = boss?.encounterId ?? 'boss_route01';
     laneWarnMesh.visible = false;
     voltVisualState = null;
+    omniVisualState = null;
     const isNonRoute01 = boss && (boss.active || boss.liberationBlend > 0) && encId !== 'boss_route01';
     if (!isNonRoute01 || !boss) {
       mainMat.uniforms.uMap.value = decoyMat.uniforms.uMap.value = null;
@@ -514,20 +535,28 @@ export function createV2ActEncountersRig(
     encRoot.visible = boss.active;
     const isVolt = encId === 'boss_volt02';
     const isOmni = encId === 'boss_omni99';
+    const isOmega = isOmni && (boss.phase === 'to_phase4' || boss.phase === 4 || Boolean(boss.omniOmega));
     const isActBoss = isVolt || isOmni;
 
-    const tex = resolveEncounterTexture(hd2d, encId);
+    const tex = resolveEncounterTexture(hd2d, encId, boss);
     if (mainMat.uniforms.uMap!.value !== tex) {
       mainMat.uniforms.uMap!.value = tex;
     }
-    const baseW = isOmni ? 6.8 : isVolt ? 7.0 : 4.55;
-    const baseH = isOmni ? 6.4 : isVolt ? 5.9 : 4.35;
+    const baseW = isOmega ? 7.45 : isOmni ? 6.8 : isVolt ? (boss.phase === 3 ? 7.35 : 7.0) : 4.55;
+    const baseH = isOmega ? 6.95 : isOmni ? 6.4 : isVolt ? (boss.phase === 3 ? 6.2 : 5.9) : 4.35;
     const easeDrop = 1 - Math.pow(1 - Math.min(1, boss.entryProgress), 3);
     const dropY = (1 - easeDrop) * 7.5;
-    const stunShake = boss.stunTimer > 0 ? Math.sin(time * 46) * 0.14 : 0;
-    const hoverY = isOmni ? 0.55 + Math.sin(time * 2.4) * 0.2 : 0.12 + Math.sin(time * 3.2) * 0.08;
+    const phaseFlash = boss.phaseTransitionFlash ?? 0;
+    const stunShake = boss.stunTimer > 0 ? Math.sin(time * 46) * 0.16 : 0;
+    const hoverY = isOmega
+      ? 0.72 + Math.sin(time * (boss.omniOmega?.enraged ? 4.8 : 3.2)) * 0.24
+      : isOmni
+        ? 0.55 + Math.sin(time * 2.4) * 0.2
+        : isVolt && boss.phase === 3
+          ? 0.34 + Math.sin(time * 5.2) * 0.12
+          : 0.12 + Math.sin(time * 3.2) * 0.08;
 
-    // 按各精英有效战斗阶段叠加专属机械/生物体态动作（仅复用现有主立绘、护盾与弱点信标，解放/胜利期强制退出）
+    // 按各精英与 Act 2/3 Boss 战斗阶段叠加专属机械/生物体态与转阶段临场演出
     const es = boss.eliteState;
     const eliteCombatActive = Boolean(es && !isActBoss && boss.active && typeof boss.phase === 'number');
     const teleP = eliteCombatActive ? (es?.telegraphProgress ?? 0) : 0;
@@ -537,7 +566,92 @@ export function createV2ActEncountersRig(
     let scaleXMult = 1;
     let scaleYMult = 1;
     let bodyRoll = 0;
-    if (eliteCombatActive && es) {
+    let tintR = 1.0;
+    let tintG = 1.0;
+    let tintB = 1.0;
+    if (phaseFlash > 0.02) {
+      const surge = Math.sin(phaseFlash * Math.PI);
+      scaleXMult += surge * 0.12;
+      scaleYMult += surge * 0.12;
+      bodyOffsetX += Math.sin(time * 64) * 0.22 * phaseFlash;
+    }
+    if (isVolt && boss.active) {
+      if (boss.stunTimer > 0) {
+        bodyOffsetY -= 0.3;
+        bodyRoll = Math.sin(time * 20) * 0.085;
+      } else if (boss.phase === 1) {
+        if (boss.energizedLane != null) {
+          bodyRoll = boss.energizedLane === 0 ? 0.05 : -0.05;
+        }
+        if (boss.voltWindow === 'tracking' || boss.voltWindow === 'split') {
+          const swell = 0.055 * (0.5 + 0.5 * Math.sin(time * 16));
+          scaleXMult += swell;
+          scaleYMult -= swell * 0.4;
+        }
+      } else if (boss.phase === 2) {
+        bodyOffsetX += (boss.capRightHitFlash - boss.capLeftHitFlash) * 0.16;
+        if (boss.voltWindow === 'exposed') {
+          scaleXMult += 0.04;
+          bodyRoll = boss.exposedLane === 0 ? 0.04 : -0.04;
+        }
+      } else if (boss.phase === 3) {
+        // P3 超频雷暴形态：高频高压电震颤 + 暴走充能前倾
+        bodyOffsetX += Math.sin(time * 52) * 0.075;
+        if (boss.voltWindow === 'storm') {
+          const stormPulse = 0.5 + 0.5 * Math.sin(time * 22);
+          scaleXMult += 0.05 + stormPulse * 0.045;
+          scaleYMult += 0.03 + stormPulse * 0.03;
+          bodyOffsetZ += 0.34;
+        }
+        tintR = 1.08;
+        tintG = 1.02;
+        tintB = 1.14;
+      }
+    } else if (isOmni && boss.active) {
+      const om = boss.omniOmega;
+      if (boss.phase === 'to_phase4') {
+        const awaken = boss.phaseProgress;
+        bodyOffsetY += awaken * 0.52;
+        bodyOffsetX += Math.sin(time * 70) * 0.26 * (1 - awaken * 0.25);
+        scaleXMult += awaken * 0.11;
+        scaleYMult += awaken * 0.11;
+        tintR = 1.24;
+        tintG = 0.86;
+        tintB = 0.84;
+      } else if (boss.phase === 4 && om) {
+        if (boss.stunTimer > 0) {
+          bodyOffsetY -= 0.32;
+          bodyRoll = Math.sin(time * 22) * 0.1;
+          tintR = 1.25;
+          tintG = 1.12;
+          tintB = 0.92;
+        } else {
+          if (om.enraged) {
+            bodyOffsetX += Math.sin(time * 58) * 0.11;
+            const ragePulse = 0.5 + 0.5 * Math.sin(time * 24);
+            scaleXMult += 0.045 + ragePulse * 0.04;
+            scaleYMult += 0.045 + ragePulse * 0.04;
+            tintR = 1.24 + ragePulse * 0.1;
+            tintG = 0.82;
+            tintB = 0.84;
+          } else {
+            tintR = 1.14;
+            tintG = 0.9;
+            tintB = 0.9;
+          }
+          if (om.judgment?.phase === 'charging') {
+            bodyOffsetZ += om.judgment.progress * 0.52;
+            bodyRoll = om.judgment.lane === 0 ? 0.075 * om.judgment.progress : -0.075 * om.judgment.progress;
+          } else if (om.judgment?.phase === 'burst') {
+            bodyOffsetZ -= (om.judgment.burstFlash ?? 0) * 0.42;
+          }
+        }
+      } else if (boss.phase === 1 && boss.replayLaserLane != null) {
+        bodyRoll = boss.replayLaserLane === 0 ? 0.04 : -0.04;
+      } else if (boss.phase === 2 && boss.ringAttack?.phase === 'charging') {
+        bodyOffsetZ += boss.ringAttack.progress * 0.36;
+      }
+    } else if (eliteCombatActive && es) {
       if (encId === 'elite_1_1_twin_shield') {
         if (es.attackKind === 'converged_slam' && es.lockedLane != null) {
           // 合盾冲击：前倾压低重心，积蓄冲撞势能
@@ -581,16 +695,24 @@ export function createV2ActEncountersRig(
     );
     mainMesh.scale.set(baseW * scaleXMult, baseH * scaleYMult, 1);
     mainMesh.rotation.z = bodyRoll;
-    mainMat.uniforms.uHitFlash!.value = boss.hitFlash * 0.65;
+    mainMat.uniforms.uTint!.value.setRGB(tintR, tintG, tintB);
+    mainMat.uniforms.uHitFlash!.value = Math.max(boss.hitFlash * 0.65, phaseFlash * 0.78);
     mainMat.uniforms.uCharred!.value = boss.phase === 'liberating' ? boss.phaseProgress * 0.6 : 0;
     const arcDepowered = encId === 'elite_2_1_arc_sweeper' && Boolean(es?.weakpointExposed);
-    mainMat.uniforms.uEmissiveBoost!.value = boss.stunTimer > 0
-      ? 1.85
-      : arcDepowered
-        ? 0.48
-        : isActBoss
-          ? 1.15
-          : 0.95;
+    const omegaExposed = Boolean(isOmega && (boss.stunTimer > 0 || (boss.omniOmega?.exposedTimer ?? 0) > 0));
+    mainMat.uniforms.uEmissiveBoost!.value = omegaExposed
+      ? 2.15 + Math.sin(time * 26) * 0.28
+      : boss.stunTimer > 0
+        ? 1.85
+        : isOmega
+          ? (boss.omniOmega?.enraged ? 1.88 : 1.56) + Math.sin(time * 20) * 0.34 + phaseFlash * 0.85
+          : isVolt && boss.phase === 3
+            ? 1.66 + Math.sin(time * 22) * 0.3 + phaseFlash * 0.75
+            : arcDepowered
+              ? 0.48
+              : isActBoss
+                ? 1.15 + phaseFlash * 0.75
+                : 0.95;
 
     // 精英机制可视化（弱点信标 / 12 种专属锁道预警 / 全息分身 / 能量盾；仅有效数字战斗阶段显示，解放与胜利立即隐藏）
     if (eliteCombatActive && es) {
@@ -651,7 +773,7 @@ export function createV2ActEncountersRig(
       eliteShieldMesh.visible = false;
     }
 
-    // VOLT-02 P1/P2/P3 战斗状态缓存供 syncMechanics 绘出供电线与涡轮漏电（复用既有实例池，不新增常驻 Mesh）
+    // VOLT-02 P1/P2/P3 战斗状态缓存供 syncMechanics 绘出供电线、涡轮漏电与 P3 暴走电弧（复用既有实例池，不新增常驻 Mesh）
     if (isVolt && boss.active && typeof boss.phase === 'number') {
       voltVisualState = {
         x: boss.x,
@@ -666,6 +788,22 @@ export function createV2ActEncountersRig(
         podRightZ: boss.podRightZ,
         capLeftBroken: boss.capLeftBroken,
         capRightBroken: boss.capRightBroken,
+        phaseFlash,
+      };
+    }
+    if (isOmni && boss.active) {
+      const om = boss.omniOmega;
+      omniVisualState = {
+        x: boss.x,
+        z: boss.z,
+        isOmega,
+        isToP4: boss.phase === 'to_phase4',
+        enraged: Boolean(om?.enraged),
+        exposed: Boolean(boss.stunTimer > 0 || (om?.exposedTimer ?? 0) > 0),
+        phaseFlash,
+        phaseProgress: boss.phaseProgress,
+        judgmentLane: om?.judgment?.lane ?? null,
+        judgmentCharging: om?.judgment?.phase === 'charging',
       };
     }
 
@@ -706,21 +844,44 @@ export function createV2ActEncountersRig(
       });
     }
 
-    // OMNI v9.9 四重同心数据环 + 数据环独立封道收束脉冲 + Meta 假 S 级牌匾 + 实体红总电闸
+    // OMNI v9.9 四重同心数据环 + 数据环独立封道收束脉冲 + Meta 假 S 级牌匾 + 实体红总电闸 + P4 OMNI Ω 奇点暴走
     if (isOmni) {
+      const om = boss.omniOmega;
+      const oj = om?.judgment;
       const ra = boss.ringAttack;
-      const isBursting = ra?.phase === 'burst' && (ra.burstFlash ?? 0) > 0;
-      const isCharging = ra?.phase === 'charging';
-      const legacyCharging = !ra && boss.railTelegraphLane != null;
-      const lane = isBursting ? ra.lane : isCharging ? ra.lane : legacyCharging ? boss.railTelegraphLane : null;
-      const charge = isBursting
-        ? 1 - (ra.burstFlash ?? 0)
-        : isCharging
-          ? ra.progress
-          : legacyCharging
-            ? boss.railTelegraphProgress
-            : 0;
-      if (lane != null && !boss.masterSwitch && boss.phase === 2) {
+      const isOmegaPhase = boss.phase === 'to_phase4' || boss.phase === 4;
+      const isBursting =
+        (isOmegaPhase && oj?.phase === 'burst' && (oj.burstFlash ?? 0) > 0) ||
+        (!isOmegaPhase && ra?.phase === 'burst' && (ra.burstFlash ?? 0) > 0);
+      const isCharging =
+        (isOmegaPhase && oj?.phase === 'charging') ||
+        (!isOmegaPhase && ra?.phase === 'charging');
+      const legacyCharging = !isOmegaPhase && !ra && boss.railTelegraphLane != null;
+      const lane = isOmegaPhase
+        ? isBursting || isCharging
+          ? oj!.lane
+          : null
+        : isBursting
+          ? ra!.lane
+          : isCharging
+            ? ra!.lane
+            : legacyCharging
+              ? boss.railTelegraphLane
+              : null;
+      const charge = isOmegaPhase
+        ? isBursting
+          ? 1 - (oj?.burstFlash ?? 0)
+          : isCharging
+            ? oj?.progress ?? 0
+            : 0
+        : isBursting
+          ? 1 - (ra?.burstFlash ?? 0)
+          : isCharging
+            ? ra?.progress ?? 0
+            : legacyCharging
+              ? boss.railTelegraphProgress
+              : 0;
+      if (lane != null && ((boss.phase === 2 && !boss.masterSwitch) || boss.phase === 4)) {
         const { centerX, width } = getLaneHazardBounds(lane);
         const length = 5 - boss.z;
         const midZ = boss.z + length / 2;
@@ -732,19 +893,33 @@ export function createV2ActEncountersRig(
           isBursting ? 'omni_burst' : 'omni_ring',
           time,
           charge,
-          isBursting ? 0 : (1 - charge) * 1.2 * warningScale,
+          isBursting ? 0 : isOmegaPhase ? (oj?.remainingSec ?? 0) : (1 - charge) * 1.2 * warningScale,
           length,
         );
       }
       const rings = boss.dataRings ?? [];
       const activeRing = boss.phase !== 'liberating' ? rings.find((r) => !r.broken) : undefined;
       const ringContract = isBursting
-        ? 1 + (ra?.burstFlash ?? 0) * 0.14
+        ? 1 + ((isOmegaPhase ? oj?.burstFlash : ra?.burstFlash) ?? 0) * 0.16
         : isCharging || legacyCharging
-          ? 1 - charge * 0.08
+          ? 1 - charge * 0.1
           : 1;
       for (let i = 0; i < dataRingMeshes.length; i += 1) {
         const rm = dataRingMeshes[i]!;
+        if (isOmegaPhase && boss.phase !== 'liberating') {
+          // OMNI Ω 第四阶段复用前 3 道同心环为高速逆旋奇点暴走光环（0 新增常驻 DrawCall！）
+          if (i >= 3) {
+            rm.mesh.visible = false;
+            continue;
+          }
+          rm.mesh.visible = true;
+          const speed = (i % 2 === 0 ? 1 : -1) * (2.6 + i * 1.15) * (om?.enraged ? 1.48 : 1.0);
+          rm.mesh.position.set(boss.x, 3.65 + (boss.phase === 'to_phase4' ? boss.phaseProgress * 0.35 : 0), boss.z + 0.55 - i * 0.14);
+          rm.mesh.rotation.z = time * speed + i * 1.1;
+          const rageExpand = om?.enraged ? 1.09 + Math.sin(time * 18 + i) * 0.045 : 1.0;
+          rm.mesh.scale.setScalar((1.05 + i * 0.06) * rageExpand * ringContract);
+          continue;
+        }
         const data = rings[i];
         if (!data || data.broken || boss.phase === 'liberating') {
           rm.mesh.visible = false;
@@ -757,7 +932,7 @@ export function createV2ActEncountersRig(
         rm.mesh.scale.setScalar(baseScale * (activeRing?.index === i ? ringContract : 1));
       }
 
-      if (activeRing) {
+      if (activeRing && !isOmegaPhase) {
         const weakX = activeRing.weakNodeX;
         const weakY = 3.4 + Math.sin(activeRing.angle) * 1.45;
         ringWeakGroup.visible = true;
@@ -786,7 +961,7 @@ export function createV2ActEncountersRig(
 
       const sw = boss.masterSwitch;
       const pulled = sw?.pulled || sw?.phase === 'pulled' || boss.liberationBlend > 0;
-      if (sw && (sw.active || pulled)) {
+      if (sw && boss.phase !== 'to_phase4' && boss.phase !== 4 && (sw.active || pulled)) {
         switchGroup.visible = true;
         switchGroup.position.set(sw.x, 0, sw.z);
         // P1-05：严格按引擎 MasterSwitch.phase 仅在 pulling/pulled 阶段压下拉杆，await_exit/await_displacement 保持直立！
@@ -872,6 +1047,65 @@ export function createV2ActEncountersRig(
           const pz = left ? (vs.podLeftZ ?? vs.z + 1.2) : (vs.podRightZ ?? vs.z + 1.2);
           arc(gold, px, 2.05, pz, vs.x, 3.15, vs.z + 0.3, time, 0.28, 6);
           rings.add(gold, px, 1.9, pz, 0.88 + Math.sin(time * 20) * 0.12, 0.88 + Math.sin(time * 20) * 0.12, 1, Math.PI / 2, 0, 0);
+        }
+      } else if (vs.phase === 3) {
+        // VOLT-02 P3 暴走态：双翼过载放电弧 + 地面超频能量环，强化阶段视觉压迫
+        for (const side of [-1, 1]) {
+          arc(plasma, vs.x + side * 2.1, 3.6, vs.z + 0.2, vs.x + side * 3.45, 1.3 + Math.sin(time * 14 + side) * 0.45, vs.z + 1.3, time, 0.32, 5);
+          arc(gold, vs.x + side * 1.4, 2.3, vs.z + 0.3, vs.x + side * 2.8, 0.2, vs.z + 1.9, time, 0.22, 4);
+        }
+        rings.add(plasma, vs.x, 0.14, vs.z + 0.4, 3.2 + Math.sin(time * 16) * 0.22, 3.2 + Math.sin(time * 16) * 0.22, 1, Math.PI / 2, 0, 0);
+      }
+      if (vs.phaseFlash > 0.06) {
+        // VOLT-02 转阶段炸甲碎片飞散（复用 arms 实例化池，零额外 DrawCall）
+        const tBurst = 1 - vs.phaseFlash;
+        for (let k = 0; k < 6; k += 1) {
+          const a = k * (Math.PI / 3) + 0.35;
+          const dist = 1.2 + tBurst * 4.8;
+          const y = Math.max(0.18, 2.8 + tBurst * 2.2 - tBurst * tBurst * 4.5);
+          arms.add(k % 2 ? '#c87741' : '#354555', vs.x + Math.cos(a) * dist, y, vs.z + 0.6 + tBurst * 2.6, 0.72, 0.18, 0.56, tBurst * 7 + k, tBurst * 5, a);
+        }
+      }
+    }
+
+    // 2.6) OMNI Ω Phase 4 奇点暴走光弧、觉醒冲击与破甲飞散（复用既有 strokes/rings/arms 池）
+    if (omniVisualState) {
+      const ov = omniVisualState;
+      if (ov.isOmega) {
+        const ringCol = ov.exposed ? gold : omegaCrimson;
+        rings.add(ringCol, ov.x, 0.16, ov.z + 0.4, 3.6 + Math.sin(time * 18) * 0.25, 3.6 + Math.sin(time * 18) * 0.25, 1, Math.PI / 2, 0, 0);
+        if (ov.enraged || ov.isToP4) {
+          rings.add(gold, ov.x, 0.22, ov.z + 0.4, 2.55 + Math.cos(time * 22) * 0.2, 2.55 + Math.cos(time * 22) * 0.2, 1, Math.PI / 2, 0, 0);
+        }
+        const arcCount = ov.enraged ? 4 : 2;
+        for (let k = 0; k < arcCount; k += 1) {
+          const side = k % 2 === 0 ? -1 : 1;
+          const lift = k >= 2 ? 4.8 : 2.9;
+          arc(
+            ov.exposed ? gold : omegaCrimson,
+            ov.x + side * 1.85,
+            lift,
+            ov.z + 0.4,
+            ov.x + side * (3.15 + Math.sin(time * 12 + k) * 0.45),
+            0.25 + (k % 2) * 0.6,
+            ov.z + 1.8,
+            time,
+            ov.enraged ? 0.36 : 0.26,
+            5,
+          );
+        }
+        if (ov.judgmentCharging && ov.judgmentLane != null) {
+          const targetX = ov.judgmentLane === 0 ? -1.76 : 1.76;
+          arc(gold, ov.x, 3.4, ov.z + 0.5, targetX, 0.15, ov.z + 5.2, time, 0.28, 6);
+        }
+      }
+      if (ov.phaseFlash > 0.06) {
+        const tBurst = 1 - ov.phaseFlash;
+        for (let k = 0; k < 6; k += 1) {
+          const a = k * (Math.PI / 3) + 0.5;
+          const dist = 1.4 + tBurst * 5.2;
+          const y = Math.max(0.2, 3.1 + tBurst * 2.5 - tBurst * tBurst * 4.8);
+          arms.add(k % 2 ? '#e4e8e7' : '#d2ae6b', ov.x + Math.cos(a) * dist, y, ov.z + 0.7 + tBurst * 2.8, 0.78, 0.2, 0.62, tBurst * 8 + k, tBurst * 6, a);
         }
       }
     }

@@ -43,7 +43,7 @@ export interface TrainingDrillSimHost {
   spawnSpiderCluster(lane: 0 | 1, z: number, count: number, hp?: number): void;
   spawnDamConduit(lane: 0 | 1, z: number): void;
   spawnDamPylon(lane: 0 | 1, z: number): void;
-  spawnTrainingBoss(kind: 'route01' | 'volt02' | 'omni99' | 'elite'): void;
+  spawnTrainingBoss(kind: 'route01' | 'volt02' | 'omni99' | 'omni_omega' | 'elite'): void;
   seedLaneChoices(lane: 0 | 1, count: number): void;
   triggerTrainingRelay(hero: 'achi' | 'linggong' | 'tieshu' | 'sunian'): void;
   announce(text: string, tone: 'cyan' | 'gold' | 'red'): void;
@@ -95,6 +95,11 @@ export interface TrainingDrillRuntime {
   authorizedHoloDispelBossId: number | null;
   /** 记录已应用演练数据环配置（[900, 0, 0, 0]）的 OMNI bossInstanceId，确保多轮留场试招保持一致（P2-R3-04） */
   calibratedOmniBossIds: Set<number>;
+  /** DRILL-17 当前由玩家主动切至安全侧引爆奇点过载锚授权的 OMNI Ω 实例 ID 与破防窗口 ID */
+  omegaAnchorAuthorizedBossId: number | null;
+  omegaAnchorAuthorizedWindowId: number;
+  /** DRILL-17 在奇点核破锚 1.85x 窗口内累计造成的有效核心伤害 */
+  omegaBurstDamage: number;
 }
 
 function laneOfX(x: number): 0 | 1 {
@@ -121,7 +126,8 @@ export function isBossOrEliteDrill(drillId: TrainingDrillId): boolean {
     isEliteDrill(drillId) ||
     drillId === 'boss_act1_route01' ||
     drillId === 'boss_act2_volt02' ||
-    drillId === 'boss_act3_omni99'
+    drillId === 'boss_act3_omni99' ||
+    drillId === 'boss_act3_omni_omega'
   );
 }
 
@@ -167,6 +173,9 @@ export function createTrainingDrillRuntime(
     hitBallIds: new Set(),
     authorizedHoloDispelBossId: null,
     calibratedOmniBossIds: new Set(),
+    omegaAnchorAuthorizedBossId: null,
+    omegaAnchorAuthorizedWindowId: 0,
+    omegaBurstDamage: 0,
   };
   if (def.startWeaponId) host.setWeapon(def.startWeaponId);
   // 从图鉴跳转具体初始武器词条时，直接装配该武器以便立即实操手感（P1-R2-06）
@@ -197,6 +206,11 @@ export function spawnDrillWave(rt: TrainingDrillRuntime, host: TrainingDrillSimH
   rt.chargingTruckIds.clear();
   rt.hitTruckIds.clear();
   rt.authorizedHoloDispelBossId = null;
+  rt.omegaAnchorAuthorizedBossId = null;
+  rt.omegaAnchorAuthorizedWindowId = 0;
+  if (!rt.objectives.find((o) => o.id === 'omega_burst')?.done) {
+    rt.omegaBurstDamage = 0;
+  }
   const mutexId = 9000 + rt.waveCount;
   switch (rt.drillId) {
     case 'gates_and_gold': {
@@ -297,6 +311,11 @@ export function spawnDrillWave(rt: TrainingDrillRuntime, host: TrainingDrillSimH
     }
     case 'boss_act3_omni99': {
       host.spawnTrainingBoss('omni99');
+      if (host.boss && rt.initialBossHp <= 0) rt.initialBossHp = host.boss.hp;
+      break;
+    }
+    case 'boss_act3_omni_omega': {
+      host.spawnTrainingBoss('omni_omega');
       if (host.boss && rt.initialBossHp <= 0) rt.initialBossHp = host.boss.hp;
       break;
     }
@@ -544,6 +563,44 @@ function evaluateDrillObjectives(
       if (ev.type === 'squad_damaged' && ev.feedback?.sourceRole === 'boss_ball_lightning') {
         for (const ball of host.ballLightnings) rt.hitBallIds.add(ball.id);
         for (const id of rt.seenExposedBallIds) rt.hitBallIds.add(id);
+      }
+    } else if (rt.drillId === 'boss_act3_omni_omega') {
+      if (
+        ev.type === 'barrel_exploded' &&
+        ev.source === 'fuel_barrel' &&
+        ev.omegaAnchorStunned === true &&
+        ev.omegaAnchorSafeLane !== undefined &&
+        (ev.triggerSource === 'player' || ev.triggerSource === 'auto') &&
+        host.boss?.bossKind === 'omni99' &&
+        host.boss.omniOmega
+      ) {
+        const originX = ev.shotOriginX ?? ev.playerX ?? host.playerX;
+        if (Math.abs(originX) >= 0.55 && laneOfX(originX) === ev.omegaAnchorSafeLane) {
+          const nextWindowId = host.boss.omniOmega.breakWindowId;
+          if (
+            rt.omegaAnchorAuthorizedBossId !== host.boss.bossInstanceId ||
+            rt.omegaAnchorAuthorizedWindowId !== nextWindowId
+          ) {
+            rt.omegaBurstDamage = 0;
+          }
+          rt.omegaAnchorAuthorizedBossId = host.boss.bossInstanceId;
+          rt.omegaAnchorAuthorizedWindowId = nextWindowId;
+          markDone(rt, 'omega_anchor');
+        }
+      }
+      if (
+        ev.type === 'hit_enemy' &&
+        ev.damage > 0 &&
+        ev.bossInstanceId !== undefined &&
+        ev.bossInstanceId === rt.omegaAnchorAuthorizedBossId &&
+        ev.omegaExposeReason === 'anchor_stun' &&
+        ev.omegaBreakWindowId !== undefined &&
+        ev.omegaBreakWindowId === rt.omegaAnchorAuthorizedWindowId
+      ) {
+        rt.omegaBurstDamage += ev.damage;
+        if (rt.omegaBurstDamage >= 1600) {
+          markDone(rt, 'omega_burst');
+        }
       }
     } else if (isEliteDrill(rt.drillId)) {
       // P1-R2-02 & P1-R3-01 & P1-R3-02：全部 6 门精英课严格消费当步增量事件与主动破防有效伤害

@@ -2471,7 +2471,8 @@ export class AudioEngine {
       | 'gold'
       | 'mul'
       | 'relic'
-      | 'omni_ring',
+      | 'omni_ring'
+      | 'omni_omega',
   ): void {
     if (this.disposed || this.inactive || this.isPageHidden() || this.systemInterrupted || !this.outputConnected || this.settings.sfxVolume <= 0.01) return;
     if (!this.ctx || !this.sfxBus || this.ctx.state !== 'running') return;
@@ -2558,6 +2559,11 @@ export class AudioEngine {
       triggerTone('sine', 1320, 420, 0.22, 0.24);
       triggerTone('triangle', 880, 260, 0.28, 0.22, 0.02);
       triggerTone('sine', 160, 48, 0.3, 0.34, 0.01);
+    } else if (kind === 'omni_omega') {
+      // OMNI Ω 奇点裁决重击：深沉次声压 + 双重撕裂金属共振，一眼区分普通数据环与终局暴走！
+      triggerTone('sawtooth', 720, 140, 0.34, 0.32);
+      triggerTone('triangle', 320, 62, 0.38, 0.38, 0.015);
+      triggerTone('sine', 120, 34, 0.42, 0.44);
     } else if (kind === 'mech_down') {
       // 机械伺服掉电下行长啸 + 重甲剥离闷响
       triggerTone('sawtooth', 440, 68, 0.38, 0.36);
@@ -2743,17 +2749,24 @@ export class AudioEngine {
         this.playBossEntry();
         this.vibrate([30, 20, 45]);
       } else if (ev.type === 'boss_phase') {
-        this.playBufferSfx('sfx_boss_phase', { gain: 0.96, rate: ev.phase === 3 ? 1.1 : 1.0 });
+        this.playBufferSfx('sfx_boss_phase', {
+          priority: ev.phase === 4,
+          gain: ev.phase === 4 ? 1.0 : 0.96,
+          rate: ev.phase === 4 ? 0.84 : ev.phase === 3 ? 1.1 : 1.0,
+        });
+        if (ev.phase === 4) {
+          this.playSynthesizedCue('omni_omega');
+        }
         this.setIntensity('boss2');
-        this.vibrate([24, 18, 36]);
+        this.vibrate(ev.phase === 4 ? [40, 24, 52, 24, 60] : [24, 18, 36]);
       } else if (ev.type === 'rail_charge') {
         this.playRailCharge();
       } else if (ev.type === 'rail_fire') {
         this.playRailFire();
         this.vibrate([26, 14, 34]);
       } else if (ev.type === 'omni_ring_burst') {
-        this.playSynthesizedCue('omni_ring');
-        this.vibrate([22, 12, 30]);
+        this.playSynthesizedCue(ev.omega ? 'omni_omega' : 'omni_ring');
+        this.vibrate(ev.omega ? [32, 16, 44] : [22, 12, 30]);
       } else if (ev.type === 'liberation') {
         this.playLiberation();
         this.vibrate([24, 24, 60]);

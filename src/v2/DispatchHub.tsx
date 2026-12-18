@@ -5,6 +5,7 @@ import {
   ACTS,
   ACT_MAP,
   ASCENSION_PATCH_CONFIGS,
+  COMBAT_INTENSITY_CONFIGS,
   FORMAL_WEAPON_MAP,
   OMNI_TARGETED_PATCH_MAP,
   PLAYABLE_SQUAD_CONFIGS,
@@ -12,6 +13,7 @@ import {
   STAGE_MAP,
   WORKSHOP_UPGRADE_CONFIGS,
   type ActId,
+  type CombatIntensity,
   type PlayableSquadId,
   type StageId,
   type WorkshopUpgradeId,
@@ -41,6 +43,7 @@ export interface DispatchHubProps {
   onSelectStage: (stageId: StageId) => void;
   onSelectSquad: (squadId: PlayableSquadId) => void;
   onSelectAscension: (level: 0 | 1 | 2 | 3 | 4 | 5) => void;
+  onSelectIntensity?: (intensity: CombatIntensity) => void;
   onDeployCampaign: (
     stageId: StageId,
     squadId: PlayableSquadId,
@@ -88,6 +91,7 @@ export const DispatchHub = memo(function DispatchHub(props: DispatchHubProps) {
     onSelectStage,
     onSelectSquad,
     onSelectAscension,
+    onSelectIntensity,
     onDeployCampaign,
     onReconcileCampaignWorkshop,
     onResetCampaignProgression,
@@ -397,7 +401,8 @@ export const DispatchHub = memo(function DispatchHub(props: DispatchHubProps) {
             <div className="v2-stage-detail-card">
               <div className="v2-stage-detail-head">
                 <em>
-                  {currentStage.code} · [{currentStage.gameplayFormatTag}] · {currentStage.encounterCode}
+                  {currentStage.code} · [{currentStage.gameplayFormatTag}]
+                  {currentStage.encounterName.startsWith(currentStage.encounterCode) ? '' : ` · ${currentStage.encounterCode}`}
                 </em>
                 <span>{currentStage.encounterName}</span>
               </div>
@@ -548,6 +553,30 @@ export const DispatchHub = memo(function DispatchHub(props: DispatchHubProps) {
                     </button>
                   ) : null}
                 </div>
+              </div>
+            ) : null}
+
+            {onSelectIntensity ? (
+              <div className="v2-home-intensity-strip" role="radiogroup" aria-label="调度作战强度切换">
+                {COMBAT_INTENSITY_CONFIGS.map((tier) => {
+                  const active = (save.selectedCombatIntensity ?? 'standard') === tier.id;
+                  return (
+                    <button
+                      key={tier.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      className={`v2-home-intensity-pill is-${tier.id} ${active ? 'is-active' : ''}`}
+                      onClick={() => {
+                        if (!active) onSelectIntensity(tier.id);
+                      }}
+                    >
+                      <em>{tier.code}</em>
+                      <strong>{tier.label}</strong>
+                      <small>{tier.id === 'overclock' ? '+30% 零件' : '硬核基线'}</small>
+                    </button>
+                  );
+                })}
               </div>
             ) : null}
 
@@ -786,7 +815,7 @@ export const DispatchHub = memo(function DispatchHub(props: DispatchHubProps) {
                       className="v2-secondary-btn"
                       onClick={(e) => onStartOvercontrolRun(selectedSquadId, 0, e.nativeEvent, 'act1')}
                     >
-                      快速开一局「第 1 幕越权试炼」（2 节点）
+                      速开「第 1 幕越权试炼」（2 节点）
                     </button>
                   </div>
                 ) : (

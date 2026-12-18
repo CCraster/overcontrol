@@ -122,6 +122,13 @@ describe('1B 瓦片合批与手机中景', () => {
       expect(sun[0].children[0].position.x).toBeGreaterThan(gap);
     }
     meshes.forEach((mesh, i) => expect(mesh.geometry).toBe(geometry[i]));
+    if (stage === '2-2') {
+      // R3-P1-04：2-2 滚动至临界位置（worldZ ≈ 11.51）时，6 座涡轮保持可见，交由 Three.js 视锥裁切，避免 21:9/32:9 超宽屏提前消失
+      rig.update(12.3, 2.4, 0, 0.5);
+      const allWheels = rig.group.getObjectsByProperty('name', 'Turbine');
+      expect(allWheels).toHaveLength(6);
+      expect(allWheels.every((w) => w.visible)).toBe(true);
+    }
     rig.dispose();
   });
 

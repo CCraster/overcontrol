@@ -1142,15 +1142,33 @@ export class V2PlayableFxSystem {
         this.spawnSparks(rx, 0.65, -4, 24, 0.05, 1.5);
         this.spawnFlash(rx, 1.35, -10.5, 3.2, 0.18, 2.8, 0.35, 0.42);
       } else if (ev.type === 'omni_ring_burst') {
-        impactPunch = Math.max(impactPunch, 0.88);
+        const isOmega = Boolean(ev.omega);
+        impactPunch = Math.max(impactPunch, isOmega ? 1.0 : 0.88);
         const rx = getLaneHazardBounds(ev.lane).centerX;
-        this.spawnShockwave(rx, -4.5, '#ff4878', 5.2, false, 'omni_ring');
-        this.spawnShockwave(rx, -9.2, '#ffd25a', 4.4, false, 'omni_ring');
-        this.spawnColoredSparks(rx, 0.85, -5.5, 22, 2.75, 0.45, 0.72, 1.35, 1.25, 'omni_ring');
-        this.spawnFlash(rx, 1.25, -9.5, 3.0, 0.16, 2.8, 1.85, 0.75, 'omni_ring');
-      } else if (ev.type === 'boss_phase' && ev.phase === 3) {
-        // OMNI 四环全破进入总闸（phase 3）时定向回收残余数据环脉冲特效，完整保留末环破碎的金色冲击波与碎屑
-        this.clearOmniRingBurstFx();
+        this.spawnShockwave(rx, -4.5, isOmega ? '#ff1f4a' : '#ff4878', isOmega ? 6.6 : 5.2, isOmega, 'omni_ring');
+        this.spawnShockwave(rx, -9.2, '#ffd25a', isOmega ? 5.6 : 4.4, false, 'omni_ring');
+        this.spawnColoredSparks(rx, 0.85, -5.5, isOmega ? 34 : 22, 2.85, isOmega ? 0.28 : 0.45, isOmega ? 0.46 : 0.72, isOmega ? 1.55 : 1.35, isOmega ? 1.4 : 1.25, 'omni_ring');
+        this.spawnFlash(rx, 1.25, -9.5, isOmega ? 3.8 : 3.0, isOmega ? 0.22 : 0.16, 2.9, isOmega ? 1.25 : 1.85, 0.55, 'omni_ring');
+      } else if (ev.type === 'boss_phase') {
+        if (ev.phase === 3) {
+          // OMNI 四环全破进入总闸（phase 3）时定向回收残余数据环脉冲特效，完整保留末环破碎的金色冲击波与碎屑
+          this.clearOmniRingBurstFx();
+        }
+        if (ev.phase === 4) {
+          this.clearOmniRingBurstFx();
+          impactPunch = Math.max(impactPunch, 1.0);
+          this.spawnSparks(0, 2.6, -12, 52, 0.12, 1.9);
+          this.spawnShards(this.redShards, 0, 2.6, -12, 20, 1.65);
+          this.spawnShards(this.whiteShards, 0, 2.6, -12, 18, 1.55);
+          this.spawnFlash(0, 2.8, -11.4, 4.8, 0.28, 2.95, 0.35, 0.52);
+          this.spawnShockwave(0, -12, '#ff1f4a', 11.5, true);
+          this.spawnShockwave(0, -12, '#ffd15c', 7.5, true);
+        } else if (ev.phase === 2 || ev.phase === 3) {
+          impactPunch = Math.max(impactPunch, ev.phase === 3 ? 0.94 : 0.78);
+          this.spawnSparks(0, 2.2, -12, ev.phase === 3 ? 34 : 22, 0.3, ev.phase === 3 ? 1.55 : 1.25);
+          if (ev.phase === 3) this.spawnShards(this.whiteShards, 0, 2.2, -12, 12, 1.3);
+          this.spawnFlash(0, 2.4, -11.5, ev.phase === 3 ? 3.6 : 2.5, 0.2, 2.8, 1.15, 0.38);
+        }
       } else if (ev.type === 'liberation') {
         impactPunch = Math.max(impactPunch, 1.0);
         this.spawnSparks(0, 2.4, -12, 46, 0.25, 1.85);

@@ -148,7 +148,8 @@ export function stepActSpeciesBehavior(
 
   if (sp === 'arc_striker') {
     if ((enemy.speciesOverloadTimer ?? 0) > 0) {
-      enemy.speciesOverloadTimer = Math.max(0, (enemy.speciesOverloadTimer ?? 0) - dt);
+      const nextOverload = Math.max(0, (enemy.speciesOverloadTimer ?? 0) - dt);
+      enemy.speciesOverloadTimer = nextOverload <= 1e-9 ? 0 : nextOverload;
       return;
     }
     if ((enemy.stunTimer ?? 0) <= 0 && enemy.z > -28 && enemy.z < -2.0) {
@@ -163,11 +164,10 @@ export function stepActSpeciesBehavior(
 
   if (sp === 'coil_sentinel') {
     if ((enemy.speciesOverloadTimer ?? 0) > 0) {
-      enemy.speciesOverloadTimer = Math.max(0, (enemy.speciesOverloadTimer ?? 0) - dt);
-      enemy.shieldActive = false;
-      if (enemy.speciesOverloadTimer === 0) {
-        enemy.shieldActive = true;
-      }
+      // 消除 60Hz 浮点累加残差（例如 2.8 - 168/60 ≈ 4.77e-15），确保过载计时精确满 168 步即恢复护盾（R4-P2-02）
+      const nextOverload = Math.max(0, (enemy.speciesOverloadTimer ?? 0) - dt);
+      enemy.speciesOverloadTimer = nextOverload <= 1e-9 ? 0 : nextOverload;
+      enemy.shieldActive = enemy.speciesOverloadTimer === 0;
     }
     return;
   }
@@ -221,75 +221,128 @@ export function isShieldFacingProjectile(enemy: M1Enemy, proj: M1Projectile): bo
 }
 
 /**
- * 结算各关专属小怪克制与破防倍率：
- * - freight_loader (1-2)：近距破门霰弹 / 微型追踪弹打出 1.28x 重甲爆破增伤；
- * - coil_sentinel (2 幕)：电弧武器命中立即过载绝缘重盾 2.5s 并吃 1.38x 导电增伤；
- * - turbine_drone (2-2)：双联脉冲 / 电弧武器对空旋翼打出 1.26x 压制增伤；
- * - arc_striker (2-3)：电弧武器命中反向过载线圈 1.6s 硬直并吃 1.32x 增伤；
- * - mirage_wisp (3-1) & sanctuary_seraph (3-3)：声波 / 新月刃 / 滑步盾期命中击碎相移/圣盾，吃 1.4x 破幻暴击并硬直；
- * - mirror_striker (3-2)：跨道侧击（|playerX - enemy.x| >= 1.3）或声波/新月刃打出 1.34x 破镜暴击；
- * - order_aegis (3 幕)：从锁盾反侧绕道射击打出 1.35x 侧翼破防暴击。
+ * 结算各关专属小怪硬核克制与非克制抗性（v2.7.0 方案 B）：
+ * - freight_loader (1-2)：非重甲武器 0.82x；破门霰弹 / 微导弹 / 机甲重炮 / 重穿甲模组打出 1.62x；
+ * - hydro_skimmer (2-1)：常规清杂 0.78x；电弧 / 链闪模组 / 滑步盾期 / 导弹 / 重装打出 1.62x；
+ * - coil_sentinel (2 幕)：电弧枪 / 链闪模组正面破盾独立打出 2.15x（不叠乘侧击倍率）+ 2.8s 过载 1.75x（过载期间连击统一 1.75x 且不续杯时长；正面普弹仅 0.10x）；
+ * - turbine_drone (2-2)：高空双旋翼编队未反制 0.85x；双联脉冲 / 电弧 / 导弹 / 重装 / 滑步盾期 / 链闪模组打出 1.62x；
+ * - arc_striker (2-3)：电容外壳非克制 0.82x；电弧枪 / 链闪模组触发 2.0s 过载（1.38x）+ 0.55s 硬直与 1.65x 增伤；
+ * - mirage_wisp (3-1) & sanctuary_seraph (3-3)：相移/圣盾期非破幻武器仅 0.42x / 0.46x；声波 / 破幻模组 / 新月刃 / 滑步盾期直接击碎并打出 1.72x / 1.68x + 0.65s 硬直；
+ * - mirror_striker (3-2)：同道正面折射仅 0.46x；跨道侧击（|playerX - enemy.x| >= 1.35）或声波 / 破幻模组 / 新月刃 / 滑步盾期打出 1.65x；
+ * - order_aegis (3 幕)：从锁盾反侧绕道射击单源打出 2.25x 侧翼破防暴击（不与通用侧击叠乘，正面普弹仅 0.10x）。
  */
 export function evaluateActSpeciesHit(
   enemy: M1Enemy,
   proj: M1Projectile,
   playerX: number,
   dashShieldActive: boolean,
-): { multiplier: number; shatteredEffect: 'coil_overload' | 'mirage_shatter' | 'order_flank' | null } {
+  readOnly = false,
+): {
+  multiplier: number;
+  shatteredEffect: 'coil_overload' | 'mirage_shatter' | 'order_flank' | null;
+  replacesFlankMult?: boolean;
+  /** 不与通用侧击倍率叠乘，取两者较高值（保留 order_aegis 的 replacesFlankMult 固定 2.25x 语义） */
+  noFlankStack?: boolean;
+} {
   const sp = enemy.species;
   if (!sp || sp === 'spider_404' || sp === 'shieldbot_403') {
     return { multiplier: 1, shatteredEffect: null };
   }
+  const hasArcMod = Boolean(proj.modules?.includes('arc_chain_mod'));
+  const hasSonicMod = Boolean(proj.modules?.includes('sonic_reveal_mod'));
+  const hasBreachMod = Boolean(proj.modules?.includes('heavy_breach_mod'));
 
   if (sp === 'freight_loader') {
-    if (proj.weaponId === 'breach_shotgun' || proj.weaponId === 'micro_missiles' || proj.kind === 'missile') {
-      return { multiplier: 1.28, shatteredEffect: null };
+    if (
+      proj.weaponId === 'breach_shotgun' ||
+      proj.weaponId === 'micro_missiles' ||
+      proj.kind === 'missile' ||
+      proj.kind === 'flak' ||
+      proj.kind === 'mech' ||
+      hasBreachMod
+    ) {
+      return { multiplier: 1.62, shatteredEffect: null };
     }
-    return { multiplier: 1, shatteredEffect: null };
+    return { multiplier: 0.82, shatteredEffect: null };
+  }
+
+  if (sp === 'hydro_skimmer') {
+    if (
+      proj.weaponId === 'arc_coil' ||
+      hasArcMod ||
+      dashShieldActive ||
+      proj.kind === 'missile' ||
+      proj.kind === 'flak' ||
+      proj.kind === 'mech'
+    ) {
+      return { multiplier: 1.62, shatteredEffect: null };
+    }
+    return { multiplier: 0.78, shatteredEffect: null };
   }
 
   if (sp === 'turbine_drone') {
-    if (proj.weaponId === 'dual_pulse' || proj.weaponId === 'arc_coil' || proj.kind === 'missile') {
-      return { multiplier: 1.26, shatteredEffect: null };
+    if (
+      proj.weaponId === 'dual_pulse' ||
+      proj.weaponId === 'arc_coil' ||
+      proj.kind === 'missile' ||
+      proj.kind === 'flak' ||
+      proj.kind === 'mech' ||
+      dashShieldActive ||
+      hasArcMod
+    ) {
+      return { multiplier: 1.62, shatteredEffect: null };
     }
-    return { multiplier: 1, shatteredEffect: null };
+    return { multiplier: 0.85, shatteredEffect: null };
   }
 
   if (sp === 'arc_striker') {
-    if (proj.weaponId === 'arc_coil') {
+    if (proj.weaponId === 'arc_coil' || hasArcMod) {
       const fresh = (enemy.speciesOverloadTimer ?? 0) <= 0;
-      enemy.speciesOverloadTimer = 1.6;
-      enemy.stunTimer = Math.max(enemy.stunTimer ?? 0, 0.4);
-      return { multiplier: 1.32, shatteredEffect: fresh ? 'coil_overload' : null };
+      if (!readOnly) {
+        enemy.speciesOverloadTimer = 2.0;
+        enemy.stunTimer = Math.max(enemy.stunTimer ?? 0, 0.55);
+      }
+      return { multiplier: 1.65, shatteredEffect: !readOnly && fresh ? 'coil_overload' : null };
     }
     if ((enemy.speciesOverloadTimer ?? 0) > 0) {
-      return { multiplier: 1.22, shatteredEffect: null };
+      return { multiplier: 1.38, shatteredEffect: null };
     }
-    return { multiplier: 1, shatteredEffect: null };
+    return { multiplier: 0.82, shatteredEffect: null };
   }
 
   if (sp === 'coil_sentinel') {
-    if (proj.weaponId === 'arc_coil') {
-      const wasShielded = enemy.shieldActive;
-      enemy.shieldActive = false;
-      enemy.speciesOverloadTimer = 2.5;
-      return { multiplier: 1.38, shatteredEffect: wasShielded ? 'coil_overload' : null };
-    }
+    // 已处于过载窗口时，所有武器（含持续电弧命中）统一按 1.75x 结算且不重复刷新过载时长（R3-P1-02）
     if ((enemy.speciesOverloadTimer ?? 0) > 0) {
-      return { multiplier: 1.24, shatteredEffect: null };
+      return { multiplier: 1.75, shatteredEffect: null };
+    }
+    if (enemy.shieldActive && (proj.weaponId === 'arc_coil' || hasArcMod)) {
+      if (!readOnly) {
+        enemy.shieldActive = false;
+        enemy.speciesOverloadTimer = 2.8;
+      }
+      return {
+        multiplier: 2.15,
+        shatteredEffect: !readOnly ? 'coil_overload' : null,
+        noFlankStack: true,
+      };
     }
     return { multiplier: 1, shatteredEffect: null };
   }
 
   if (sp === 'mirage_wisp' || sp === 'sanctuary_seraph') {
-    const isPhaseBreaker = proj.weaponId === 'sonic_cannon' || Boolean(proj.isCrescent) || dashShieldActive;
+    const isPhaseBreaker = proj.weaponId === 'sonic_cannon' || hasSonicMod || Boolean(proj.isCrescent) || dashShieldActive;
     if (enemy.phaseCloakActive && isPhaseBreaker) {
-      enemy.phaseCloakActive = false;
-      enemy.stunTimer = Math.max(enemy.stunTimer ?? 0, 0.45);
-      return { multiplier: sp === 'sanctuary_seraph' ? 1.36 : 1.42, shatteredEffect: 'mirage_shatter' };
+      if (!readOnly) {
+        enemy.phaseCloakActive = false;
+        enemy.stunTimer = Math.max(enemy.stunTimer ?? 0, 0.65);
+      }
+      return {
+        multiplier: sp === 'sanctuary_seraph' ? 1.68 : 1.72,
+        shatteredEffect: !readOnly ? 'mirage_shatter' : null,
+      };
     }
     if (enemy.phaseCloakActive) {
-      return { multiplier: sp === 'sanctuary_seraph' ? 0.78 : 0.72, shatteredEffect: null };
+      return { multiplier: sp === 'sanctuary_seraph' ? 0.46 : 0.42, shatteredEffect: null };
     }
     return { multiplier: 1, shatteredEffect: null };
   }
@@ -297,18 +350,19 @@ export function evaluateActSpeciesHit(
   if (sp === 'mirror_striker') {
     const isMirrorBreak =
       proj.weaponId === 'sonic_cannon' ||
+      hasSonicMod ||
       Boolean(proj.isCrescent) ||
       dashShieldActive ||
       Math.abs(playerX - enemy.x) >= 1.35;
     if (isMirrorBreak) {
-      return { multiplier: 1.34, shatteredEffect: 'order_flank' };
+      return { multiplier: 1.65, shatteredEffect: !readOnly ? 'order_flank' : null };
     }
-    return { multiplier: 1, shatteredEffect: null };
+    return { multiplier: 0.46, shatteredEffect: null };
   }
 
   if (sp === 'order_aegis') {
     if (enemy.shieldActive && !isShieldFacingProjectile(enemy, proj)) {
-      return { multiplier: 1.35, shatteredEffect: 'order_flank' };
+      return { multiplier: 2.25, shatteredEffect: !readOnly ? 'order_flank' : null, replacesFlankMult: true };
     }
     return { multiplier: 1, shatteredEffect: null };
   }

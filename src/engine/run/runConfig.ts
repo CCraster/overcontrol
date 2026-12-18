@@ -128,6 +128,7 @@ const configFields: Fields<CampaignRunConfig> = {
   challengeId: optional(text),
   debugTainted: optional(flag),
   ascensionLevel: optional(oneOf(0, 1, 2, 3, 4, 5)),
+  combatIntensity: optional(oneOf('standard', 'overclock')),
   compactRunNode: optional(flag),
   activeTargetedPatches: optional(ids(OMNI_TARGETED_PATCH_MAP)),
   activeUltimateMods: optional(ids(ULTIMATE_MOD_MAP)),

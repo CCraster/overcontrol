@@ -238,13 +238,15 @@ function turbineZ(side: number) {
 }
 
 function dam(b: IndustrialBatch, s: number, stage: StageId) {
+  // 2-2 已挂 6 座旋转散热涡轮，静态钢梁并入顶点色 paint 合批，为旋转轮组留出绘制预算。
+  const steelPaint = stage === '2-2' ? '#788ba1' : 'steel';
   // 连续检修道低于轮缘，桁架在轮后。每个扇轮的内缘都在跑道外。
-  b.box('steel', [s * 5.46, -0.15, -length / 2], [2.2, 0.42, length]);
+  b.box(steelPaint, [s * 5.46, -0.15, -length / 2], [2.2, 0.42, length]);
   b.box('frame', [s * 6.4, 0.89, -length / 2], [0.14, 0.14, length]);
   for (let i = 0; i < 6; ++i) {
     const z = -2.2 - 4.4 * i;
     b.box('frame', [s * 6.4, 0.42, z], [0.14, 0.94, 0.14]);
-    b.box('steel', [s * 9.48, 2.92, z], [0.56, 8.4, 0.48], [i % 2 ? 0.56 : -0.56, 0, 0]);
+    b.box(steelPaint, [s * 9.48, 2.92, z], [0.56, 8.4, 0.48], [i % 2 ? 0.56 : -0.56, 0, 0]);
     b.box('#8997a5', [s * 9.48, 6.42, z], [0.62, 0.42, 4.4]);
   }
   if (stage === '2-1') {
@@ -267,7 +269,7 @@ function dam(b: IndustrialBatch, s: number, stage: StageId) {
       for (let i = 0; i < 5; ++i)
         b.box(cyan, [s * 8.08, 1.83 + i * 0.73, z], [0.11, 0.09, 2.41]);
     }
-    b.box('steel', [s * 8.52, 2.24, station - 2.48], [1.18, 5.75, 1.18]);
+    b.box(steelPaint, [s * 8.52, 2.24, station - 2.48], [1.18, 5.75, 1.18]);
     b.cylinder('frame', [s * 7.71, 4.9, station - 1.31], [2.1, 2.74, 2.1], [Math.PI / 2, 0, s * 0.611]);
   } else {
     for (const z of [-6.5, -19.7]) {

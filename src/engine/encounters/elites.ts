@@ -124,6 +124,7 @@ export function stepElite(
   spawnBrood: (lane: Lane, staggered?: boolean) => void,
   warningScale: number,
   speed: number,
+  clockRate = 1,
 ) {
   const e = b.eliteState!;
   const profile = profiles[e.variant];
@@ -141,7 +142,7 @@ export function stepElite(
     });
   }
   if (b.stunTimer > 0) return;
-  b.attackTimer -= dt;
+  b.attackTimer -= dt * clockRate;
   const lane = laneOf(x);
   if (e.telegraphProgress !== undefined) {
     e.telegraphProgress += dt / (warningScale * (b.phase === 1 ? 1.15 : 0.92));

@@ -512,7 +512,7 @@ describe('每日题目与连闯结算', () => {
 
   it('拒绝每日异常替换小队、缺省小队或篡改任意身份字段，且拒绝未解锁档案', () => {
     const d = createDailyBreachDefinition('2026-12-16');
-    expect(d).toMatchObject({ seed: 963115, squadId: 'couriers', stageId: '3-3' });
+    expect(d).toMatchObject({ seed: 963115, squadId: 'engineers', stageId: '3-3' });
     const dc: NonNullable<StageClearPayload['dailyChallenge']> = {
       dateUtc: d.dateUtc,
       challengeId: d.challengeId,
@@ -535,7 +535,7 @@ describe('每日题目与连闯结算', () => {
     };
     const writer = vi.fn(() => true);
     const invalid: Partial<StageClearPayload>[] = [
-      { squadId: 'engineers' },
+      { squadId: 'couriers' },
       { squadId: undefined },
       { stageId: '3-1' },
       { ascensionLevel: 0 },

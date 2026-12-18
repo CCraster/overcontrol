@@ -221,7 +221,7 @@ describe('M4 分幕敌人生态、专属机制与 OMNI 终局深化', () => {
     expect(wisp.stunTimer).toBeGreaterThan(0);
   });
 
-  it.each(['player', 'turret'] as const)('秩序盾卫对 %s 按弹道来源与实时盾面判定 1.35 倍侧击', (source) => {
+  it.each(['player', 'turret'] as const)('秩序盾卫对 %s 按弹道来源与实时盾面判定 2.25 倍单源侧击（不叠乘）', (source) => {
     const aegis = makeEnemy(301, {
       role: 'shieldbot', species: 'order_aegis', hp: 500, maxHp: 500, shieldActive: true,
       shieldLane: 1, shieldVisualYaw: -0.34,
@@ -229,7 +229,11 @@ describe('M4 分幕敌人生态、专属机制与 OMNI 终局深化', () => {
     const front = makeProj({ source, originX: -1.5, x: 1.6 });
     const flank = makeProj({ source, originX: 1.6, x: -1.5 });
     expect(evaluateActSpeciesHit(aegis, front, 1.6, false).multiplier).toBe(1);
-    expect(evaluateActSpeciesHit(aegis, flank, -1.5, false)).toEqual({ multiplier: 1.35, shatteredEffect: 'order_flank' });
+    expect(evaluateActSpeciesHit(aegis, flank, -1.5, false)).toEqual({
+      multiplier: 2.25,
+      shatteredEffect: 'order_flank',
+      replacesFlankMult: true,
+    });
     aegis.shieldVisualYaw = 0.34;
     expect(evaluateActSpeciesHit(aegis, flank, -1.5, false).multiplier).toBe(1);
   });

@@ -146,8 +146,15 @@ export function decideBlindV2Target(
       return { x: 0, dash: false };
     }
 
-    // OMNI v9.9 P1/P2：瞄准数据环或中轴本体
+    // OMNI v9.9 P1/P2/P4：瞄准数据环、OMNI Ω 安全侧奇点锚或中轴本体
     if (b.bossKind === 'omni99') {
+      if (b.phase === 4 && b.omniOmega) {
+        const anchor = snap.props.find((p) => !p.destroyed && p.kind === 'fuel_barrel' && p.z > -26 && p.z < 1.2);
+        if (anchor && b.stunTimer <= 0 && b.omniOmega.exposedTimer <= 0) {
+          return { x: anchor.x, dash: Math.abs(snap.playerX - anchor.x) > 1.8 };
+        }
+        return { x: 0, dash: false };
+      }
       const ring = b.dataRings?.find((r) => !r.broken);
       if (ring) return { x: Math.max(-1.8, Math.min(1.8, Math.cos(ring.angle) * 1.45)), dash: false };
       return { x: 0, dash: false };
@@ -208,7 +215,11 @@ export function decideBlindV2Target(
     }
   }
 
-  // 6) 清怪（优先治疗无人机、补丁无人机、狙击无人机）
+  // 6) 清怪（优先破棱镜幻影以解除真身折射护盾，其次治疗无人机、补丁无人机、狙击无人机）
+  const activeDecoy = snap.enemies.find((e) => !e.dead && e.isHoloDecoy && e.z > -28 && e.z < 1.5);
+  if (activeDecoy) {
+    return { x: Math.max(-1.85, Math.min(1.85, activeDecoy.x)), dash: false };
+  }
   const targetEnemy = snap.enemies
     .filter((e) => !e.dead && !e.isHoloDecoy && e.z > -28 && e.z < 1.5)
     .sort((a, b) => {

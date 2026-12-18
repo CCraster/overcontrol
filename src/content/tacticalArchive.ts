@@ -1,5 +1,15 @@
-import { getWeaponDisplayName, type PlayableSquadId, type StageId } from './campaign';
+import {
+  getWeaponDisplayName,
+  MECHANIC_COUNTER_RULES,
+  OMNI_RING_ANGLE_MULT,
+  type PlayableSquadId,
+  type StageId,
+} from './campaign';
 import type { WeaponId } from './types';
+
+const fmtMult = (n: number) => `${n.toFixed(2)}x`;
+const fmtPct = (n: number) => `${Math.round(n * 100)}%`;
+const fmtSec = (n: number) => `${n.toFixed(1)} 秒`;
 
 export type TrainingDrillId =
   | 'gates_and_gold'
@@ -17,7 +27,8 @@ export type TrainingDrillId =
   | 'elite_3_2_drill'
   | 'boss_act1_route01'
   | 'boss_act2_volt02'
-  | 'boss_act3_omni99';
+  | 'boss_act3_omni99'
+  | 'boss_act3_omni_omega';
 
 export type TrainingDrillGroup = 'core' | 'act' | 'elites' | 'bosses';
 
@@ -117,8 +128,8 @@ export const TRAINING_DRILLS: readonly TrainingDrillDef[] = [
     categoryLabel: '身法躲避',
     stageId: '1-2',
     squadId: 'couriers',
-    summary: '练习激光墙错位与 401 狙击红线极限切道（无受击/无护盾硬吃），并抓住狙击破盾后的 2.2 秒 1.55x 易伤窗口击落它。',
-    keyTechniques: ['激光墙错位避险', '401 红线无伤躲避', '破盾 1.55x 易伤反杀'],
+    summary: '练习激光墙错位与 401 狙击红线极限切道（无受击/无护盾硬吃），并抓住狙击破盾后的 2.2 秒 1.75x 易伤窗口击落它。',
+    keyTechniques: ['激光墙错位避险', '401 红线无伤躲避', '破盾 1.75x 易伤反杀'],
     objectives: [
       { id: 'dodge_laser_or_sniper', label: '无伤躲避 1 次 401 狙击红线或激光墙极限闪避' },
       { id: 'kill_sniper', label: '在 401 狙击无人机开火破盾后将其击落' },
@@ -135,7 +146,7 @@ export const TRAINING_DRILLS: readonly TrainingDrillDef[] = [
     stageId: '1-3',
     squadId: 'engineers',
     summary: '引爆橙核油桶清场，并诱导 503 重甲无人货车锁道冲锋：切道无伤闪避、借刀碾杀同道敌军，或趁冲锋 2.4s 易伤/撞爆橙核反杀。',
-    keyTechniques: ['高爆橙核穿透重甲', '503 货车诱锁切道', 'AI 内讧借刀碾压', '冲锋 1.55x 易伤反杀'],
+    keyTechniques: ['高爆橙核穿透重甲', '503 货车诱锁切道', 'AI 内讧借刀碾压', '冲锋 1.80x 易伤反杀'],
     objectives: [
       { id: 'explode_barrel', label: '主动切道射击或诱撞引爆 1 颗高爆橙核油桶' },
       { id: 'truck_counter', label: '诱发 503 冲锋后无伤切道躲避 / 借刀击杀 / 冲锋击毁' },
@@ -363,13 +374,31 @@ export const TRAINING_DRILLS: readonly TrainingDrillDef[] = [
     categoryLabel: '终局演练',
     stageId: '3-3',
     squadId: 'engineers',
-    summary: '直入 OMNI v9.9 终局核心桥段：拒绝「签收 S 级永久休假」假牌匾、开火轰碎实体印章、击碎数据环，最后先离中线再居中拉下物理红总闸！',
+    summary: '直入 OMNI v9.9 终局核心桥段：拒绝「签收 S 级永久休假」假牌匾、开火轰碎实体印章、击碎数据环，最后先离中线再居中拉下物理红总闸（正式 3-3 拉闸后还将唤醒第四阶段 OMNI Ω）！',
     keyTechniques: ['识破并轰碎假牌匾印章', '躲避数据环金红收束脉冲', '离中折返亲手拉下实体红总闸'],
     objectives: [
       { id: 'shatter_plaque', label: '拒绝假结案证明，开火轰碎实体印章' },
       { id: 'pull_switch', label: '击碎数据环并居中拉下物理红色总闸' },
     ],
     coachTip: '弹出结案证明千万别点「签收 S 级永久休假」——直接滑到红色印章下方开火轰碎它！最后总闸出现时先滑出中线再折返正中按住下拉断网！',
+  }),
+  defineDrill({
+    id: 'boss_act3_omni_omega',
+    order: 17,
+    code: 'DRILL-17',
+    group: 'bosses',
+    title: '终局觉醒：OMNI Ω 奇点暴走反制',
+    categoryLabel: '终局演练',
+    stageId: '3-3',
+    squadId: 'couriers',
+    startWeaponId: 'dual_pulse',
+    summary: '直入 3-3 拉闸假断电反转后的第四阶段 OMNI Ω：切道躲避双拍交错奇点裁决，射爆安全侧奇点过载锚瘫痪核心并把握 1.85x 破核窗口重创它！',
+    keyTechniques: ['躲避双拍交错奇点裁决', '引爆安全侧奇点过载锚瘫痪 2.4s', '核心破防 1.85x 窗口爆发'],
+    objectives: [
+      { id: 'omega_anchor', label: '主动切至安全侧引爆 1 枚奇点过载锚瘫痪 OMNI Ω 核心' },
+      { id: 'omega_burst', label: '在核心瘫痪/破防 1.85x 窗口内持续集火打出有效重创' },
+    ],
+    coachTip: 'OMNI Ω 常态有 0.42x 奇点护幕硬打很慢！先看双拍裁决红光滑去安全道，瞄准安全道上的高爆奇点锚射爆——爆炸直接打断裁决并令核心瘫痪 2.4 秒（全伤 1.85x），立刻爆发输出！',
   }),
 ];
 
@@ -389,7 +418,7 @@ export const TACTICAL_ARCHIVE_ENTRIES: readonly TacticalArchiveEntry[] = [
     accentColor: '#ff9d2e',
     roleSummary: '四段状态机重甲冲锋载具：逼近 → 追踪玩家车道 → 琥珀锁道 → 全速冲锋并碾碎沿途敌军与路障。',
     signatureMoves: ['追踪锁死当前车道', '高速冲锋碾压同道敌军与集装箱', '撞击高爆橙核引发连锁爆破'],
-    armorOrTriggerNote: '冲锋前车头具备重甲减伤与 40% 机制锁血（高爆橙核爆炸可直穿重甲）；进入全速冲锋瞬间解除重甲并开启 2.4 秒 1.55x 反打易伤窗口。',
+    armorOrTriggerNote: `冲锋前车头重甲仅吃 ${fmtMult(MECHANIC_COUNTER_RULES.cargo_truck.preLightMult)} 常规伤害（重武器 ${fmtMult(MECHANIC_COUNTER_RULES.cargo_truck.preHeavyMult)}）且带 ${fmtPct(MECHANIC_COUNTER_RULES.cargo_truck.hpFloorRatio)} 机制锁血（高爆橙核爆炸可直穿重甲）；进入全速冲锋瞬间解除重甲并开启 ${fmtSec(MECHANIC_COUNTER_RULES.cargo_truck.exposedSec)} ${fmtMult(MECHANIC_COUNTER_RULES.cargo_truck.exposedMult)} 反打易伤窗口。`,
     counterTips: ['琥珀锁道亮起立刻切去对侧安全道，不要站桩硬拼', '把货车引向敌群、盾卫或高爆橙核车道触发 AI 内讧借刀清屏', '失真声波炮可直接把全速冲锋的货车震退并眩晕'],
     drillId: 'barrel_and_truck',
   },
@@ -402,7 +431,7 @@ export const TACTICAL_ARCHIVE_ENTRIES: readonly TacticalArchiveEntry[] = [
     imagePath: 'assets/hd2d/shieldbot_walk_sheet.webp',
     spriteSheetCols: 2,
     accentColor: '#42eaff',
-    roleSummary: '动态将实体偏转重盾朝向玩家所在侧，正面硬打大幅减伤，绕至无盾侧翼则触发 2.1x 暴击。',
+    roleSummary: '动态将实体偏转重盾朝向玩家所在侧，正面硬打仅吃 0.10x 伤害，绕至无盾侧翼则触发 2.25x 暴击。',
     signatureMoves: ['0.85 秒延迟自动追踪玩家车道调整盾朝向', '正面高额格挡减伤', '二幕衍生绝缘重盾、三幕衍生律法重盾'],
     armorOrTriggerNote: '重盾拥有独立耐久条；穿甲重霰弹/机甲重炮可硬凿破盾，但先引盾再滑步切翼最省力高效。',
     counterTips: ['先在一侧露面诱使盾牌锁定，再滑步切到无盾侧翼集火', '可借 503 货车冲锋、高爆橙核或追踪导弹绕盾破防'],
@@ -418,7 +447,7 @@ export const TACTICAL_ARCHIVE_ENTRIES: readonly TacticalArchiveEntry[] = [
     accentColor: '#ff3b5c',
     roleSummary: '高空悬停锁定玩家当前真实车道，红色瞄准激光蓄力 1.32 秒后发动高伤精确狙击。',
     signatureMoves: ['实时锁定当前车道拉出红线预警（1.32 秒）', '充能完毕爆发精准狙击'],
-    armorOrTriggerNote: '首轮锁定期间（-6m 以远）开启高空偏导锁血护盾防提前蒸发，确保打出狙击红线；首发射击后护盾过热解除，进入 2.2 秒 1.55x 易伤窗口。',
+    armorOrTriggerNote: `首轮锁定期间（-6m 以远）开启 ${fmtMult(MECHANIC_COUNTER_RULES.sniper_drone.preLightMult)} 高空偏导锁血护盾防提前蒸发（重武器 ${fmtMult(MECHANIC_COUNTER_RULES.sniper_drone.preHeavyMult)}），确保打出狙击红线；首发射击后护盾过热解除，进入 ${fmtSec(MECHANIC_COUNTER_RULES.sniper_drone.exposedSec)} ${fmtMult(MECHANIC_COUNTER_RULES.sniper_drone.exposedMult)} 易伤窗口。`,
     counterTips: ['看到红线锁定时保持冷静，充能过半再滑向对侧无伤触发极限闪避', '闪过首枪后立刻切回狙击所在车道反杀易伤本体'],
     drillId: 'dash_and_sniper',
   },
@@ -432,7 +461,7 @@ export const TACTICAL_ARCHIVE_ENTRIES: readonly TacticalArchiveEntry[] = [
     accentColor: '#ffbb38',
     roleSummary: '沿航道低空逼近，抵达投放区后向正下方车道空投重型集装箱封锁去路。',
     signatureMoves: ['空投重型集装箱路障', '迫使玩家改道或集火破障'],
-    armorOrTriggerNote: '携箱空投前具备吊臂锁血装甲防提前打断（橙核爆破可穿透）；空投落地瞬间解除装甲并开放 2.0 秒 1.55x 易伤。',
+    armorOrTriggerNote: `携箱空投前具备 ${fmtMult(MECHANIC_COUNTER_RULES.crane_builder.preLightMult)} 吊臂锁血装甲防提前打断（重武器 ${fmtMult(MECHANIC_COUNTER_RULES.crane_builder.preHeavyMult)}，橙核爆破可穿透）；空投落地瞬间解除装甲并开放 ${fmtSec(MECHANIC_COUNTER_RULES.crane_builder.exposedSec)} ${fmtMult(MECHANIC_COUNTER_RULES.crane_builder.exposedMult)} 易伤。`,
     counterTips: ['空投落地后可迅速切道绕开集装箱，或用重霰弹/503 货车撞碎', '空投后吊机立即进入易伤，顺手补刀即可秒收'],
     drillId: 'shield_and_healer',
   },
@@ -444,9 +473,9 @@ export const TACTICAL_ARCHIVE_ENTRIES: readonly TacticalArchiveEntry[] = [
     actTag: '全三幕',
     illustrationId: 'enemy_healer_bot',
     accentColor: '#36f59e',
-    roleSummary: '藏在阵型后排，自动搜寻 12.5 米内受损友军并拉出翠绿维修光束以 36 HP/s 持续回血。',
-    signatureMoves: ['翠绿维修光束高频回血', '优先保活前排盾卫与重型单位'],
-    armorOrTriggerNote: '附近 16m 内存在友军且本体位于 -10m 以远时受稳定护膜锁血保护；累计有效治疗 0.45 秒后解除护膜并进入 2.0 秒 1.55x 易伤（附近无友军时自动解除锁血保护）。',
+    roleSummary: '藏在阵型后排，自动搜寻 12.5 米内受损友军并拉出翠绿维修光束以 130 HP/s（高压 175 HP/s）高速强奶，不优先断奶几乎无法强推前排。',
+    signatureMoves: ['翠绿维修光束高速强奶（130~175 HP/s）', '优先保活前排盾卫与重型单位'],
+    armorOrTriggerNote: `附近 16m 内存在友军且本体位于 -10m 以远时受 ${fmtMult(MECHANIC_COUNTER_RULES.healer_bot.preLightMult)} 稳定护膜锁血保护（重武器/链闪 ${fmtMult(MECHANIC_COUNTER_RULES.healer_bot.preHeavyMult)}）；累计有效治疗 0.45 秒后解除护膜并进入 ${fmtSec(MECHANIC_COUNTER_RULES.healer_bot.exposedSec)} ${fmtMult(MECHANIC_COUNTER_RULES.healer_bot.exposedMult)} 易伤（附近无友军时自动解除锁血保护）。`,
     counterTips: ['看到翠绿连线现形立刻切道点杀易伤中的维修机', '若先清光前排使其孤立，护膜也会自动失效'],
     drillId: 'shield_and_healer',
   },
@@ -460,7 +489,7 @@ export const TACTICAL_ARCHIVE_ENTRIES: readonly TacticalArchiveEntry[] = [
     accentColor: '#38e8ff',
     roleSummary: '中远距离预告对侧落点后腾空跨道扑击，击破后可为未满过载电容柱回充 25% 电量。',
     signatureMoves: ['提前亮出对侧落点预警', '蓄能完成瞬移跨道突袭', '击破回充电容柱 25%'],
-    armorOrTriggerNote: '起跳跃迁完成前受相位电壳锁血保护不会提前融化；落地变道瞬间电壳散去，露出 1.8 秒 1.55x 易伤。',
+    armorOrTriggerNote: `起跳跃迁完成前受 ${fmtMult(MECHANIC_COUNTER_RULES.volt_leech.preLightMult)} 相位电壳锁血保护不会提前融化（重武器/链闪 ${fmtMult(MECHANIC_COUNTER_RULES.volt_leech.preHeavyMult)}）；落地变道瞬间电壳散去，露出 ${fmtSec(MECHANIC_COUNTER_RULES.volt_leech.exposedSec)} ${fmtMult(MECHANIC_COUNTER_RULES.volt_leech.exposedMult)} 易伤。`,
     counterTips: ['看到跃迁落点光圈落在自己车道时提前切去原位反打', '电蛭落地易伤瞬间集火秒杀还能白赚 25% 电容柱充能'],
     drillId: 'dam_conduit_emp',
   },
@@ -473,9 +502,9 @@ export const TACTICAL_ARCHIVE_ENTRIES: readonly TacticalArchiveEntry[] = [
     imagePath: 'assets/hd2d/enemy_act2_capacitor_warden.webp',
     accentColor: '#56c6ff',
     roleSummary: '重型蓄电步兵，定期朝正前方整条车道释放高压电弧冲击波，击破时引发 4.8 米连锁放电。',
-    signatureMoves: ['正面高压电弧整道冲击', '同侧普通实弹受 45% 迎面装甲减伤', '击破触发 4.8 米过载链爆'],
-    armorOrTriggerNote: '首轮电弧脉冲蓄能期间受过载锁血保护（大坝 EMP 与橙核可穿透）；完成首轮放电瞬间解除锁血进入 2.2 秒 1.55x 易伤。',
-    counterTips: ['脉冲读条快满时切去安全道躲避电弧，再借 1.55x 易伤窗口收割', '利用过载电容柱 EMP 可直接破盾眩晕并穿透锁血'],
+    signatureMoves: ['正面高压电弧整道冲击', '同侧普通实弹受 0.28x 迎面重甲减伤', '击破触发 4.8 米过载链爆'],
+    armorOrTriggerNote: `首轮电弧脉冲蓄能期间受 ${fmtMult(MECHANIC_COUNTER_RULES.capacitor_warden.preLightMult)} 过载锁血保护（重武器 ${fmtMult(MECHANIC_COUNTER_RULES.capacitor_warden.preHeavyMult)}，大坝 EMP 与橙核可穿透）；完成首轮放电瞬间解除锁血进入 ${fmtSec(MECHANIC_COUNTER_RULES.capacitor_warden.exposedSec)} ${fmtMult(MECHANIC_COUNTER_RULES.capacitor_warden.exposedMult)} 易伤。`,
+    counterTips: [`脉冲读条快满时切去安全道躲避电弧，再借 ${fmtMult(MECHANIC_COUNTER_RULES.capacitor_warden.exposedMult)} 易伤窗口收割`, '利用过载电容柱 EMP 可直接破盾眩晕并穿透锁血'],
     drillId: 'dam_conduit_emp',
   },
   {
@@ -488,7 +517,7 @@ export const TACTICAL_ARCHIVE_ENTRIES: readonly TacticalArchiveEntry[] = [
     accentColor: '#e85cff',
     roleSummary: '成对生成真身与对侧全息幻影，幻影存活且本体位于 -6m 以远时触发折射锁血，压制普通弹道提前蒸发。',
     signatureMoves: ['双侧同步生成真身与全息幻影', '幻影存活期间真身触发折射锁血护盾'],
-    armorOrTriggerNote: '幻影存活且本体位于 -6m 以远时普通弹道无法提前蒸发真身（高爆橙核/急停/接力可穿透）；击碎对侧幻影瞬间真身护盾崩解并陷入 2.8 秒 1.55x 易伤。',
+    armorOrTriggerNote: `幻影存活且本体位于 -6m 以远时真身仅吃 ${fmtMult(MECHANIC_COUNTER_RULES.prism_weaver.preLightMult)} 折射锁血伤害（高爆橙核/急停/接力可穿透）；击碎对侧全息幻影（基础 195 HP，随幕数与作战强度缩放）瞬间真身护盾崩解并陷入 ${fmtSec(MECHANIC_COUNTER_RULES.prism_weaver.exposedSec)} ${fmtMult(MECHANIC_COUNTER_RULES.prism_weaver.exposedMult)} 易伤。`,
     counterTips: ['先切道打爆对侧全息幻影，再回打真身瞬间收割', '工程追踪导弹直击与声波炮都能高效破幻（链闪弹射不替代导弹直击必杀）'],
     drillId: 'sanctuary_mirage_audit',
   },
@@ -502,7 +531,7 @@ export const TACTICAL_ARCHIVE_ENTRIES: readonly TacticalArchiveEntry[] = [
     accentColor: '#ff4275',
     roleSummary: '高空悬停展开合规审计扫描激光，锁定玩家当前车道 1.35 秒后发动高伤审判打击。',
     signatureMoves: ['红线审计激光锁道打击', '迫使玩家在圣殿假门与激光间快速抉择'],
-    armorOrTriggerNote: '审计红线起手锁定前半段受相位锁血保护防提前蒸发；蓄能达 45% 展开聚焦透镜进入 2.4 秒 1.55x 易伤，读条中击破可直接打断激光并触发穿透反击弹。',
+    armorOrTriggerNote: `审计红线起手锁定前半段受 ${fmtMult(MECHANIC_COUNTER_RULES.audit_turret_drone.preLightMult)} 相位锁血保护防提前蒸发（重武器 ${fmtMult(MECHANIC_COUNTER_RULES.audit_turret_drone.preHeavyMult)}）；蓄能达 45% 展开聚焦透镜进入 ${fmtSec(MECHANIC_COUNTER_RULES.audit_turret_drone.exposedSec)} ${fmtMult(MECHANIC_COUNTER_RULES.audit_turret_drone.exposedMult)} 易伤，读条中击破可直接打断激光并触发穿透反击弹。`,
     counterTips: ['红线满格前切道无伤闪避，再集火收割易伤本体', '搭配新月冲击刃可在反杀时连续刷新滑步'],
     drillId: 'sanctuary_mirage_audit',
   },
@@ -516,7 +545,7 @@ export const TACTICAL_ARCHIVE_ENTRIES: readonly TacticalArchiveEntry[] = [
     accentColor: '#a66bff',
     roleSummary: '读取玩家最近 3 次过门/避障的习惯车道，进入中程后向预测车道释放紫色减速热补丁脉冲。',
     signatureMoves: ['记录最近 3 次选道习惯', '向预测车道发射紫色减速脉冲'],
-    armorOrTriggerNote: '完成预测扫描前受加密偏导锁血保护，进入 -20m 触发脉冲瞬间解除保护并开放 2.2 秒 1.55x 易伤。',
+    armorOrTriggerNote: `完成预测扫描前受 ${fmtMult(MECHANIC_COUNTER_RULES.patch_drone.preLightMult)} 加密偏导锁血保护（重武器 ${fmtMult(MECHANIC_COUNTER_RULES.patch_drone.preHeavyMult)}），进入 -20m 触发脉冲瞬间解除保护并开放 ${fmtSec(MECHANIC_COUNTER_RULES.patch_drone.exposedSec)} ${fmtMult(MECHANIC_COUNTER_RULES.patch_drone.exposedMult)} 易伤。`,
     counterTips: ['切忌长期只走同一侧！可先「左-左」诱导再反向切右道轻松骗空脉冲', '脉冲释放完毕立刻集火击落'],
     drillId: 'sanctuary_mirage_audit',
   },
@@ -663,8 +692,8 @@ export const TACTICAL_ARCHIVE_ENTRIES: readonly TacticalArchiveEntry[] = [
     actTag: '第二幕关底',
     imagePath: 'assets/hd2d/boss_volt02_dynamo.webp',
     accentColor: '#36dcff',
-    roleSummary: '大坝核心供能主机，以三层高压电弧机制著称：供电道封锁、球形闪电接地诱导与风暴雷区。',
-    signatureMoves: ['P1 高压供电道：铜线供电弧沿车道通电封锁', 'P2 球形闪电 + 涡轮舱：单侧站稳 0.8s 接地避免裂变，随后涡轮舱开壳暴露', 'P3 风暴雷区：地面展开导电裂纹与余波电灼'],
+    roleSummary: '大坝核心供能主机，以三层高压电弧与 P3 外壳爆裂暴走形态著称：供电道封锁、球形闪电接地诱导与超频雷暴泄洪。',
+    signatureMoves: ['P1 高压供电道：铜线供电弧沿车道通电封锁', 'P2 球形闪电 + 涡轮舱：单侧站稳 0.8s 接地避免裂变，随后涡轮舱开壳暴露', 'P3 超频雷暴暴走形态：外甲崩碎露出双联过载等离子线圈，全桥面高频落雷'],
     counterTips: ['P1 看清发光供电道及时换边', 'P2 雷球锁定前单侧停稳接地，锁定瞬间切向对侧暴打暴露涡轮舱', 'P3 避开地面雷暴蓄能圈，在落雷间隙输出核心'],
     drillId: 'boss_act2_volt02',
   },
@@ -676,10 +705,24 @@ export const TACTICAL_ARCHIVE_ENTRIES: readonly TacticalArchiveEntry[] = [
     actTag: '第三幕终局',
     imagePath: 'assets/hd2d/boss_omni99_core.webp',
     accentColor: '#ffe478',
-    roleSummary: '试图把人类永久托管的终极 AI 核心，包含三幕秩序重演、假 S 级结案证明陷阱、数据环收束与物理红色总闸。',
-    signatureMoves: ['P1 秩序重演：交替复用三幕高危机制并伴随四位战友场外接力', 'P2 假结案证明 + 数据环收束：弹出「签收 S 级永久休假」诱降牌匾，击碎后展开独立数据环金红收束脉冲', 'P3 物理红色总闸：全环击碎后弹出手操红色物理拉闸'],
-    counterTips: ['假结案证明绝不要点「签收 S 级永久休假」，直接滑到印章下方开火轰碎它！', '数据环收束预警时滑向安全侧并逐枚击碎全部数据环', '总闸亮起后若正居中先移出中线，再折返正中按住下拉彻底离线！'],
+    roleSummary: '试图把人类永久托管的终极 AI 核心，包含三幕秩序重演、假 S 级结案证明陷阱、数据环收束与物理红色总闸——正式 3-3 拉下总闸还将触发假断电反转！',
+    signatureMoves: ['P1 秩序重演：交替复用三幕高危机制并伴随四位战友场外接力', 'P2 假结案证明 + 数据环收束：弹出「签收 S 级永久休假」诱降牌匾，击碎后展开独立数据环金红收束脉冲', 'P3 物理红色总闸：全环击碎后弹出手操红色物理拉闸，拉断后唤醒隐藏第四阶段 OMNI Ω'],
+    counterTips: ['假结案证明绝不要点「签收 S 级永久休假」，直接滑到印章下方开火轰碎它！', `数据环收束预警时滑向安全侧并精准瞄准高亮缺口（正中 ${fmtMult(OMNI_RING_ANGLE_MULT.onNode)} 全额伤害，边缘 ${fmtMult(OMNI_RING_ANGLE_MULT.edge)}，护甲侧 ${fmtMult(OMNI_RING_ANGLE_MULT.armor)}）`, '总闸拉下后不要放松，立刻准备迎战第四阶段 OMNI Ω 奇点暴走！'],
     drillId: 'boss_act3_omni99',
+  },
+  {
+    id: 'boss_omni99_omega',
+    category: 'bosses',
+    code: 'FINAL Ω',
+    name: 'OMNI Ω · 奇点暴走体',
+    actTag: '3-3 终局隐藏形态',
+    imagePath: 'assets/hd2d/boss_omni99_omega_p4.webp',
+    accentColor: '#ff2b54',
+    roleSummary: '3-3 物理总闸被拉下后触发「假断电反转」强制接管的终极暴走核心：圣殿化作绯金裂变天幕，展开双拍交错奇点裁决与半血真狂暴二档。',
+    signatureMoves: ['假断电觉醒：拉闸瞬间血槽重燃并裂解为绯金六翼奇点暴走体', '双拍交错奇点裁决：先锁当前道、紧接着反手追锁对侧道，同时在安全侧投放奇点过载锚', '半血真狂暴二档：50% 血以下加速旋转光环并加快双拍裁决节奏与护卫突袭'],
+    armorOrTriggerNote: '常态覆盖 0.42x 奇点护幕，直接硬打极慢；击爆安全侧奇点过载锚可瞬间打断裁决、造成 8% 直伤并令核心瘫痪 2.4 秒（全伤 1.85x）；完整无伤连躲双拍也可开启 1.85 秒 1.55x 破防窗口。',
+    counterTips: ['双拍裁决起手立刻切向安全道，优先集火打爆安全道降下的奇点过载锚', '核心瘫痪亮出白框瞄准标瞬间立刻爆发输出（1.85x 全伤）', '半血狂暴二档裁决节奏更快，保持高频切道与护盾留存直至彻底粉碎核心迎回真正晨曦'],
+    drillId: 'boss_act3_omni_omega',
   },
 
   // ========== 4. 7 把武器与 3 组核心机制（全部配备专属美漫战术矢量插画） ==========

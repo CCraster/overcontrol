@@ -23,6 +23,7 @@ import {
   createDefaultRunConfig,
   type ActCarryOverSupply,
   type ActId,
+  type CombatIntensity,
   type PlayableSquadId,
   type RunConfig,
   type StageId,
@@ -1213,6 +1214,13 @@ export function V2FirstSceneView() {
     [updateSaveAndPersist],
   );
 
+  const handleSelectIntensity = useCallback(
+    (intensity: CombatIntensity) => {
+      void updateSaveAndPersist({ kind: 'preferences', patch: { selectedCombatIntensity: intensity } });
+    },
+    [updateSaveAndPersist],
+  );
+
   useLayoutEffect(() => {
     syncSceneChrome('v2');
   }, []);
@@ -1732,6 +1740,7 @@ export function V2FirstSceneView() {
         ...createDefaultRunConfig(stageId, squadId, effectiveSeed),
         mode: clampedAsc > 0 ? 'advanced_patch' : 'campaign',
         ascensionLevel: clampedAsc,
+        combatIntensity: saveRef.current.selectedCombatIntensity ?? 'standard',
         ...(Object.keys(activeWs).length > 0 ? { workshopLevels: activeWs } : {}),
         ...(campaignCarryConfig ? { campaignProgression: campaignCarryConfig } : {}),
         ...(effectiveCarry && effectiveCarry.actId === targetStage.actId && targetStage.indexInAct > 1
@@ -2456,6 +2465,7 @@ export function V2FirstSceneView() {
     (boss.phase === 'entering' ||
       boss.phase === 'to_phase2' ||
       boss.phase === 'to_phase3' ||
+      boss.phase === 'to_phase4' ||
       boss.phase === 'liberating')
       ? boss.phase
       : null;
@@ -2466,6 +2476,7 @@ export function V2FirstSceneView() {
     (bossCombatActive && (
       boss?.railTelegraphLane != null || (boss?.railBeamFlash ?? 0) > 0 ||
       boss?.ringAttack?.phase === 'charging' || (boss?.ringAttack?.burstFlash ?? 0) > 0 ||
+      boss?.omniOmega?.judgment?.phase === 'charging' || (boss?.omniOmega?.judgment?.burstFlash ?? 0) > 0 ||
       (boss?.eliteState?.telegraphProgress ?? 0) > 0
     ));
   const dmgSummary = hud?.damageSummary ?? null;
@@ -2698,6 +2709,9 @@ export function V2FirstSceneView() {
               {hud.aegisCharges ? `护盾 ×${hud.aegisCharges}` : '无盾'}
             </span>
             {hud.estopCharges > 0 && <span>急停 ×{hud.estopCharges}</span>}
+            {hud.combatIntensity === 'overclock' && !activeDrill ? (
+              <b className="v2-intensity-hud-badge">高压</b>
+            ) : null}
             {isOverclock && (
               <span className="v2-boost-badge">
                 {overclockLabel(hud)}
@@ -2754,7 +2768,9 @@ export function V2FirstSceneView() {
           <div
             className={`v2-boss-bar ${boss.stunTimer > 0 ? 'is-stunned' : ''} ${
               boss.phase === 3 || boss.phase === 'to_phase3' ? 'is-phase2' : ''
-            } ${boss.phase === 'liberating' ? 'is-liberating' : ''}`}
+            } ${boss.phase === 4 || boss.phase === 'to_phase4' ? 'is-omega' : ''} ${
+              boss.phase === 'liberating' ? 'is-liberating' : ''
+            }`}
             role="status"
           >
             <div className="v2-boss-bar-head">
@@ -2764,9 +2780,13 @@ export function V2FirstSceneView() {
                     ? 'P1'
                     : boss.phase === 'to_phase2' || boss.phase === 2
                       ? 'P2'
-                      : boss.phase === 'liberating'
-                        ? 'FREE'
-                        : 'P3'}
+                      : boss.phase === 'to_phase4' || boss.phase === 4
+                        ? boss.omniOmega?.enraged
+                          ? 'Ω 狂暴'
+                          : 'P4 Ω'
+                        : boss.phase === 'liberating'
+                          ? 'FREE'
+                          : 'P3'}
                 </em>{' '}
                 {boss.name}
               </span>
@@ -2777,11 +2797,13 @@ export function V2FirstSceneView() {
                 className="v2-boss-fill"
                 style={{ width: `${Math.max(0, Math.min(100, (boss.hp / Math.max(1, boss.maxHp)) * 100))}%` }}
               />
-              {boss.isActBoss ? (
+              {boss.isActBoss && boss.phase !== 4 && boss.phase !== 'to_phase4' ? (
                 <>
                   <i className="v2-boss-phase-notch" style={{ left: '66%' }} aria-hidden="true" />
                   <i className="v2-boss-phase-notch" style={{ left: '34%' }} aria-hidden="true" />
                 </>
+              ) : boss.phase === 4 || boss.phase === 'to_phase4' ? (
+                <i className="v2-boss-phase-notch" style={{ left: '50%' }} aria-hidden="true" />
               ) : null}
             </div>
 
@@ -2876,7 +2898,12 @@ export function V2FirstSceneView() {
 
       {/* 电影压边转场横幅（覆盖全部三幕九关遭遇战与暖阳/虹光/晨曦解放！） */}
       {bossCinePhase && boss ? (
-        <div className={`v2-cine-overlay ${bossCinePhase === 'liberating' ? 'is-gold' : ''}`} aria-hidden="true">
+        <div
+          className={`v2-cine-overlay ${
+            bossCinePhase === 'liberating' ? 'is-gold' : bossCinePhase === 'to_phase4' ? 'is-omega' : ''
+          }`}
+          aria-hidden="true"
+        >
           <div className="v2-cine-bar top" />
           <div className="v2-cine-banner">
             <em>
@@ -2894,7 +2921,9 @@ export function V2FirstSceneView() {
                       : boss.bossKind === 'omni99'
                         ? 'PHASE III // PHYSICAL MASTER SWITCH'
                         : 'PHASE III // THERMAL OVERDRIVE'
-                    : stageDef.liberationHeadline}
+                    : bossCinePhase === 'to_phase4'
+                      ? 'CRITICAL OVERRIDE // PHASE IV · OMNI Ω'
+                      : stageDef.liberationHeadline}
             </em>
             <strong>
               {bossCinePhase === 'entering'
@@ -2911,7 +2940,9 @@ export function V2FirstSceneView() {
                       : boss.bossKind === 'omni99'
                         ? '外壳粉碎 · 归中对准并拉下实体红总闸'
                         : '外甲炸飞 · 双联高压轨道炮上线'
-                    : stageDef.liberationSubline}
+                    : bossCinePhase === 'to_phase4'
+                      ? '假断电反转 · 奇点暴走体觉醒 · 引爆安全侧锚点破核'
+                      : stageDef.liberationSubline}
             </strong>
           </div>
           <div className="v2-cine-bar bottom" />
@@ -2958,6 +2989,7 @@ export function V2FirstSceneView() {
           hidden={readyScreen !== 'home'}
           onLogoTap={handleLogoTap}
           onSelectSquad={handleSelectSquad}
+          onSelectIntensity={handleSelectIntensity}
           controlsDisabled={settingsOpen || storyIntroOpen || Boolean(archiveModalTab) || Boolean(installGuideMode) || drawerOpen}
           onUnlockAudio={() => gameRef.current?.unlockAudioOnly()}
           onPokeLobby={switchedTo => gameRef.current?.pokeHomeLobby(
@@ -2999,6 +3031,7 @@ export function V2FirstSceneView() {
           selectedAscension={save.selectedAscensionLevel}
           onSelectStage={handleSelectStage}
           onSelectSquad={handleSelectSquad}
+          onSelectIntensity={handleSelectIntensity}
           onSelectAscension={handleSelectAscension}
           onDeployCampaign={deployFromHub}
           onReconcileCampaignWorkshop={handleReconcileCampaignWorkshop}

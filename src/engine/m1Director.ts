@@ -564,6 +564,8 @@ export interface CampaignSpawnApi extends DirectorSpawnApi {
   relay(hero: RelayHero): void;
   patch(id: OmniTargetedPatchId): void;
   patchStrength(id: OmniTargetedPatchId): number;
+  spawnOmegaAnchor?(lane: 0 | 1, z: number, hp: number, cycle: number): void;
+  clearExpiredOmegaAnchors?(activeCycle: number): void;
 }
 
 export interface DirectorEncounter {

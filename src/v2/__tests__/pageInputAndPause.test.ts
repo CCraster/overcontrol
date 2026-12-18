@@ -571,7 +571,7 @@ describe('PlayableFirstScene 真实页面输入时间戳、暂停事件与 Boss 
     };
 
     const refA = runCounterexampleA(60);
-    expect(refA).toEqual({ status: 'paused', troops: 6, simClockSec: 3.8667, defeatVoices: 0 });
+    expect(refA).toEqual({ status: 'paused', troops: 4, simClockSec: 3.8667, defeatVoices: 0 });
     for (const hz of [20, 30, 90, 120]) {
       expect(runCounterexampleA(hz), `${hz}Hz 反例 A 必须与 60Hz 完全一致`).toEqual(refA);
     }
@@ -1192,9 +1192,9 @@ describe('PlayableFirstScene 真实页面输入时间戳、暂停事件与 Boss 
     const daily = createDailyBreachDefinition('2026-12-16');
     expect(daily.seed).toBe(963115);
     expect(daily.stageId).toBe('3-3');
-    expect(daily.squadId).toBe('couriers');
+    expect(daily.squadId).toBe('engineers');
 
-    // 反例 A：通过真实 PlayableFirstScene.prototype 复现 每日出击 -> 暂停 -> 返回大厅 -> 切老周 -> 按空格
+    // 反例 A：通过真实 PlayableFirstScene.prototype 复现 每日出击 -> 暂停 -> 返回大厅 -> 切阿驰 -> 按空格
     const page = createPageSceneHarness(daily.seed);
     let quickDeployCalls = 0;
     (page.harness.callbacks as Record<string, unknown>).onRequestQuickDeploy = () => {
@@ -1206,20 +1206,20 @@ describe('PlayableFirstScene 真实页面输入时间戳、暂停事件与 Boss 
 
     loadStage(daily.runConfig, true, 100);
     expect(page.sim.getSnapshot().runMode).toBe('daily_breach');
-    expect(page.sim.getSnapshot().startingSquadId).toBe('couriers');
+    expect(page.sim.getSnapshot().startingSquadId).toBe('engineers');
 
     page.togglePause(200);
     returnToHub();
     expect(page.harness.activeRunConfig).toBeNull();
     expect(page.sim.getSnapshot().runMode).toBe('campaign');
 
-    setStartingSquad('engineers');
+    setStartingSquad('couriers');
     page.onKeyDown({ key: ' ', timeStamp: 300 });
     expect(quickDeployCalls).toBe(1);
     expect(page.sim.getSnapshot().status).toBe('ready');
     expect(page.sim.getSnapshot().runMode).toBe('campaign');
 
-    // 即使在页面结算层强行提交被篡改小队的每日胜利快照（engineers 替代 couriers），也必须被严格拒签且不写入 dailyRecords！
+    // 即使在页面结算层强行提交被篡改小队的每日胜利快照（couriers 替代 engineers），也必须被严格拒签且不写入 dailyRecords！
     const endgameSave: CampaignSaveV2 = {
       ...createDefaultCampaignSaveV2(),
       completedStages: ['1-1', '1-2', '1-3', '2-1', '2-2', '2-3', '3-1', '3-2', '3-3'],
@@ -1234,7 +1234,7 @@ describe('PlayableFirstScene 真实页面输入时间戳、暂停事件与 Boss 
         highestAscensionUnlocked: 3,
       },
     };
-    const forgedDailySim = new M1CoreSimulation({ ...daily.runConfig, squadId: 'engineers' });
+    const forgedDailySim = new M1CoreSimulation({ ...daily.runConfig, squadId: 'couriers' });
     const forgedSnap: M1Snapshot = {
       ...forgedDailySim.getSnapshot(),
       status: 'victory',
@@ -1880,11 +1880,11 @@ describe('PlayableFirstScene 真实页面输入时间戳、暂停事件与 Boss 
     expect(missingPatchOut.victoryInfo?.persistenceState).toBe('skipped');
     expect(missingPatchOut.victoryInfo?.earnedScrap).toBe(0);
 
-    expect(daily.targetedPatchId).toBe('patch_turret_inspector');
+    expect(daily.targetedPatchId).toBe('patch_lane_dampener');
     for (const initialTargetedPatches of [
       ['patch_gate_armor_lock'],
-      ['patch_turret_inspector','patch_gate_armor_lock'],
-      ['patch_turret_inspector','patch_turret_inspector'],
+      ['patch_lane_dampener','patch_gate_armor_lock'],
+      ['patch_lane_dampener','patch_lane_dampener'],
     ] as const) {
       const sim=new M1CoreSimulation({...daily.runConfig, activeTargetedPatches:initialTargetedPatches});
       const writer=vi.fn(()=>true);
