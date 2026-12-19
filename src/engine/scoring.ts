@@ -48,6 +48,7 @@ export interface ScoringInput {
   miragesRevealed: number;
   purposefulDashes: number;
   emptyDashes: number;
+  overcontrolBurstsUsed?: number;
   sRankScoreThreshold: number;
   aRankScoreThreshold: number;
 }
@@ -67,7 +68,8 @@ export function evaluateBattleScore(input: ScoringInput): ScoreBreakdown {
   const damagePenalty = input.damageTakenCount > 0 ? -input.damageTakenCount * 140 : 0;
 
   if (input.isRoute) {
-    const tacticalScore = input.bossRailDodges * 120 + input.bossRailInterrupts * 170;
+    const burstScore = Math.min(5, input.overcontrolBurstsUsed ?? 0) * 65;
+    const tacticalScore = input.bossRailDodges * 120 + input.bossRailInterrupts * 170 + burstScore;
     const totalScore = Math.max(
       0,
       Math.round(combatScore + gateScore + tacticalScore + economyScore + damagePenalty),
@@ -115,13 +117,15 @@ export function evaluateBattleScore(input: ScoringInput): ScoreBreakdown {
   const nonRouteGate = input.gatesFlipped * 165;
   const cappedDodges = Math.min(10, input.dodges);
   const cappedParries = Math.min(6, input.parryCount);
+  const burstScore = Math.min(5, input.overcontrolBurstsUsed ?? 0) * 65;
   const tacticalScore =
     input.bossRailDodges * 120 +
     input.bossRailInterrupts * 170 +
     cappedDodges * 15 +
     cappedParries * 60 +
     input.breakersCut * 180 +
-    input.miragesRevealed * 170;
+    input.miragesRevealed * 170 +
+    burstScore;
   // 无威胁、无目标空滑过多时扣减精准分（安全期不计入 emptyDashes，不额外扣分也不加分）
   const excessEmptyDashes = Math.max(0, input.emptyDashes - 12);
   const emptyDashPenalty = excessEmptyDashes > 0 ? -Math.min(1200, excessEmptyDashes * 40) : 0;

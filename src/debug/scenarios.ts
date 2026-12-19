@@ -48,6 +48,7 @@ export const DEBUG_DAMAGE_CASES: readonly DebugDamageCaseOption[] = [
 
 export type DebugSpawnId =
   | 'spider_pack'
+  | 'boss_strikers'
   | 'shieldbot'
   | 'sniper_drone'
   | 'cargo_truck'
@@ -60,7 +61,10 @@ export type DebugSpawnId =
   | 'audit_turret_drone'
   | 'red_blue_gate'
   | 'mirage_gate'
+  | 'bribe_gate'
   | 'fuel_barrel'
+  | 'chained_barrels'
+  | 'patrol_convoy'
   | 'weapon_crate'
   | 'arc_conduit'
   | 'surge_pylon';
@@ -73,6 +77,7 @@ export interface DebugSpawnOption {
 
 export const DEBUG_SPAWN_OPTIONS: readonly DebugSpawnOption[] = [
   { id: 'spider_pack', label: '404 蜘蛛群', group: 'enemy_common' },
+  { id: 'boss_strikers', label: 'Boss 突击波', group: 'enemy_common' },
   { id: 'shieldbot', label: '403 防暴盾卫', group: 'enemy_common' },
   { id: 'sniper_drone', label: '401 狙击机', group: 'enemy_common' },
   { id: 'cargo_truck', label: '503 无人货车', group: 'enemy_common' },
@@ -85,10 +90,43 @@ export const DEBUG_SPAWN_OPTIONS: readonly DebugSpawnOption[] = [
   { id: 'audit_turret_drone', label: '秩序审计机', group: 'enemy_act' },
   { id: 'red_blue_gate', label: '红蓝闸门', group: 'mechanic' },
   { id: 'mirage_gate', label: '幻觉假门', group: 'mechanic' },
+  { id: 'bribe_gate', label: 'OMNI 贿赂门', group: 'mechanic' },
   { id: 'fuel_barrel', label: '高爆橙核', group: 'mechanic' },
+  { id: 'chained_barrels', label: '双联链式油桶', group: 'mechanic' },
+  { id: 'patrol_convoy', label: '巡航押运车', group: 'mechanic' },
   { id: 'weapon_crate', label: '军火补给箱', group: 'mechanic' },
   { id: 'arc_conduit', label: '高压电弧带', group: 'mechanic' },
   { id: 'surge_pylon', label: '充能电容柱', group: 'mechanic' },
+];
+
+export interface DebugBossShortcut {
+  id: string;
+  stageId: StageId;
+  presetId: DebugPhasePresetId;
+  label: string;
+  act: 1 | 2 | 3;
+  tone: DebugPhasePreset['tone'];
+}
+
+/** 全三幕九关精英与三大 Boss 一键跨关直达表（支持从首页/中枢/任意关卡一步切关并进入目标阶段）。 */
+export const DEBUG_BOSS_SHORTCUTS: readonly DebugBossShortcut[] = [
+  { id: '1-1-p1', stageId: '1-1', presetId: 'encounter_p1', label: '1-1 双盾精英', act: 1, tone: 'cyan' },
+  { id: '1-2-p1', stageId: '1-2', presetId: 'encounter_p1', label: '1-2 冲压车', act: 1, tone: 'cyan' },
+  { id: '1-3-p1', stageId: '1-3', presetId: 'encounter_p1', label: '1-3 ROUTE P1', act: 1, tone: 'accent' },
+  { id: '1-3-p2', stageId: '1-3', presetId: 'encounter_p2', label: '1-3 双电容 P2', act: 1, tone: 'phase2' },
+  { id: '1-3-p3', stageId: '1-3', presetId: 'encounter_p3', label: '1-3 轨道炮 P3', act: 1, tone: 'gold' },
+  { id: '2-1-p1', stageId: '2-1', presetId: 'encounter_p1', label: '2-1 清道夫', act: 2, tone: 'cyan' },
+  { id: '2-2-p1', stageId: '2-2', presetId: 'encounter_p1', label: '2-2 蜘蛛母体', act: 2, tone: 'cyan' },
+  { id: '2-3-p1', stageId: '2-3', presetId: 'encounter_p1', label: '2-3 VOLT P1', act: 2, tone: 'accent' },
+  { id: '2-3-p2', stageId: '2-3', presetId: 'encounter_p2', label: '2-3 双涡轮 P2', act: 2, tone: 'phase2' },
+  { id: '2-3-p3', stageId: '2-3', presetId: 'encounter_p3', label: '2-3 雷暴 P3', act: 2, tone: 'gold' },
+  { id: '3-1-p1', stageId: '3-1', presetId: 'encounter_p1', label: '3-1 双子卫士', act: 3, tone: 'cyan' },
+  { id: '3-2-p1', stageId: '3-2', presetId: 'encounter_p1', label: '3-2 镜像班', act: 3, tone: 'cyan' },
+  { id: '3-3-p1', stageId: '3-3', presetId: 'encounter_p1', label: '3-3 OMNI P1', act: 3, tone: 'accent' },
+  { id: '3-3-p2', stageId: '3-3', presetId: 'encounter_p2', label: '3-3 假牌匾', act: 3, tone: 'phase2' },
+  { id: '3-3-rings', stageId: '3-3', presetId: 'omni_rings', label: '3-3 四数据环', act: 3, tone: 'phase2' },
+  { id: '3-3-p3', stageId: '3-3', presetId: 'encounter_p3', label: '3-3 红总闸', act: 3, tone: 'gold' },
+  { id: '3-3-p4', stageId: '3-3', presetId: 'encounter_p4', label: '3-3 OMNI Ω', act: 3, tone: 'accent' },
 ];
 
 export interface DebugWeaponOption {
@@ -194,6 +232,8 @@ export interface DebugReproPayload {
   score: number;
   rank: 'S' | 'A' | 'B';
   downtimeRatio: number;
+  overcontrolCharge: number;
+  overcontrolBurstsUsed: number;
   renderPools?: RenderPoolStats;
 }
 
@@ -240,6 +280,8 @@ export function buildDebugReproPayload(
     score: snap.score,
     rank: snap.rank,
     downtimeRatio: Number(snap.telemetry.downtimeRatio.toFixed(4)),
+    overcontrolCharge: Math.round(snap.overcontrolCharge),
+    overcontrolBurstsUsed: snap.overcontrolBurstsUsed,
     ...(opts.renderPools ? { renderPools: { ...opts.renderPools } } : {}),
   };
 }

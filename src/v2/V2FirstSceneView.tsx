@@ -42,7 +42,7 @@ import {
   type M1Snapshot,
   type M1SynergyId,
 } from '../engine/m1Prototype';
-import { DEBUG_WEAPON_OPTIONS } from '../debug/scenarios';
+import { DEBUG_WEAPON_OPTIONS, type DebugPhasePresetId } from '../debug/scenarios';
 import { getProtocolOptionById, type M1ProtocolId } from '../engine/m1Director';
 import { defenseLabels } from '../engine/damageHistory';
 import type { CombatDamageFeedback } from '../engine/combatFeedback';
@@ -2324,6 +2324,20 @@ export function V2FirstSceneView() {
     }
   }, [status]);
 
+  const resetOverlaysForDebugJump = useCallback(() => {
+    clearBattleSession();
+    activeDailyRef.current = null;
+    debugRunPreviewRef.current = null;
+    setDebugRunPreview(null);
+    setVictoryInfo(null);
+    openHandoff(null);
+    setRunIntermissionOpen(false);
+    setStoryIntroOpen(false);
+    setSettingsOpen(false);
+    setArchiveModalTab(null);
+    setReadyScreen('home');
+  }, [clearBattleSession, openHandoff, setRunIntermissionOpen]);
+
   const handleDebugJumpStage = useCallback(
     (
       stageId: StageId,
@@ -2331,15 +2345,7 @@ export function V2FirstSceneView() {
       squadId?: PlayableSquadId,
       ascension?: 0 | 1 | 2 | 3 | 4 | 5,
     ) => {
-      clearBattleSession();
-      activeDailyRef.current = null;
-      debugRunPreviewRef.current = null;
-      setDebugRunPreview(null);
-      setVictoryInfo(null);
-      openHandoff(null);
-      setRunIntermissionOpen(false);
-      setStoryIntroOpen(false);
-      setSettingsOpen(false);
+      resetOverlaysForDebugJump();
       const sq: PlayableSquadId =
         squadId ?? (stageId.startsWith('2') ? 'electricians' : saveRef.current.selectedSquadId);
       const asc = ascension ?? 0;
@@ -2355,7 +2361,62 @@ export function V2FirstSceneView() {
       // P0-01：将 debugTainted 注入 PlayableFirstScene 生命周期，重开亦绝不洗白
       gameRef.current?.loadStage(cfg, true, undefined, { debugTainted: true });
     },
-    [clearBattleSession, openHandoff],
+    [resetOverlaysForDebugJump],
+  );
+
+  /** 一键跨关直达任意精英/Boss/检查站阶段：自动清弹窗、切至目标关并立刻跳入对应阶段。 */
+  const handleDebugJumpStagePhase = useCallback(
+    (
+      stageId: StageId,
+      presetId: DebugPhasePresetId,
+      seed?: number,
+      squadId?: PlayableSquadId,
+      ascension?: 0 | 1 | 2 | 3 | 4 | 5,
+    ) => {
+      resetOverlaysForDebugJump();
+      const sq: PlayableSquadId =
+        squadId ?? (stageId.startsWith('2') ? 'electricians' : saveRef.current.selectedSquadId);
+      const asc = ascension ?? 0;
+      const targetSeed = seed ?? hud?.runSeed ?? 404101;
+      const cfg: RunConfig = {
+        stageId,
+        squadId: sq,
+        seed: targetSeed,
+        mode: asc > 0 ? 'advanced_patch' : 'campaign',
+        rulesetVersion: RULESET_VERSION,
+        contentVersion: CONTENT_VERSION,
+        ascensionLevel: asc,
+      };
+      gameRef.current?.loadStage(cfg, true, undefined, { debugTainted: true });
+      gameRef.current?.jumpToDebugPhase(presetId, targetSeed);
+    },
+    [hud?.runSeed, resetOverlaysForDebugJump],
+  );
+
+  const handleDebugJumpPhase = useCallback(
+    (presetId: DebugPhasePresetId) => {
+      const targetStage = hud?.stageId ?? saveRef.current.selectedStageId;
+      if (!hud || hud.status === 'ready' || hud.status === 'victory' || hud.status === 'defeat') {
+        handleDebugJumpStagePhase(targetStage, presetId);
+        return;
+      }
+      resetOverlaysForDebugJump();
+      gameRef.current?.jumpToDebugPhase(presetId);
+    },
+    [handleDebugJumpStagePhase, hud, resetOverlaysForDebugJump],
+  );
+
+  const handleDebugJumpBeat = useCallback(
+    (beatIndex: number) => {
+      const targetStage = hud?.stageId ?? saveRef.current.selectedStageId;
+      if (!hud || hud.status === 'ready' || hud.status === 'victory' || hud.status === 'defeat') {
+        handleDebugJumpStage(targetStage);
+      } else {
+        resetOverlaysForDebugJump();
+      }
+      gameRef.current?.jumpToDebugBeat(beatIndex);
+    },
+    [handleDebugJumpStage, hud, resetOverlaysForDebugJump],
   );
 
   const handleDebugJumpDailyPreview = useCallback(() => {
@@ -3791,14 +3852,17 @@ export function V2FirstSceneView() {
         onToggleDrawer={() => setDrawerOpen((prev) => !prev)}
         onChangeRenderOpts={handleRenderOptsChange}
         onJumpStage={handleDebugJumpStage}
+        onJumpStagePhase={handleDebugJumpStagePhase}
         onJumpOvercontrolRunPreview={handleStartDebugOvercontrolRunPreview}
         onJumpDailyPreview={handleDebugJumpDailyPreview}
-        onJumpPhase={(presetId) => gameRef.current?.jumpToDebugPhase(presetId)}
-        onJumpBeat={(beatIndex) => gameRef.current?.jumpToDebugBeat(beatIndex)}
+        onJumpPhase={handleDebugJumpPhase}
+        onJumpBeat={handleDebugJumpBeat}
         onSetWeapon={(weaponId) => gameRef.current?.debugSetWeapon(weaponId)}
         onSetBuild={(core, synergy) => gameRef.current?.debugSetBuild(core, synergy)}
         onSetTroops={(troops) => gameRef.current?.debugSetTroops(troops)}
         onSetAegis={(charges) => gameRef.current?.debugSetAegis(charges)}
+        onSetOvercontrolCharge={(value) => gameRef.current?.debugSetOvercontrolCharge(value)}
+        onTriggerOvercontrolBurst={() => gameRef.current?.debugTriggerOvercontrolBurst()}
         onToggleGodMode={(enabled) => gameRef.current?.setDebugGodMode(enabled)}
         onToggleDamageBoost={(enabled) => gameRef.current?.setDebugDamageBoost(enabled)}
         onGrantRelic={(relicId) => gameRef.current?.debugGrantRelic(relicId)}
@@ -3830,6 +3894,42 @@ export function V2FirstSceneView() {
           onClose={() => setInstallGuideMode(null)}
           manageReturnFocusExternally
         />
+      ) : null}
+
+      {status === 'playing' && hud && !plaque && !hud.boss?.masterSwitch?.active ? (
+        hud.overcontrolBurstTimer > 0 ? (
+          <div className={`v2-overcontrol-gauge is-active ${showFps ? 'with-fps' : ''}`} aria-live="polite">
+            <span className="v2-oc-badge">⚡ 越权超载 {hud.overcontrolBurstTimer.toFixed(1)}s · 全弹穿甲</span>
+            <span className="v2-oc-track">
+              <i
+                style={{
+                  transform: `scaleX(${Math.max(
+                    0,
+                    Math.min(1, hud.overcontrolBurstTimer / Math.max(0.1, hud.overcontrolBurstDuration)),
+                  )})`,
+                }}
+              />
+            </span>
+          </div>
+        ) : hud.overcontrolReady ? (
+          <button
+            type="button"
+            className={`v2-overcontrol-gauge is-ready ${showFps ? 'with-fps' : ''}`}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => gameRef.current?.triggerOvercontrolBurst(e.nativeEvent)}
+          >
+            <span className="v2-oc-arrow" aria-hidden="true">▲</span>
+            <span className="v2-oc-badge">上滑爆发 · 越权超载就绪</span>
+          </button>
+        ) : (
+          <div className={`v2-overcontrol-gauge is-charging ${showFps ? 'with-fps' : ''}`} aria-hidden="true">
+            <span className="v2-oc-label">越权</span>
+            <span className="v2-oc-track">
+              <i style={{ transform: `scaleX(${Math.max(0, Math.min(1, hud.overcontrolCharge / 100))})` }} />
+            </span>
+            <span className="v2-oc-pct">{Math.floor(hud.overcontrolCharge)}%</span>
+          </div>
+        )
       ) : null}
 
       {status === 'playing' ? (

@@ -31,8 +31,10 @@ export interface TrainingDrillSimHost {
   readonly ballLightnings: M1Snapshot['ballLightnings'];
   readonly friendlyFireKills: number;
   readonly weaponId: WeaponId;
+  readonly overcontrolBurstTimer: number;
   clearArena(): void;
   clearTurrets(): void;
+  setOvercontrolCharge(value: number): void;
   spawnGatePair(
     z: number,
     left: { kind: 'add' | 'mul'; value: number; stepHp?: number; moving?: boolean; mirage?: boolean; mutexGroupId?: number },
@@ -319,6 +321,20 @@ export function spawnDrillWave(rt: TrainingDrillRuntime, host: TrainingDrillSimH
       if (host.boss && rt.initialBossHp <= 0) rt.initialBossHp = host.boss.hp;
       break;
     }
+    case 'overcontrol_burst_drill': {
+      // 预置 82% 能量：中线 x=0 挂机永远无法打中左右靶标、无法充至 100% 也无法触发上滑爆发；切道打爆链式油桶/巡航车即可迅速满能演练上滑穿甲爆发
+      if (host.overcontrolBurstTimer <= 0) host.setOvercontrolCharge(82);
+      host.spawnProp('fuel_barrel', 0, -24, 65);
+      host.spawnProp('fuel_barrel', 0, -27.2, 65);
+      host.spawnProp('gold_convoy', 1, -29, 185);
+      host.spawnSpecialEnemy('sniper_drone', 0, -38, 300);
+      host.spawnGatePair(
+        -46,
+        { kind: 'add', value: -4, stepHp: 90 },
+        { kind: 'add', value: 2, stepHp: 68 },
+      );
+      break;
+    }
   }
 }
 
@@ -544,6 +560,18 @@ function evaluateDrillObjectives(
           rt.killedEchoIds.add(ev.enemyId);
         } else if (!ev.isHoloDecoy && ev.pairedWeaverId != null && rt.killedEchoIds.has(ev.pairedWeaverId) && inTargetLane) {
           markDone(rt, 'kill_weaver');
+        }
+      }
+    } else if (rt.drillId === 'overcontrol_burst_drill') {
+      if (ev.type === 'overcontrol_burst') {
+        markDone(rt, 'trigger_burst');
+      }
+      if (host.overcontrolBurstTimer > 0) {
+        if (ev.type === 'kill_enemy' && ev.role === 'sniper_drone') {
+          markDone(rt, 'burst_break');
+        }
+        if (ev.type === 'gate_flipped') {
+          markDone(rt, 'burst_break');
         }
       }
     } else if (rt.drillId === 'boss_act1_route01') {

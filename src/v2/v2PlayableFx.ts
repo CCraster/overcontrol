@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { ActId } from '../content/campaign';
 import type { ProjectileVisualKind } from '../engine/combatFeedback';
-import { getLaneHazardBounds, PLAYER_Z, type M1Projectile } from '../engine/m1Prototype';
+import { getLaneHazardBounds, PLAYER_Z, type M1BossState, type M1Enemy, type M1Projectile } from '../engine/m1Prototype';
 import type { SimEvent } from '../engine/types';
 import type { V2Materials } from './v2Models';
 import {
@@ -24,6 +24,8 @@ interface Spark {
   color: THREE.Color;
 }
 
+type ShardDustStyle = 'none' | 'dust' | 'splash' | 'spark_dust';
+
 interface Shard {
   active: boolean;
   pos: THREE.Vector3;
@@ -33,6 +35,14 @@ interface Shard {
   life: number;
   maxLife: number;
   scale: number;
+  aspectX: number;
+  aspectY: number;
+  aspectZ: number;
+  bounces: number;
+  settled: boolean;
+  dustStyle: ShardDustStyle;
+  heavy: boolean;
+  color: THREE.Color;
 }
 
 interface Flash {
@@ -56,6 +66,8 @@ interface ComicPuff {
   maxScale: number;
   rotZ: number;
   color: THREE.Color;
+  /** 落地扬尘随赛道滚动并横向铺开，普通爆炸烟雾保留原有上升膨胀曲线。 */
+  groundDust?: boolean;
 }
 
 interface Shockwave {
@@ -95,9 +107,9 @@ export class EnemyHitMotion {
 
   hit(id: number, heavy: boolean) {
     const current = this.poses.get(id);
-    const strength = heavy ? 1 : 0.62;
-    if (current && current.age < 0.09 && current.strength >= strength) return;
-    this.poses.set(id, { age: 0, strength, compression: 0.14 * strength, lean: 0 });
+    const strength = heavy ? 1.18 : 0.74;
+    if (current && current.age < 0.08 && current.strength >= strength) return;
+    this.poses.set(id, { age: 0, strength, compression: 0.16 * strength, lean: 0 });
   }
 
   get(id: number) {
@@ -112,19 +124,20 @@ export class EnemyHitMotion {
     for (const [id, pose] of this.poses) {
       const age = pose.age += dt;
       const k = pose.strength;
-      if (age >= 0.18) {
+      if (age >= 0.2) {
         this.poses.delete(id);
-      } else if (age < 0.045) {
-        // 前 16ms 压缩，随后定格至 45ms。
-        pose.compression = (0.14 + Math.min(1, age / 0.016) * 0.08) * k;
-      } else if (age < 0.09) {
-        const t = (age - 0.045) / 0.045;
-        pose.compression = (0.22 - 0.28 * t) * k;
-        pose.lean = t * k;
+      } else if (age < 0.05) {
+        // 前 18ms 迅速受击压缩，随后微顿定格至 50ms，强化“吃进子弹”的实体阻尼感。
+        pose.compression = (0.16 + Math.min(1, age / 0.018) * 0.1) * k;
+        pose.lean = Math.min(0.28, (age / 0.05) * 0.28) * k;
+      } else if (age < 0.105) {
+        const t = (age - 0.05) / 0.055;
+        pose.compression = (0.26 - 0.34 * t) * k;
+        pose.lean = (0.28 + 0.84 * t) * k;
       } else {
-        const t = (age - 0.09) / 0.09;
-        pose.lean = Math.cos(t * Math.PI * 1.6) * (1 - t) ** 2 * k;
-        pose.compression = -0.06 * pose.lean;
+        const t = (age - 0.105) / 0.095;
+        pose.lean = Math.cos(t * Math.PI * 1.5) * (1 - t) ** 2 * 1.12 * k;
+        pose.compression = -0.07 * pose.lean;
       }
     }
   }
@@ -172,6 +185,7 @@ export class V2PlayableFxSystem {
   private shockwaves: Shockwave[] = [];
   private chainArcs: ChainArc[] = [];
   private protocolAct: ActId = 'act1';
+  private sceneAct: ActId = 'act1';
   private arcTrails: THREE.InstancedMesh;
   private sonicRings: THREE.InstancedMesh;
   private readonly protocolColors: { color: THREE.Color; original: THREE.Color }[] = [];
@@ -190,6 +204,15 @@ export class V2PlayableFxSystem {
   private readonly weaponVolleySeq = new Map<ProjectileVisualKind, number>();
   private dualPulseHitSeq = 0;
   private readonly lastWeaponHitTime = new Map<string, number>();
+  /** 过程掉甲限频与血量分段跟踪（纯表现状态，不触碰战斗仿真与 RNG）。 */
+  private readonly lastEnemyChipTime = new Map<number, number>();
+  private readonly lastGateHitValue = new Map<string, number>();
+  private readonly enemyArmorStage = new Map<number, number>();
+  private trackedBossId = -1;
+  private trackedBossStage = 4;
+  private lastDebrisClinkTime = -Infinity;
+  private lastScrollDelta = 0;
+  private pendingDebrisLanded: Array<{ x: number; heavy: boolean }> = [];
 
   private readonly tmpM = new THREE.Matrix4();
   private readonly tmpP = new THREE.Vector3();
@@ -212,12 +235,12 @@ export class V2PlayableFxSystem {
   ) {
     const weaponGeos = createWeaponProjectileGeometries();
 
-    // 1) 工业铆钉枪（rivet）：复合六棱钢钉 + 宽钉帽，硬直扎入感
+    // 1) 工业铆钉枪（rivet）：复合六棱钢钉 + 宽钉帽，适度收敛普通弹道过曝，把高光焦点留给命中点与碎甲
     const cyanGeo = weaponGeos.rivet;
     const cyanMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(0.42, 1.85, 2.38),
+      color: new THREE.Color(0.36, 1.56, 2.02),
       transparent: true,
-      opacity: 0.96,
+      opacity: 0.94,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       toneMapped: false,
@@ -228,9 +251,9 @@ export class V2PlayableFxSystem {
     // 2) 双持手台微冲（dual_pulse）：双束纤利电青脉冲针，左右交替节奏鲜明
     const pulseGeo = weaponGeos.dualPulse;
     const pulseMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(0.24, 2.55, 2.75),
+      color: new THREE.Color(0.21, 2.15, 2.34),
       transparent: true,
-      opacity: 0.98,
+      opacity: 0.95,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       toneMapped: false,
@@ -241,9 +264,9 @@ export class V2PlayableFxSystem {
     // 3) 高压电弧线圈（arc_coil）：八面体电核 + 缠绕等离子环 + 折线闪电尾迹
     const arcOrbGeo = weaponGeos.arcCoil;
     const arcOrbMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(0.85, 1.72, 3.0),
+      color: new THREE.Color(0.74, 1.5, 2.55),
       transparent: true,
-      opacity: 0.98,
+      opacity: 0.96,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       toneMapped: false,
@@ -254,9 +277,9 @@ export class V2PlayableFxSystem {
     // 4) 过载加特林（overload_gatling）：分段炽金长曳光弹 + 尾焰锥，连成连续弹流
     const gatlingGeo = weaponGeos.overloadGatling;
     const gatlingMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(2.9, 1.98, 0.36),
+      color: new THREE.Color(2.42, 1.66, 0.32),
       transparent: true,
-      opacity: 0.96,
+      opacity: 0.94,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       toneMapped: false,
@@ -373,13 +396,23 @@ export class V2PlayableFxSystem {
     this.sparksMesh = new THREE.InstancedMesh(sparkGeo, sparkMat, 180);
     this.sparksMesh.frustumCulled = false;
 
-    const redShardGeo = new THREE.ConeGeometry(0.12, 0.3, 3);
-    redShardGeo.scale(1, 1, 0.16);
-    this.redShardsMesh = new THREE.InstancedMesh(redShardGeo, mats.shardRed, 64);
+    // 能量/玻璃碎片池（按实例着色支持红门/蓝门/金门碎晶与护盾碎块，不新增 DrawCall）
+    const redShardGeo = new THREE.ConeGeometry(0.13, 0.32, 3);
+    redShardGeo.scale(1, 1, 0.18);
+    const redShardMat = new THREE.MeshBasicMaterial({
+      color: '#ffffff',
+      side: THREE.DoubleSide,
+    });
+    this.redShardsMesh = new THREE.InstancedMesh(redShardGeo, redShardMat, 96);
     this.redShardsMesh.frustumCulled = false;
 
-    const whiteShardGeo = new THREE.BoxGeometry(0.19, 0.045, 0.25);
-    this.whiteShardsMesh = new THREE.InstancedMesh(whiteShardGeo, mats.shardWhite, 64);
+    // 实体护甲/机械残骸/退壳弹壳池（基于 shardWhite 克隆白底赛璐璐材质，按实例着色承接瓷白、钢灰、焦铜、鎏金与黄铜弹壳）
+    const whiteShardGeo = new THREE.BoxGeometry(0.22, 0.055, 0.28);
+    const whiteShardMat = mats.shardWhite.clone();
+    if ('color' in whiteShardMat && whiteShardMat.color instanceof THREE.Color) {
+      whiteShardMat.color.set('#ffffff');
+    }
+    this.whiteShardsMesh = new THREE.InstancedMesh(whiteShardGeo, whiteShardMat, 128);
     this.whiteShardsMesh.frustumCulled = false;
     this.whiteShardsMesh.layers.set(1);
 
@@ -398,7 +431,7 @@ export class V2PlayableFxSystem {
     this.flashesMesh = new THREE.InstancedMesh(flashGeo, flashMat, 32 + GOLD_STARS);
     this.flashesMesh.frustumCulled = false;
 
-    // 战斗爆烟与小队漂移尘团共用贴图，各自管理实例。
+    // 战斗爆烟与重甲砸地细尘共用单一 InstancedMesh（克制容量 24，落地尘严格限并发 ≤6，杜绝白气泡铺屏）
     const puffGeo = new THREE.PlaneGeometry(1, 1);
     const puffMat = new THREE.MeshBasicMaterial({
       map: comicPuffTex,
@@ -409,7 +442,7 @@ export class V2PlayableFxSystem {
       side: THREE.DoubleSide,
     });
     puffMat.forceSinglePass = true;
-    this.puffsMesh = new THREE.InstancedMesh(puffGeo, puffMat, 10);
+    this.puffsMesh = new THREE.InstancedMesh(puffGeo, puffMat, 24);
     this.puffsMesh.frustumCulled = false;
 
     const instances = [
@@ -528,7 +561,9 @@ export class V2PlayableFxSystem {
       sparkGeo,
       sparkMat,
       redShardGeo,
+      redShardMat,
       whiteShardGeo,
+      whiteShardMat,
       flashGeo,
       flashMat,
       puffGeo,
@@ -548,7 +583,7 @@ export class V2PlayableFxSystem {
         color: new THREE.Color(2.4, 1.4, 0.3),
       });
     }
-    for (let i = 0; i < 64; i += 1) {
+    for (let i = 0; i < 96; i += 1) {
       this.redShards.push({
         active: false,
         pos: new THREE.Vector3(),
@@ -556,9 +591,19 @@ export class V2PlayableFxSystem {
         rot: new THREE.Euler(),
         angVel: new THREE.Vector3(),
         life: 0,
-        maxLife: 0.9,
+        maxLife: 1.15,
         scale: 1,
+        aspectX: 1,
+        aspectY: 1,
+        aspectZ: 1,
+        bounces: 0,
+        settled: false,
+        dustStyle: 'dust',
+        heavy: false,
+        color: new THREE.Color('#ff344c'),
       });
+    }
+    for (let i = 0; i < 128; i += 1) {
       this.whiteShards.push({
         active: false,
         pos: new THREE.Vector3(),
@@ -566,8 +611,16 @@ export class V2PlayableFxSystem {
         rot: new THREE.Euler(),
         angVel: new THREE.Vector3(),
         life: 0,
-        maxLife: 0.9,
+        maxLife: 1.35,
         scale: 1,
+        aspectX: 1,
+        aspectY: 1,
+        aspectZ: 1,
+        bounces: 0,
+        settled: false,
+        dustStyle: 'dust',
+        heavy: false,
+        color: new THREE.Color('#edf4fc'),
       });
     }
     for (let i = 0; i < 32; i += 1) {
@@ -582,7 +635,7 @@ export class V2PlayableFxSystem {
         color: new THREE.Color('#80f0ff'),
       });
     }
-    for (let i = 0; i < 10; i += 1) {
+    for (let i = 0; i < 24; i += 1) {
       this.puffs.push({
         active: false,
         pos: new THREE.Vector3(),
@@ -592,6 +645,7 @@ export class V2PlayableFxSystem {
         maxScale: 0.9,
         rotZ: 0,
         color: new THREE.Color('#ffffff'),
+        groundDust: false,
       });
     }
   }
@@ -712,20 +766,202 @@ export class V2PlayableFxSystem {
     }
   }
 
-  private spawnShards(pool: Shard[], x: number, y: number, z: number, count: number, speedMult = 1.0): void {
+  private resolveDefaultDustStyle(): ShardDustStyle {
+    return this.sceneAct === 'act2' ? 'splash' : 'dust';
+  }
+
+  private resolveActArmorColors(bossKind?: M1BossState['bossKind'], isOmega = false): [string, string] {
+    if (bossKind === 'volt02' || this.sceneAct === 'act2') {
+      return ['#d98642', '#52687e'];
+    }
+    if (bossKind === 'omni99' || this.sceneAct === 'act3') {
+      return isOmega ? ['#f5c65c', '#ff335a'] : ['#f3f7ff', '#e8b954'];
+    }
+    return ['#edf4fc', '#4e6074'];
+  }
+
+  private spawnShards(
+    pool: Shard[],
+    x: number,
+    y: number,
+    z: number,
+    count: number,
+    speedMult = 1.0,
+    opts?: {
+      colorHex?: string;
+      altColorHex?: string;
+      scaleMin?: number;
+      scaleRange?: number;
+      aspect?: readonly [number, number, number];
+      dustStyle?: ShardDustStyle;
+      heavy?: boolean;
+      lifeMin?: number;
+      lifeRange?: number;
+      baseVz?: number;
+      vyMin?: number;
+      vyRange?: number;
+    },
+  ): void {
+    const defaultColor = pool === this.redShards ? '#ff344c' : '#edf4fc';
+    const primaryHex = opts?.colorHex ?? defaultColor;
+    const altHex = opts?.altColorHex;
+    const scaleMin = opts?.scaleMin ?? 0.72;
+    const scaleRange = opts?.scaleRange ?? 0.85;
+    const [ax, ay, az] = opts?.aspect ?? [1, 1, 1];
+    const dustStyle = opts?.dustStyle ?? this.resolveDefaultDustStyle();
+    const heavy = Boolean(opts?.heavy);
+    const lifeMin = opts?.lifeMin ?? 1.05;
+    const lifeRange = opts?.lifeRange ?? 0.45;
+    const baseVz = opts?.baseVz ?? 1.6;
+    const vyMin = opts?.vyMin ?? 2.3;
+    const vyRange = opts?.vyRange ?? 4.6;
+
     for (let i = 0; i < count; i += 1) {
-      const sh = pool.find((p) => !p.active);
+      let sh = pool.find((p) => !p.active);
+      // 碎片池满时优先回收地面已停留最久的碎片，保障新受击瞬间的剥落永不丢帧
+      if (!sh) {
+        let oldest: Shard | undefined;
+        for (const cand of pool) {
+          if (cand.settled && (!oldest || cand.life > oldest.life)) oldest = cand;
+        }
+        sh = oldest;
+      }
       if (!sh) break;
       const a = this.rand() * Math.PI * 2;
       sh.active = true;
-      sh.pos.set(x + (this.rand() - 0.5) * 0.4, y + (this.rand() - 0.5) * 0.4, z);
-      sh.vel.set(Math.cos(a) * (2.6 + this.rand() * 5.0) * speedMult, (2.4 + this.rand() * 5.0) * speedMult, (1.5 + this.rand() * 4.5) * speedMult);
+      sh.pos.set(x + (this.rand() - 0.5) * 0.42, Math.max(0.24, y + (this.rand() - 0.5) * 0.35), z + (this.rand() - 0.5) * 0.25);
+      sh.vel.set(
+        Math.cos(a) * (2.2 + this.rand() * 4.4) * speedMult,
+        (vyMin + this.rand() * vyRange) * speedMult,
+        (baseVz + Math.sin(a) * 2.2 + this.rand() * 2.4) * speedMult,
+      );
       sh.rot.set(this.rand() * 6, this.rand() * 6, this.rand() * 6);
       sh.angVel.set((this.rand() - 0.5) * 16, (this.rand() - 0.5) * 16, (this.rand() - 0.5) * 16);
       sh.life = 0;
-      sh.maxLife = 0.72 + this.rand() * 0.42;
-      sh.scale = 0.7 + this.rand() * 0.9;
+      sh.maxLife = lifeMin + this.rand() * lifeRange;
+      sh.scale = scaleMin + this.rand() * scaleRange;
+      sh.aspectX = ax;
+      sh.aspectY = ay;
+      sh.aspectZ = az;
+      sh.bounces = 0;
+      sh.settled = false;
+      sh.dustStyle = dustStyle;
+      sh.heavy = heavy;
+      sh.color.set(altHex && this.rand() < 0.38 ? altHex : primaryHex);
     }
+  }
+
+  /** 开火抛壳：复用 whiteShards 实例化池（零新增 DrawCall），从枪口右侧抛出黄铜/钢壳并随地面滚退。 */
+  private spawnCasing(x: number, y: number, z: number, side = 1): void {
+    const sh = this.whiteShards.find((p) => !p.active);
+    if (!sh) return;
+    sh.active = true;
+    sh.pos.set(x + side * 0.16, y - 0.08, z + 0.12);
+    sh.vel.set(side * (1.8 + this.rand() * 1.9), 2.1 + this.rand() * 1.6, 1.2 + this.rand() * 1.5);
+    sh.rot.set(this.rand() * 6, this.rand() * 6, this.rand() * 6);
+    sh.angVel.set((this.rand() - 0.5) * 22, (this.rand() - 0.5) * 22, (this.rand() - 0.5) * 22);
+    sh.life = 0;
+    sh.maxLife = 0.68 + this.rand() * 0.28;
+    sh.scale = 0.72 + this.rand() * 0.25;
+    sh.aspectX = 0.22;
+    sh.aspectY = 0.42;
+    sh.aspectZ = 0.48;
+    sh.bounces = 0;
+    sh.settled = false;
+    sh.dustStyle = 'none';
+    sh.heavy = false;
+    sh.color.set('#e8b84b');
+  }
+
+  /** 从机制怪/Boss 的真实护甲挂点精准剥离一块对应尺寸与配色的 3D 护甲板，带重量感抛飞落地。 */
+  private spawnDetachedArmorPlate(
+    x: number,
+    y: number,
+    z: number,
+    side: -1 | 1,
+    colorHex: string,
+    aspect: readonly [number, number, number],
+    heavy = true,
+  ): void {
+    let sh = this.whiteShards.find((p) => !p.active);
+    if (!sh) {
+      let oldest: Shard | undefined;
+      for (const cand of this.whiteShards) {
+        if (cand.settled && (!oldest || cand.life > oldest.life)) oldest = cand;
+      }
+      sh = oldest;
+    }
+    if (!sh) return;
+    sh.active = true;
+    sh.pos.set(x, Math.max(0.45, y), z + 0.12);
+    sh.vel.set(
+      side * (2.6 + this.rand() * 1.9),
+      (heavy ? 3.2 : 2.4) + this.rand() * 1.8,
+      2.2 + this.rand() * 2.1,
+    );
+    sh.rot.set(this.rand() * 1.2, side * 0.4, side * 0.35);
+    sh.angVel.set((this.rand() - 0.5) * 11, side * (6 + this.rand() * 5), -side * (8 + this.rand() * 6));
+    sh.life = 0;
+    sh.maxLife = heavy ? 1.45 : 1.15;
+    sh.scale = 1.0;
+    sh.aspectX = aspect[0];
+    sh.aspectY = aspect[1];
+    sh.aspectZ = aspect[2];
+    sh.bounces = 0;
+    sh.settled = false;
+    sh.dustStyle = heavy ? this.resolveDefaultDustStyle() : 'none';
+    sh.heavy = heavy;
+    sh.color.set(colorHex);
+  }
+
+  /**
+   * 仅重型护甲板首次砸地时激起 1 团低矮克制的暗灰地面扬尘（严格限制全局并发 ≤6，彻底杜绝白气泡铺屏）。
+   */
+  private spawnGroundDust(x: number, z: number, shardScale: number, style: ShardDustStyle, heavy: boolean): void {
+    if (!heavy) return;
+    let activeGroundDust = 0;
+    for (const p of this.puffs) {
+      if (p.active && p.groundDust) activeGroundDust += 1;
+    }
+    if (activeGroundDust >= 6) return;
+
+    const dustColor =
+      style === 'splash'
+        ? '#7ca8c4'
+        : this.sceneAct === 'act3'
+          ? '#9aa6b6'
+          : '#6f7c8c';
+    const baseScale = THREE.MathUtils.clamp(0.42 * Math.max(0.85, Math.min(1.25, shardScale)), 0.34, 0.54);
+    const pf = this.puffs.find((p) => !p.active);
+    if (pf) {
+      const a = this.rand() * Math.PI * 2;
+      pf.active = true;
+      pf.groundDust = true;
+      pf.pos.set(x + Math.cos(a) * 0.08, 0.1, z + Math.sin(a) * 0.08);
+      pf.vel.set(Math.cos(a) * 0.85, 0.32 + this.rand() * 0.25, Math.sin(a) * 0.55);
+      pf.life = 0;
+      pf.maxLife = 0.24 + this.rand() * 0.06;
+      pf.maxScale = baseScale;
+      pf.rotZ = (this.rand() - 0.5) * 1.4;
+      pf.color.set(dustColor);
+    }
+    this.spawnDirectionalSparks(
+      x,
+      0.08,
+      z,
+      2,
+      style === 'splash' ? 0.58 : 1.95,
+      style === 'splash' ? 1.78 : 1.32,
+      style === 'splash' ? 2.4 : 0.42,
+      0,
+      1.6,
+      0.4,
+      1.8,
+      0.8,
+      1.2,
+      0.56,
+      0.7,
+    );
   }
 
   private spawnFlash(
@@ -768,6 +1004,7 @@ export class V2PlayableFxSystem {
       if (!pf) break;
       const a = this.rand() * Math.PI * 2;
       pf.active = true;
+      pf.groundDust = false;
       pf.pos.set(x + (this.rand() - 0.5) * 0.45, y + this.rand() * 0.25, z + (this.rand() - 0.5) * 0.3);
       pf.vel.set(Math.cos(a) * spread * (0.45 + this.rand() * 0.8), 1.4 + this.rand() * 2.2, 1.5 + this.rand() * 2.8);
       pf.life = 0;
@@ -928,6 +1165,20 @@ export class V2PlayableFxSystem {
         if (muzzle.puffCount > 0) {
           this.spawnComicPuffs(mx, muzzle.offsetY - 0.04, muzzle.offsetZ + 0.06, muzzle.puffCount, 0.44, muzzle.puffColor, 1.1);
         }
+        // 实弹类武器开火同步退壳（零新增 DrawCall，强化发射端机械节奏）
+        if (
+          vk === 'rivet' ||
+          vk === 'dual_pulse' ||
+          vk === 'overload_gatling' ||
+          vk === 'breach_shotgun' ||
+          vk === 'mech_flak'
+        ) {
+          const shellSide = vk === 'dual_pulse' ? (muzzleSeq % 2 === 0 ? -1 : 1) : 1;
+          this.spawnCasing(mx, muzzle.offsetY, muzzle.offsetZ, shellSide);
+          if (vk === 'breach_shotgun' || vk === 'mech_flak') {
+            this.spawnCasing(mx + 0.08, muzzle.offsetY + 0.05, muzzle.offsetZ, 1);
+          }
+        }
       } else if (ev.type === 'gate_entered' && ev.positive) {
         const x = playerX ?? ev.x;
         if (ev.overclocked) {
@@ -951,6 +1202,20 @@ export class V2PlayableFxSystem {
         this.spawnRewardSparks(x, 12, true);
         this.spawnShockwave(x, PLAYER_Z, '#ffd84d', 3.3, true);
         this.spawnFlash(x, 1.4, PLAYER_Z, 2.15, 0.16, 1, 0.86, 0.36);
+      } else if (ev.type === 'overcontrol_ready') {
+        const x = playerX ?? ev.x;
+        this.spawnRewardSparks(x, 12, true);
+        this.spawnShockwave(x, PLAYER_Z - 0.3, '#ffd84d', 3.4, true);
+        this.spawnFlash(x, 1.25, PLAYER_Z - 0.2, 1.9, 0.14, 1.0, 0.84, 0.25);
+      } else if (ev.type === 'overcontrol_burst') {
+        const x = playerX ?? ev.x;
+        impactPunch = Math.max(impactPunch, 0.95);
+        this.spawnShockwave(x, ev.z, '#ffd84d', 8.8, true);
+        this.spawnShockwave(x, ev.z - 0.5, '#42f0ff', 5.4, true);
+        this.spawnRewardSparks(x, 22, true, true);
+        this.spawnColoredSparks(x, 1.15, ev.z - 0.4, 24, 2.8, 2.1, 0.45, 1.55, 1.35);
+        this.spawnFlash(x, 1.35, ev.z - 0.2, 3.6, 0.24, 2.9, 2.2, 0.55);
+        this.showWord('BOOST!', x, ev.z - 0.4);
       } else if (ev.type === 'squad_damaged') {
         const fb = ev.feedback;
         const kind = fb?.kind ?? (ev.shielded ? 'shield_block' : ev.lost >= 3 ? 'heavy_loss' : 'light_loss');
@@ -993,14 +1258,55 @@ export class V2PlayableFxSystem {
         this.spawnFlash(ev.x, 0.95, 1.55, 1.75, 0.12, 0.42, 2.1, 2.65);
       } else if (ev.type === 'gate_hit') {
         // 门受击火花与闪光严格锚定在底部框轨（y=0.72），绝不遮挡门面上半区的大号数字（P1-13）
-        this.spawnSparks(ev.x, 0.72, ev.z + 0.18, 2, 0.42, 0.68);
-        this.spawnFlash(ev.x, 0.72, ev.z + 0.24, 0.44, 0.05, 0.55, 1.75, 2.25);
+        this.spawnSparks(ev.x, 0.72, ev.z + 0.18, 2, ev.isRed ? 0.25 : 0.75, 0.74);
+        this.spawnFlash(ev.x, 0.72, ev.z + 0.24, 0.44, 0.048, ev.isRed ? 2.1 : 0.55, ev.isRed ? 0.52 : 1.75, ev.isRed ? 0.62 : 2.25);
+        // 仅在门数值真正跳变 1 格时，从玻璃面板下缘崩落 1～2 片锋利薄玻璃裂片（零地面气泡，保持画面干净利落）
+        const gateKey = `${Math.round(ev.x * 2)}:${Math.round(ev.z * 0.35)}`;
+        const prevVal = this.lastGateHitValue.get(gateKey);
+        const valueStepped = prevVal !== undefined && prevVal !== ev.value;
+        this.lastGateHitValue.set(gateKey, ev.value);
+        if (valueStepped) {
+          const gateHex = ev.isRed ? '#ff3852' : ev.value >= 12 ? '#ffd24a' : '#3eeaff';
+          const altHex = ev.isRed ? '#ff96a6' : '#b8f6ff';
+          this.spawnShards(
+            this.redShards,
+            ev.x + (this.rand() - 0.5) * 0.9,
+            0.74 + this.rand() * 0.32,
+            ev.z + 0.2,
+            2,
+            0.78,
+            {
+              colorHex: gateHex,
+              altColorHex: altHex,
+              scaleMin: 0.48,
+              scaleRange: 0.34,
+              aspect: [0.58, 0.92, 0.42],
+              dustStyle: 'none',
+              heavy: false,
+              vyMin: 1.2,
+              vyRange: 2.0,
+              baseVz: 1.8,
+              lifeMin: 0.62,
+              lifeRange: 0.24,
+            },
+          );
+          if (this.lastGateHitValue.size > 24) {
+            this.lastGateHitValue.clear();
+          }
+        }
       } else if (ev.type === 'gate_flipped') {
-        impactPunch = Math.max(impactPunch, 0.75);
+        impactPunch = Math.max(impactPunch, 0.78);
         this.spawnSparks(ev.x, 0.68, ev.z, 20, 0.75, 1.25);
-        this.spawnShards(this.redShards, ev.x, 0.68, ev.z, 12, 1.15);
-        this.spawnComicPuffs(ev.x, 0.42, ev.z, 3, 0.72, '#d2f6ff', 1.85);
-        this.spawnFlash(ev.x, 0.72, ev.z + 0.2, 1.65, 0.14, 0.45, 2.1, 2.6);
+        this.spawnShards(this.redShards, ev.x, 0.85, ev.z + 0.15, 10, 1.15, {
+          colorHex: ev.overclocked ? '#42eeff' : '#ff344c',
+          altColorHex: ev.overclocked ? '#ffd44d' : '#ff9aa8',
+          scaleMin: 0.72,
+          scaleRange: 0.65,
+          dustStyle: 'none',
+          heavy: false,
+        });
+        this.spawnComicPuffs(ev.x, 0.36, ev.z, 2, 0.58, ev.overclocked ? '#ffe9a8' : '#b8e8ff', 1.5);
+        this.spawnFlash(ev.x, 0.72, ev.z + 0.2, 1.7, 0.14, 0.45, 2.1, 2.6);
       } else if (ev.type === 'barrel_exploded') {
         impactPunch = Math.max(impactPunch, 1.0);
         this.spawnSparks(ev.x, 0.82, ev.z, 36, 0.15, 1.55);
@@ -1032,6 +1338,21 @@ export class V2PlayableFxSystem {
         if (ev.type === 'obstacle_broken' && ev.kind === 'shield_plate') this.showWord('CRACK!', ev.x, ev.z);
         impactPunch = Math.max(impactPunch, ev.type === 'crate_broken' ? 0.72 : 0.45);
         this.spawnSparks(ev.x, 0.9, ev.z, ev.type === 'crate_broken' ? 24 : 14, 0.4, 1.25);
+        this.spawnShards(
+          ev.type === 'obstacle_broken' && ev.kind === 'shield_plate' ? this.redShards : this.whiteShards,
+          ev.x,
+          0.92,
+          ev.z,
+          ev.type === 'crate_broken' ? 9 : 6,
+          1.18,
+          {
+            colorHex: ev.type === 'crate_broken' ? '#f0b844' : ev.kind === 'shield_plate' ? '#ff3e5a' : '#6b7e92',
+            altColorHex: '#3a4654',
+            scaleMin: 0.85,
+            scaleRange: 0.75,
+            heavy: ev.type === 'crate_broken',
+          },
+        );
         this.spawnComicPuffs(ev.x, 0.95, ev.z, ev.type === 'crate_broken' ? 5 : 3, 1.2, '#fff0c2', 2.4);
         this.spawnFlash(ev.x, 1.15, ev.z, ev.type === 'crate_broken' ? 2.35 : 1.55, 0.15, 2.4, 1.75, 0.45);
       } else if (ev.type === 'hit_enemy') {
@@ -1043,7 +1364,53 @@ export class V2PlayableFxSystem {
         if (ev.shielded) {
           this.spawnSparks(ev.x, 0.95, ev.z, 6, 0.0, 1.12);
           this.spawnFlash(ev.x, 0.95, ev.z + 0.2, 0.78, 0.07, 2.4, 0.35, 0.45);
+          // 命中能量盾/偏转盾时弹落极少猩红能量碎晶（零气泡）
+          const shieldKey = ev.enemyId ?? -1;
+          const lastShieldChip = this.lastEnemyChipTime.get(shieldKey) ?? -Infinity;
+          if (this.elapsedTime - lastShieldChip >= 0.16) {
+            this.lastEnemyChipTime.set(shieldKey, this.elapsedTime);
+            this.spawnShards(this.redShards, ev.x, 1.02, ev.z + 0.22, 1, 0.88, {
+              colorHex: '#ff3454',
+              scaleMin: 0.46,
+              scaleRange: 0.28,
+              dustStyle: 'none',
+              heavy: false,
+              baseVz: 2.4,
+              lifeMin: 0.58,
+              lifeRange: 0.22,
+            });
+          }
         } else {
+          // 普攻克制不刷碎渣：完整护甲剥落由 syncDamageSnapshots 与敌体 3D 护甲板一一对应触发；此处仅暴击/弱点破招补 1 枚金属碎屑（零气泡）
+          if (ev.crit || ev.weakpointExposed || ev.eliteWindowOpen) {
+            const chipKey = ev.bossInstanceId !== undefined ? -1000 : (ev.enemyId ?? -2);
+            const lastChip = this.lastEnemyChipTime.get(chipKey) ?? -Infinity;
+            if (this.elapsedTime - lastChip >= 0.14) {
+              this.lastEnemyChipTime.set(chipKey, this.elapsedTime);
+              const [armorPrimary, armorAlt] = this.resolveActArmorColors(undefined, Boolean(ev.omegaExposeReason));
+              this.spawnShards(
+                this.whiteShards,
+                ev.x,
+                ev.bossInstanceId !== undefined ? 1.55 : 0.95,
+                ev.z + 0.18,
+                1,
+                0.95,
+                {
+                  colorHex: armorPrimary,
+                  altColorHex: armorAlt,
+                  scaleMin: 0.58,
+                  scaleRange: 0.34,
+                  dustStyle: 'none',
+                  heavy: false,
+                  lifeMin: 0.65,
+                  lifeRange: 0.24,
+                },
+              );
+            }
+          }
+          if (this.lastEnemyChipTime.size > 64) {
+            this.lastEnemyChipTime.clear();
+          }
           // 七武器专属命中演出：仅对高频非暴击普攻记录限频，暴击/低频武器零写入且按敌人 ID 与 (x,z) 位置严格隔离键空间
           const vk = ev.visualKind;
           const throttleMs = ev.crit ? 0 : getWeaponHitThrottleMs(vk);
@@ -1111,11 +1478,25 @@ export class V2PlayableFxSystem {
         this.killWindow = 0.16;
         if (++this.killCount === 2) this.showWord('BOOM!', ev.x, ev.z);
         const heavy = ev.kind === 'shieldbot' || ev.kind === 'heavy_mech';
+        const [armorPrimary, armorAlt] = this.resolveActArmorColors();
         if (heavy) impactPunch = Math.max(impactPunch, 0.82);
-        this.spawnSparks(ev.x, 0.68, ev.z, heavy ? 24 : 10, 0.25, heavy ? 1.4 : 1.0);
-        this.spawnShards(this.whiteShards, ev.x, 0.68, ev.z, heavy ? 8 : 3, heavy ? 1.3 : 0.9);
-        this.spawnComicPuffs(ev.x, 0.58, ev.z, heavy ? 4 : 1, heavy ? 1.12 : 0.46, heavy ? '#ffd2b8' : '#eef4fc', heavy ? 2.6 : 1.6);
-        this.spawnFlash(ev.x, 0.78, ev.z + 0.25, heavy ? 2.25 : 1.18, heavy ? 0.16 : 0.1, 2.4, 1.65, 0.48);
+        this.spawnSparks(ev.x, 0.68, ev.z, heavy ? 22 : 10, 0.25, heavy ? 1.35 : 1.0);
+        // 普通杂兵击杀掉 3 片干净零件（不刷白气泡），重甲/盾卫击杀才带 1 块重型残骸触发克制落灰
+        this.spawnShards(this.whiteShards, ev.x, 0.72, ev.z, heavy ? 4 : 3, heavy ? 1.25 : 0.94, {
+          colorHex: armorPrimary,
+          altColorHex: '#3c4958',
+          scaleMin: heavy ? 0.86 : 0.6,
+          scaleRange: heavy ? 0.68 : 0.42,
+          heavy: false,
+          dustStyle: 'none',
+          lifeMin: 0.85,
+          lifeRange: 0.3,
+        });
+        if (heavy) {
+          this.spawnDetachedArmorPlate(ev.x, 0.95, ev.z, this.rand() < 0.5 ? -1 : 1, armorAlt, [1.9, 1.3, 1.8], true);
+          this.spawnComicPuffs(ev.x, 0.58, ev.z, 2, 0.88, '#ffd2b8', 2.0);
+        }
+        this.spawnFlash(ev.x, 0.78, ev.z + 0.25, heavy ? 2.1 : 1.18, heavy ? 0.15 : 0.1, 2.4, 1.65, 0.48);
       } else if (ev.type === 'turret_deployed') {
         this.spawnSparks(ev.x, 0.22, ev.z, 18, 0.1, 1.15);
         this.spawnShockwave(ev.x, ev.z, '#ffaa28', 2.4);
@@ -1249,6 +1630,137 @@ export class V2PlayableFxSystem {
     }
   }
 
+  /** 同步当前视觉幕别，驱动碎甲材质配色与大坝湿滑水花扬尘样式。 */
+  setSceneAct(act: ActId): void {
+    this.sceneAct = act;
+  }
+
+  /**
+   * 消费每帧只读敌兵/Boss 血量快照，与模型身上的真实 3D 护甲板严格 1:1 对应剥离（纯表现观察，零逻辑耦合）：
+   * - 机制怪在 66%（左甲）与 33%（右甲）精确从对应挂载侧飞出同尺寸同色装甲板，不再无端刷小碎屑和气泡；
+   * - 精英与 Act 2/3 Boss 在 80%/60%/40%/20% 精确剥离 4 块实体外挂重甲（ROUTE-01 由自身 3D 重甲板直驱）。
+   */
+  syncDamageSnapshots(enemies: readonly M1Enemy[], boss: M1BossState | null): number {
+    let detachedCount = 0;
+    const aliveIds = new Set<number>();
+    const actCasing = this.sceneAct === 'act2' ? '#c57844' : this.sceneAct === 'act3' ? '#e4e8e7' : '#ecad2e';
+    const actTrim = this.sceneAct === 'act2' ? '#478d89' : this.sceneAct === 'act3' ? '#cfa656' : '#4e6983';
+    for (const e of enemies) {
+      if (e.dead || e.maxHp <= 0 || e.isHoloDecoy) continue;
+      // 仅对带实体可拆护甲的机制怪和盾卫触发对应装甲剥落；普通小蜂群由击杀爆裂表现
+      if (e.role === 'drone') continue;
+      aliveIds.add(e.id);
+      const ratio = Math.max(0, Math.min(1, e.hp / e.maxHp));
+      const stage = ratio > 0.66 ? 2 : ratio > 0.33 ? 1 : 0;
+      const prevStage = this.enemyArmorStage.get(e.id);
+      if (prevStage !== undefined && stage < prevStage && e.z > -34 && e.z < 3.5) {
+        // 阶段 2->1 掉左侧实体护甲板，阶段 1->0 掉右侧实体护甲板（若一次跳过两档则双侧齐飞）
+        for (let s = prevStage; s > stage; s -= 1) {
+          const side: -1 | 1 = s === 2 ? -1 : 1;
+          let mountY = 1.25;
+          let mountOffsetX = 0.72;
+          let plateColor = actCasing;
+          let plateAspect: readonly [number, number, number] = [2.4, 1.8, 2.0];
+          if (e.role === 'sniper_drone') {
+            mountY = 3.1;
+            mountOffsetX = 0.82;
+            plateColor = actCasing;
+            plateAspect = [3.6, 2.4, 1.9];
+          } else if (e.role === 'crane_builder') {
+            mountY = 3.3;
+            mountOffsetX = 0.92;
+            plateColor = actTrim;
+            plateAspect = [2.6, 4.2, 1.8];
+          } else if (e.role === 'healer_bot') {
+            mountY = 1.5;
+            mountOffsetX = 0.54;
+            plateColor = actTrim;
+            plateAspect = [1.6, 4.0, 2.8];
+          } else if (e.role === 'patch_drone') {
+            mountY = 2.85;
+            mountOffsetX = 0.56;
+            plateColor = actCasing;
+            plateAspect = [2.1, 2.4, 2.2];
+          } else if (e.role === 'cargo_truck') {
+            mountY = 1.05;
+            mountOffsetX = 0.95;
+            plateColor = '#d8962e';
+            plateAspect = [2.6, 3.6, 2.4];
+          } else if (e.role === 'shieldbot') {
+            mountY = 1.18;
+            mountOffsetX = 0.74;
+            plateColor = this.sceneAct === 'act2' ? '#4d9290' : this.sceneAct === 'act3' ? '#e6ecf4' : '#dce6f0';
+            plateAspect = [2.2, 3.0, 1.8];
+          } else {
+            mountY = e.role === 'audit_turret_drone' ? 2.1 : 1.15;
+            mountOffsetX = 0.78;
+            plateColor = this.sceneAct === 'act2' ? '#c87c45' : '#e6ecf4';
+            plateAspect = [2.3, 2.8, 1.8];
+          }
+          this.spawnDetachedArmorPlate(e.x + side * mountOffsetX, mountY, e.z, side, plateColor, plateAspect, true);
+          this.spawnSparks(e.x + side * mountOffsetX, mountY, e.z + 0.15, 6, 0.25, 1.05);
+          detachedCount += 1;
+        }
+      }
+      this.enemyArmorStage.set(e.id, stage);
+    }
+    if (this.enemyArmorStage.size > aliveIds.size + 16) {
+      for (const id of this.enemyArmorStage.keys()) {
+        if (!aliveIds.has(id)) {
+          this.enemyArmorStage.delete(id);
+        }
+      }
+    }
+
+    if (boss && boss.active && boss.maxHp > 0 && typeof boss.phase === 'number') {
+      const ratio = Math.max(0, Math.min(1, boss.hp / boss.maxHp));
+      const stage = ratio > 0.8 ? 4 : ratio > 0.6 ? 3 : ratio > 0.4 ? 2 : ratio > 0.2 ? 1 : 0;
+      if (this.trackedBossId !== boss.bossInstanceId) {
+        this.trackedBossId = boss.bossInstanceId;
+        this.trackedBossStage = stage;
+      } else if (stage < this.trackedBossStage) {
+        // ROUTE-01 自带 4 块真实粗黑描边 3D 重甲板在 Route01GantryBossRig 中直飞；此处为精英、VOLT-02 和 OMNI 发射匹配的 3D 护甲板
+        if (boss.bossKind !== 'route01') {
+          const isOmega = boss.bossKind === 'omni99' && boss.phase === 4;
+          const [bossPrimary, bossAlt] = this.resolveActArmorColors(boss.bossKind, isOmega);
+          for (let s = this.trackedBossStage; s > stage; s -= 1) {
+            const side: -1 | 1 = s % 2 === 0 ? -1 : 1;
+            const upper = s <= 2;
+            const mountX = boss.x + side * (boss.isActBoss ? 1.85 : 1.15);
+            const mountY = (boss.isActBoss ? 2.25 : 1.65) + (upper ? 0.68 : -0.15);
+            this.spawnDetachedArmorPlate(
+              mountX,
+              mountY,
+              boss.z + 0.55,
+              side,
+              upper ? bossAlt : bossPrimary,
+              boss.isActBoss ? [3.8, 3.6, 2.2] : [2.8, 2.8, 1.9],
+              true,
+            );
+            this.spawnSparks(mountX, mountY, boss.z + 0.65, 10, boss.bossKind === 'volt02' ? 0.72 : 0.25, 1.2);
+          }
+        } else {
+          // ROUTE-01 每次重甲板脱离时补一簇焊点火花与受击星爆
+          this.spawnSparks(boss.x, 2.6, boss.z + 0.6, 10, 0.25, 1.2);
+        }
+        detachedCount += 1;
+        this.trackedBossStage = stage;
+      }
+    } else if (!boss || !boss.active) {
+      this.trackedBossId = -1;
+      this.trackedBossStage = 4;
+    }
+    return detachedCount;
+  }
+
+  /** 拉取本帧首次砸地的重型碎甲位置，供音频引擎叠加轻脆的碎片落地声。 */
+  drainDebrisLandings(): Array<{ x: number; heavy: boolean }> {
+    if (this.pendingDebrisLanded.length === 0) return [];
+    const out = this.pendingDebrisLanded;
+    this.pendingDebrisLanded = [];
+    return out;
+  }
+
   /** 定向回收 OMNI 数据环实发脉冲残留特效（不影响末环破碎、解放暖阳等其他特效）。 */
   clearOmniRingBurstFx(): void {
     for (const s of this.sparks) {
@@ -1279,6 +1791,14 @@ export class V2PlayableFxSystem {
     this.weaponVolleySeq.clear();
     this.dualPulseHitSeq = 0;
     this.lastWeaponHitTime.clear();
+    this.lastEnemyChipTime.clear();
+    this.lastGateHitValue.clear();
+    this.enemyArmorStage.clear();
+    this.trackedBossId = -1;
+    this.trackedBossStage = 4;
+    this.lastDebrisClinkTime = -Infinity;
+    this.lastScrollDelta = 0;
+    this.pendingDebrisLanded.length = 0;
     if (this.word) this.word.visible = false;
     this.word = null;
     for (const s of this.sparks) s.active = false;
@@ -1315,8 +1835,15 @@ export class V2PlayableFxSystem {
     return 'rivet';
   }
 
-  update(dt: number, projectiles: readonly M1Projectile[], cameraPos: THREE.Vector3, bossWarning = false): void {
+  update(
+    dt: number,
+    projectiles: readonly M1Projectile[],
+    cameraPos: THREE.Vector3,
+    bossWarning = false,
+    scrollDelta = 0,
+  ): void {
     this.elapsedTime += dt;
+    this.lastScrollDelta = scrollDelta;
     // 普通弹道用加色材质模拟自发光。保留敌方预警、机甲重击与反制弹的原始亮度。
     const visibility = bossWarning ? THREE.MathUtils.damp(this.shotVisibility, .44, 24, dt) : 1;
     if (visibility !== this.shotVisibility) {
@@ -1539,7 +2066,7 @@ export class V2PlayableFxSystem {
     if (sparkCount) this.sparksMesh.instanceMatrix.needsUpdate = true;
     if (sparkCount && this.sparksMesh.instanceColor) this.sparksMesh.instanceColor.needsUpdate = true;
 
-    // 3) 翻滚碎玻璃与瓷白碎甲
+    // 3) 翻滚能量玻璃与瓷白/金属护甲碎片（首触地激起落灰/水花，落地后随跑道滚退再淡出）
     const stepShards = (pool: Shard[], mesh: THREE.InstancedMesh) => {
       let shardCount = 0;
       for (let i = 0; i < pool.length; i += 1) {
@@ -1550,26 +2077,63 @@ export class V2PlayableFxSystem {
           sh.active = false;
           continue;
         }
-        sh.vel.y -= 16.0 * dt;
-        sh.pos.addScaledVector(sh.vel, dt);
-        sh.rot.x += sh.angVel.x * dt;
-        sh.rot.y += sh.angVel.y * dt;
-        sh.rot.z += sh.angVel.z * dt;
-        if (sh.pos.y < 0.04) {
-          sh.pos.y = 0.04;
-          sh.vel.y = Math.abs(sh.vel.y) * 0.42;
-          sh.vel.x *= 0.72;
-          sh.vel.z *= 0.72;
+        if (sh.settled) {
+          // 落地滞留碎片严丝合缝贴合跑道向镜头后方滚走，彻底消除“地面滑冰”漂浮感
+          sh.pos.z += this.lastScrollDelta;
+          sh.pos.y = 0.042;
+        } else {
+          sh.vel.y -= 18.5 * dt;
+          sh.pos.addScaledVector(sh.vel, dt);
+          sh.pos.z += this.lastScrollDelta * 0.22;
+          sh.rot.x += sh.angVel.x * dt;
+          sh.rot.y += sh.angVel.y * dt;
+          sh.rot.z += sh.angVel.z * dt;
+          if (sh.pos.y <= 0.045) {
+            sh.pos.y = 0.045;
+            if (sh.bounces === 0) {
+              if (sh.heavy && sh.dustStyle !== 'none') {
+                this.spawnGroundDust(sh.pos.x, sh.pos.z, sh.scale, sh.dustStyle, sh.heavy);
+              }
+              if (sh.dustStyle !== 'none' && this.elapsedTime - this.lastDebrisClinkTime >= 0.085) {
+                this.lastDebrisClinkTime = this.elapsedTime;
+                this.pendingDebrisLanded.push({ x: sh.pos.x, heavy: sh.heavy });
+              }
+            }
+            sh.bounces += 1;
+            const bounceVy = Math.abs(sh.vel.y) * 0.36;
+            if (sh.bounces >= 2 || bounceVy < 0.85) {
+              sh.settled = true;
+              sh.vel.set(0, 0, 0);
+              sh.angVel.set(0, 0, 0);
+              // 躺平贴地姿态，并保证落地后至少在跑道上随地面滞留可见 0.75~1.05s 再缩小消失
+              sh.rot.x = 0;
+              sh.rot.z *= 0.2;
+              if (sh.dustStyle !== 'none') {
+                sh.maxLife = Math.max(sh.maxLife, sh.life + (sh.heavy ? 1.05 : 0.78));
+              }
+            } else {
+              sh.vel.y = bounceVy;
+              sh.vel.x *= 0.56;
+              sh.vel.z *= 0.45;
+              sh.angVel.multiplyScalar(0.55);
+            }
+          }
         }
-        const fade = sh.life > sh.maxLife * 0.7 ? 1 - (sh.life - sh.maxLife * 0.7) / (sh.maxLife * 0.3) : 1;
+        const fade = sh.life > sh.maxLife * 0.74 ? 1 - (sh.life - sh.maxLife * 0.74) / (sh.maxLife * 0.26) : 1;
+        const fScale = sh.scale * Math.max(0.04, fade);
         this.tmpE.copy(sh.rot);
         this.tmpQ.setFromEuler(this.tmpE);
-        this.tmpS.setScalar(sh.scale * Math.max(0.05, fade));
+        this.tmpS.set(fScale * sh.aspectX, fScale * sh.aspectY, fScale * sh.aspectZ);
         this.tmpM.compose(sh.pos, this.tmpQ, this.tmpS);
-        mesh.setMatrixAt(shardCount++, this.tmpM);
+        mesh.setMatrixAt(shardCount, this.tmpM);
+        mesh.setColorAt(shardCount++, sh.color);
       }
       mesh.count = shardCount;
-      if (shardCount) mesh.instanceMatrix.needsUpdate = true;
+      mesh.visible = shardCount > 0;
+      if (shardCount) {
+        mesh.instanceMatrix.needsUpdate = true;
+        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      }
     };
     stepShards(this.redShards, this.redShardsMesh);
     stepShards(this.whiteShards, this.whiteShardsMesh);
@@ -1609,15 +2173,22 @@ export class V2PlayableFxSystem {
         continue;
       }
       pf.pos.addScaledVector(pf.vel, dt);
-      pf.vel.multiplyScalar(0.92);
+      if (pf.groundDust) {
+        pf.pos.z += this.lastScrollDelta * 0.78;
+        pf.vel.multiplyScalar(0.86);
+      } else {
+        pf.vel.multiplyScalar(0.92);
+      }
       const t = pf.life / pf.maxLife;
-      const pop = t < 0.25 ? t / 0.25 : 1 - (t - 0.25) / 0.75;
-      const sc = Math.max(0.06, pf.maxScale * (0.35 + 0.75 * pop));
+      const pop = pf.groundDust
+        ? (t < 0.22 ? t / 0.22 : 1 - (t - 0.22) / 0.78)
+        : (t < 0.25 ? t / 0.25 : 1 - (t - 0.25) / 0.75);
+      const sc = Math.max(0.06, pf.maxScale * (pf.groundDust ? 0.42 + 0.88 * pop : 0.35 + 0.75 * pop));
       this.tmpP.copy(cameraPos).sub(pf.pos).normalize();
       this.tmpQ.setFromUnitVectors(this.zAxis, this.tmpP);
       this.tmpE.set(0, 0, pf.rotZ + t * 0.6);
       this.tmpQ.multiply(new THREE.Quaternion().setFromEuler(this.tmpE));
-      this.tmpS.set(sc, sc, 1);
+      this.tmpS.set(pf.groundDust ? sc * 1.18 : sc, pf.groundDust ? sc * 0.48 : sc, 1);
       this.tmpM.compose(pf.pos, this.tmpQ, this.tmpS);
       this.puffsMesh.setMatrixAt(puffCount, this.tmpM);
       this.puffsMesh.setColorAt(puffCount++, pf.color);

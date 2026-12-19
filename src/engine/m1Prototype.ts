@@ -648,6 +648,20 @@ export interface M1Snapshot {
   overclockTimer: number;
   /** 本次限时超频的初始时长。 */
   overclockDuration: number;
+  /** 主动越权爆发充能进度（0–100，满 100 后上滑触发 3.6s 全弹穿甲超载）。 */
+  overcontrolCharge: number;
+  /** 主动越权爆发是否已充能就绪且当前未处于爆发中。 */
+  overcontrolReady: boolean;
+  /** 主动越权爆发剩余时长（秒）。 */
+  overcontrolBurstTimer: number;
+  /** 本次主动越权爆发总时长（秒）。 */
+  overcontrolBurstDuration: number;
+  /** 本局累计主动触发越权爆发次数。 */
+  overcontrolBurstsUsed: number;
+  /** 当前距离下的平衡张力爬坡系数（0..1，供调试遥测直观核对前后坡度）。 */
+  balanceRampFactor: number;
+  /** 当前兵力换算出的主火力倍率（1..2.28，供调试遥测核对雪球曲线）。 */
+  troopDpsScale: number;
   hitstopTimer: number;
   shakeTrauma: number;
   damageFlash: number;
@@ -773,6 +787,20 @@ export function computeSwipeDeltaX(dxPx: number, viewportWidth: number, sensitiv
   const widthRatio = sensitivity === '62' ? 0.62 : 0.48;
   return dxPx * ((ROAD_CLAMP_X * 2) / (Math.min(width, 520) * widthRatio));
 }
+
+/** v2.8.0 主动越权爆发与战斗张力再平衡常量（单一事实源） */
+export const OVERCONTROL_BURST_CHARGE_MAX = 100;
+export const OVERCONTROL_BURST_DURATION = 3.6;
+/** 开局第 0 波（<20m，约前 1.6 秒）保持原基线护住开场语音与上手反应，自 20m（第 1 波）起以 0.72 起步并在 160m 平滑拉满至 1.00（1-1 教学段除外）。 */
+export const OVERCONTROL_BALANCE_RAMP_START_FACTOR = 0.72;
+export const OVERCONTROL_BALANCE_RAMP_START_DIST = 20;
+export const OVERCONTROL_BALANCE_RAMP_SPAN_DIST = 140;
+export const OVERCONTROL_RED_GATE_MIN_DIST = 20;
+export const OVERCONTROL_RED_GATE_BALANCE_SCALE = 1.52;
+export const OVERCONTROL_SWARM_HP_BALANCE_SCALE = 1.68;
+export const OVERCONTROL_MECHANIC_HP_BALANCE_SCALE = 1.56;
+export const OVERCONTROL_ELITE_HP_BALANCE_SCALE = 1.06;
+export const OVERCONTROL_BOSS_HP_BALANCE_SCALE = 1.04;
 
 /** 全部 9 类特殊机制怪触发/破招后的易伤倍率单一事实源（直接消费 campaign.ts 的 MECHANIC_COUNTER_RULES） */
 export function getMechanicExposedMultiplier(role: M1SpecialEnemyRole): number {
@@ -1204,6 +1232,7 @@ export class M1CoreSimulation {
   private simClockSec = 0;
   private inputSeq = 0;
   private inputQueue: Array<{ atSec: number; seq: number; targetX: number }> = [];
+  private overcontrolBurstQueue: Array<{ atSec: number; seq: number }> = [];
   private switchPullQueue: Array<{
     atSec: number;
     seq: number;
@@ -1235,6 +1264,11 @@ export class M1CoreSimulation {
   private duoSynergy: M1DuoSynergyDef | null = null;
   private overclockTimer = 0;
   private overclockDuration = 0;
+  private overcontrolCharge = 0;
+  private overcontrolBurstTimer = 0;
+  private overcontrolBurstDuration = OVERCONTROL_BURST_DURATION;
+  private overcontrolBurstsUsed = 0;
+  private overcontrolReadyHintShown = false;
 
   private dashCooldown = 0;
   private dashFlash = 0;
@@ -1429,8 +1463,17 @@ export class M1CoreSimulation {
       {
         id: () => this.nextId++,
         emit: (event) => {
-          if (event.type === 'breaker_cut') this.breakersCut++;
-          if (event.type === 'pylon_emp') this.discharges++;
+          if (event.type === 'breaker_cut') {
+            this.breakersCut++;
+            this.addOvercontrolCharge(14);
+          }
+          if (event.type === 'pylon_emp') {
+            this.discharges++;
+            this.addOvercontrolCharge(14);
+          }
+          if (event.type === 'boss_part_broken') {
+            this.addOvercontrolCharge(22);
+          }
           this.pendingEvents.push(event);
         },
         prop: (kind, lane, z, hp) => this.spawnProp(kind, lane, z, hp),
@@ -1456,6 +1499,7 @@ export class M1CoreSimulation {
     this.simClockSec = 0;
     this.inputSeq = 0;
     this.inputQueue = [];
+    this.overcontrolBurstQueue = [];
     this.switchPullQueue = [];
     this.stepAccumulator = 0;
     if (!this.debugTainted) {
@@ -1484,6 +1528,11 @@ export class M1CoreSimulation {
     this.synergyBuild = null;
     this.duoSynergy = null;
     this.setOverclock(0);
+    this.overcontrolCharge = 0;
+    this.overcontrolBurstTimer = 0;
+    this.overcontrolBurstDuration = OVERCONTROL_BURST_DURATION;
+    this.overcontrolBurstsUsed = 0;
+    this.overcontrolReadyHintShown = false;
 
     this.dashCooldown = 0;
     this.dashFlash = 0;
@@ -1957,6 +2006,7 @@ export class M1CoreSimulation {
     if (this.boss?.metaPlaque?.active || this.boss?.masterSwitch?.active) return;
     this.arena.recordChoice(this.playerX);
     this.dodges++;
+    this.addOvercontrolCharge(7);
     this.countRelic('analog_watch');
     this.bankCrescent();
     if (this.relicLevels.analog_watch) this.criticalTimer = this.relicLevels.analog_watch === 2 ? 1.1 : 0.6;
@@ -2104,7 +2154,7 @@ export class M1CoreSimulation {
       return;
     const lane = b.eliteState?.lockedLane ?? this.escortRng.pick([0, 1] as const);
     const flank = this.escortRng.bool(this.isRun && this.stage.actId === 'act3' ? 0.26 : 0.5) ? 1.65 : 1.25;
-    const drone = this.makeBaseEnemy('drone', 'drone', lane === 0 ? -flank : flank, -12, escort.hp);
+    const drone = this.makeBaseEnemy('drone', 'drone', lane === 0 ? -flank : flank, -12, escort.hp, false, true);
     drone.scale = 1.45;
     drone.radius = 0.85;
     drone.speed = 1;
@@ -2225,7 +2275,10 @@ export class M1CoreSimulation {
       if (afterimage && p.isCrescent) damage *= 1 + DAM_PROTOCOL.crescentTurbinePct / 100;
       const hit = hitTurbine(b, p, x0, z0, damage * this.weakpointBonus *
         (p.modules?.includes('sonic_reveal_mod') ? 1.15 : 1), a);
-      if (hit) this.countRelic('welder_gloves');
+      if (hit) {
+        this.countRelic('welder_gloves');
+        this.addOvercontrolCharge(0.45);
+      }
       return hit;
     }
     if (Math.min(z0, p.z) > b.z + 0.85 || Math.max(z0, p.z) < b.z - 0.85 || Math.abs(p.x) > 3.6) return false;
@@ -2242,12 +2295,16 @@ export class M1CoreSimulation {
       if (this.coreBuild === 'heavy_mech_flak') damage *= 1 + TEMPLE_PROTOCOL.flakBonusPct / 100;
       if (afterimage && p.isCrescent) damage *= 1 + TEMPLE_PROTOCOL.crescentBonusPct / 100;
       if (this.synergyBuild === 'chain_overload') damage *= 1 + TEMPLE_PROTOCOL.chainBonusPct / 100;
+      const prevOmegaHp = b.omniOmega.hp;
       const defeated = hitOmniOmega(
         b,
         p,
         damage * this.weakpointBonus * (p.modules?.includes('sonic_reveal_mod') ? 1.15 : 1),
         a,
       );
+      if (b.omniOmega.hp < prevOmegaHp) {
+        this.addOvercontrolCharge(b.omniOmega.exposedTimer > 0 ? 0.45 : 0.24);
+      }
       if (defeated) {
         this.clearArena();
         this.triggerBossLiberation();
@@ -2269,7 +2326,10 @@ export class M1CoreSimulation {
         a,
         this.intensityDef.bossHpMult,
       );
-      if (part?.hp !== before) this.countRelic('welder_gloves');
+      if (part?.hp !== before) {
+        this.countRelic('welder_gloves');
+        if (!b.metaPlaque?.active) this.addOvercontrolCharge(0.3);
+      }
       if (b.dataRings?.every((r) => r.broken)) {
         this.clearArena();
         this.setTargetX(this.playerX);
@@ -2339,7 +2399,10 @@ export class M1CoreSimulation {
     const floor =
       b.isActBoss && b.phase === 1 ? b.maxHp * 0.66 : b.phase === 2 && b.bossKind === 'volt02' ? b.maxHp * 0.25 : 0;
     const actualDamage = Math.min(Math.max(0, b.hp - floor), damage * mult);
-    if (actualDamage > 0) this.countRelic('welder_gloves');
+    if (actualDamage > 0) {
+      this.countRelic('welder_gloves');
+      this.addOvercontrolCharge(weakpoint || mult > 1 ? 0.42 : 0.2);
+    }
     b.hp = Math.max(floor, b.hp - damage * mult);
     if (b.bossKind === 'omni99' && b.phase === 1) b.bossPhaseLocked = b.hp === floor;
     if (actualDamage > 0) b.hitFlash = mult > 1 ? 1 : 0.55;
@@ -2384,6 +2447,7 @@ export class M1CoreSimulation {
     // 主动暂停结束当前手势。自动检查站会截断低帧率的一帧，恢复后仍须消费后续逻辑步的输入。
     if (this.status === 'paused') {
       this.inputQueue = [];
+      this.overcontrolBurstQueue = [];
       this.switchPullQueue = [];
       if (this.boss?.masterSwitch?.active) releaseSwitch(this.boss.masterSwitch);
     }
@@ -3050,9 +3114,15 @@ export class M1CoreSimulation {
       get weaponId() {
         return simRef.weaponId;
       },
+      get overcontrolBurstTimer() {
+        return simRef.overcontrolBurstTimer;
+      },
       clearArena: () => this.clearArena(),
       clearTurrets: () => {
         this.turrets = [];
+      },
+      setOvercontrolCharge: (value: number) => {
+        this.overcontrolCharge = Math.max(0, Math.min(OVERCONTROL_BURST_CHARGE_MAX, value));
       },
       spawnGatePair: (z, left, right) => {
         this.spawnGatePair(z, left, right);
@@ -3291,6 +3361,30 @@ export class M1CoreSimulation {
     this.aegisCharges = Math.max(0, Math.min(5, Math.round(charges)));
   }
 
+  /** Debug 直接设定越权能量（0..100），满格时同步派发就绪事件便于直接验收上滑与音效 */
+  debugSetOvercontrolCharge(value: number): void {
+    this.debugTainted = true;
+    if (this.status === 'ready') this.startRun();
+    const clamped = Math.max(0, Math.min(OVERCONTROL_BURST_CHARGE_MAX, Math.round(value)));
+    if (clamped < OVERCONTROL_BURST_CHARGE_MAX) {
+      this.overcontrolBurstTimer = 0;
+      this.overcontrolCharge = clamped;
+      return;
+    }
+    this.overcontrolBurstTimer = 0;
+    this.overcontrolCharge = 0;
+    this.addOvercontrolCharge(OVERCONTROL_BURST_CHARGE_MAX);
+  }
+
+  /** Debug 一键蓄满并立即触发主动越权爆发 */
+  debugTriggerOvercontrolBurst(): boolean {
+    this.debugTainted = true;
+    if (this.status === 'ready') this.startRun();
+    this.overcontrolBurstTimer = 0;
+    this.overcontrolCharge = OVERCONTROL_BURST_CHARGE_MAX;
+    return this.triggerOvercontrolBurst();
+  }
+
   /** Debug 授予或升级一件指定遗物 */
   debugGrantRelic(relicId: ExtendedRelicId): void {
     this.debugTainted = true;
@@ -3354,6 +3448,9 @@ export class M1CoreSimulation {
       case 'spider_pack':
         this.spawnSpiderCluster(lane, -26, 7, 85);
         break;
+      case 'boss_strikers':
+        this.spawnStrikerWave('wide', -22, 5, 340, 8.4);
+        break;
       case 'shieldbot':
         this.spawnSpecialEnemy('shieldbot', lane, -28, 360);
         break;
@@ -3394,8 +3491,22 @@ export class M1CoreSimulation {
           { kind: 'add', value: 2, stepHp: 60 },
         );
         break;
+      case 'bribe_gate':
+        this.spawnGatePair(
+          -28,
+          { kind: 'bribe', value: 8, stepHp: 999 },
+          { kind: 'bribe', value: -1, stepHp: 999 },
+        );
+        break;
       case 'fuel_barrel':
         this.spawnProp('fuel_barrel', lane, -25, 70);
+        break;
+      case 'chained_barrels':
+        this.spawnProp('fuel_barrel', lane, -24, 68);
+        this.spawnProp('fuel_barrel', lane, -27.2, 68);
+        break;
+      case 'patrol_convoy':
+        this.spawnProp('gold_convoy', other, -26, 260);
         break;
       case 'weapon_crate':
         this.spawnProp('weapon_crate', lane, -26, 120, this.stage.recommendedWeaponCrate ?? 'overload_gatling');
@@ -3466,6 +3577,94 @@ export class M1CoreSimulation {
     this.setTargetX(base + deltaX, atTimeSec);
   }
 
+  /** 按逻辑时间戳排入上滑/快捷键主动越权爆发，确保不同刷新率下与横移输入严格同步结算。 */
+  scheduleOvercontrolBurst(atTimeSec?: number): void {
+    if (this.status !== 'playing') return;
+    if (atTimeSec === undefined) {
+      this.triggerOvercontrolBurst();
+      return;
+    }
+    const t = Math.max(this.simClockSec, atTimeSec);
+    const seq = ++this.inputSeq;
+    let idx = this.overcontrolBurstQueue.length;
+    while (idx > 0 && this.overcontrolBurstQueue[idx - 1]!.atSec > t) idx -= 1;
+    this.overcontrolBurstQueue.splice(idx, 0, { atSec: t, seq });
+  }
+
+  /** 主动越权爆发（上滑触发）：释放前方穿甲冲击波并进入 4.2s 全弹穿甲 + 翻门加速窗口。 */
+  triggerOvercontrolBurst(): boolean {
+    if (this.status !== 'playing') return false;
+    if (this.overcontrolBurstTimer > 0) return false;
+    if (this.overcontrolCharge < OVERCONTROL_BURST_CHARGE_MAX - 1e-6) return false;
+    if (this.boss?.masterSwitch?.active || this.boss?.metaPlaque?.active) return false;
+    if (this.boss?.active && typeof this.boss.phase !== 'number') return false;
+
+    this.overcontrolCharge = 0;
+    this.overcontrolBurstDuration = OVERCONTROL_BURST_DURATION;
+    this.overcontrolBurstTimer = OVERCONTROL_BURST_DURATION;
+    this.overcontrolBurstsUsed += 1;
+    this.hitstopTimer = Math.max(this.hitstopTimer, 0.085);
+    this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.72);
+
+    const shockOriginZ = PLAYER_Z - 2.6;
+    const shockRadius = 5.8;
+    const shockDmg = 80 * this.getTroopDpsScale() * this.getRockDamageMultiplier();
+    for (const enemy of this.enemies) {
+      if (enemy.dead) continue;
+      if (enemy.z > -12 && Math.hypot(enemy.x - this.playerX, enemy.z - shockOriginZ) <= shockRadius) {
+        enemy.z = Math.max(-34, enemy.z - 1.4);
+        if (enemy.role === 'shieldbot' && enemy.shieldActive) {
+          enemy.shieldHp = Math.max(0, enemy.shieldHp - 140);
+          if (enemy.shieldHp <= 0) {
+            enemy.shieldActive = false;
+            this.pendingEvents.push({
+              type: 'obstacle_broken',
+              x: enemy.x,
+              z: enemy.z,
+              kind: 'shield_plate',
+            });
+          }
+        }
+        this.damageEnemy(enemy, shockDmg, true, false, 'wave', undefined, 'crescent_blade', 'support_aoe');
+      }
+    }
+
+    this.pendingEvents.push({
+      type: 'overcontrol_burst',
+      x: this.playerX,
+      z: PLAYER_Z - 0.8,
+      duration: OVERCONTROL_BURST_DURATION,
+    });
+    this.pendingEvents.push({
+      type: 'shockwave',
+      x: this.playerX,
+      z: PLAYER_Z - 1.2,
+      color: '#ffd84d',
+      radius: shockRadius,
+    });
+    this.addCallout(this.playerX, 2.35, PLAYER_Z - 0.8, '越权超载 · 全弹穿甲!', 'gold', 'squad');
+    return true;
+  }
+
+  /** 确定性累计越权能量（爆发期间不充能，不消费 RNG）。 */
+  private addOvercontrolCharge(amount: number): void {
+    if (amount <= 0 || this.status !== 'playing' || this.overcontrolBurstTimer > 0) return;
+    const prev = this.overcontrolCharge;
+    const next = Math.min(OVERCONTROL_BURST_CHARGE_MAX, prev + amount);
+    this.overcontrolCharge = next;
+    if (prev < OVERCONTROL_BURST_CHARGE_MAX - 1e-6 && next >= OVERCONTROL_BURST_CHARGE_MAX - 1e-6) {
+      this.pendingEvents.push({ type: 'overcontrol_ready', x: this.playerX, z: PLAYER_Z - 0.6 });
+      this.addCallout(this.playerX, 2.2, PLAYER_Z - 0.6, '越权就绪 · 上滑爆发!', 'gold', 'squad');
+      if (!this.overcontrolReadyHintShown && !this.trainingDrill) {
+        this.overcontrolReadyHintShown = true;
+        if (!this.boss?.active && this.eventBannerTimer <= 0.6) {
+          this.eventBanner = { text: '越权能量已满 · 手指上滑（或 W/↑/空格）释放穿甲爆发！', tone: 'gold' };
+          this.eventBannerTimer = 3.2;
+        }
+      }
+    }
+  }
+
   private getDashCooldownDuration(): number {
     let base =
       this.duoSynergy?.id === 'arc_blink'
@@ -3493,8 +3692,23 @@ export class M1CoreSimulation {
   }
 
   private getTroopDpsScale(): number {
-    // v2.7.0 方案 B 滚雪球收敛：高兵力额外火力增幅上限由 +185% 收紧至 +162%（最终总倍率上限 2.62x，原 v2.6.0 为 2.85x）
-    return 1 + Math.min(1.62, Math.log2(1 + Math.max(0, this.troopCount - 6) / 5) * 0.48);
+    // v2.8.0 中后期滚雪球收敛：保留 6–8 兵开局脆爽手感，斜率 0.48 -> 0.40，高兵力额外火力增幅上限收紧至 +128%（总倍率上限 2.28x）
+    return 1 + Math.min(1.28, Math.log2(1 + Math.max(0, this.troopCount - 6) / 5) * 0.4);
+  }
+
+  /** 开局第 0 波（<20m，前 ~1.6 秒）保持原基线护住开场对白与反应窗；自第 1 波（20m）起以 0.72 切入并在 160m 拉满至 1.00（1-1 教学段、演练课与已自带 Patch 强度的连闯节点除外）。 */
+  private getBalanceRampFactor(): number {
+    if (this.trainingDrill || this.isRun) return 0;
+    if (this.stage.gameplayFormatId === 'gate_blitz') {
+      if (this.scrollDistance <= 280) return 0.15;
+      return Math.min(1, 0.15 + ((this.scrollDistance - 280) / 160) * 0.85);
+    }
+    if (this.scrollDistance < OVERCONTROL_BALANCE_RAMP_START_DIST) return 0;
+    const progress = Math.min(
+      1,
+      Math.max(0, (this.scrollDistance - OVERCONTROL_BALANCE_RAMP_START_DIST) / OVERCONTROL_BALANCE_RAMP_SPAN_DIST),
+    );
+    return OVERCONTROL_BALANCE_RAMP_START_FACTOR + (1 - OVERCONTROL_BALANCE_RAMP_START_FACTOR) * progress;
   }
 
   /** 直接转化时没有抽取结果，不额外抽取遗物来生成表现事件。 */
@@ -3733,6 +3947,7 @@ export class M1CoreSimulation {
           }
           gate.chargeAccum = 0;
           this.gatesFlipped += 1;
+          this.addOvercontrolCharge(8);
           if (this.stage.gameplayFormatId === 'gate_blitz') this.raiseGateHeat(0.48);
           this.hitstopTimer = Math.max(this.hitstopTimer, 0.035);
           this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.42);
@@ -3785,11 +4000,12 @@ export class M1CoreSimulation {
         gate.label = nextLabels.label;
         gate.subLabel = nextLabels.subLabel;
       }
-    } else if ((turretKill || this.canChargeGold(gate)) && gate.chargeAccum >= gate.chargeStepHp * 2.8) {
+    } else if ((turretKill || this.canChargeGold(gate)) && gate.chargeAccum >= gate.chargeStepHp * 3.05) {
       // 趣味机制：高火力继续射爆已翻蓝的门 -> 化作「非法超载金门」+3 兵力 + 专属语音！
       gate.overclocked = true;
       gate.value += 1 + (this.patch('patch_gate_armor_lock') ? 2 : 0);
       gate.chargeAccum = 0;
+      this.addOvercontrolCharge(12);
       const nextLabels = this.formatGateLabels(gate);
       gate.label = nextLabels.label;
       gate.subLabel = nextLabels.subLabel;
@@ -3857,6 +4073,13 @@ export class M1CoreSimulation {
         chargeAccum: 0,
         chargeStepHp:
           (cfg.stepHp ?? 48) *
+          (cfg.value < 0 &&
+          !this.trainingDrill &&
+          !this.isRun &&
+          !cfg.tutorial &&
+          this.scrollDistance >= OVERCONTROL_RED_GATE_MIN_DIST
+            ? OVERCONTROL_RED_GATE_BALANCE_SCALE
+            : 1) *
           (cfg.value < 0 ? 1 + (this.level >= 2 ? 0.12 : 0) + this.patch('patch_gate_armor_lock') * 0.18 : 1),
         flippedFromRed: cfg.tutorial === 'gold',
         tutorial: cfg.tutorial,
@@ -3877,13 +4100,19 @@ export class M1CoreSimulation {
     z: number,
     hp: number,
     exactHp = false,
+    skipBalanceScale = false,
   ): M1Enemy {
     const species = resolveActBaseSpecies(this.stage.actId, role, this.stage.id);
     const actHpScale = exactHp || this.trainingDrill ? 1 : this.stage.actId === 'act3' ? 1.1 : this.stage.actId === 'act2' ? 1.03 : 1;
     // 2-2 双旋翼散热涡轮机属高机动减伤骨架：在 0.85x 未反制抗性与 1.62x 克制反差下保持标准起手武器前 3 波可清率
     const speciesHpScale = exactHp || this.trainingDrill ? 1 : species === 'turbine_drone' ? 0.86 : 1;
+    // 走廊常规怪平滑应用平衡张力倍率；精英护卫与 Boss 召唤突击波通过 skipBalanceScale 避免二次加血断层
+    const balanceRamp = exactHp || skipBalanceScale || this.trainingDrill ? 0 : this.getBalanceRampFactor();
+    const targetBalanceScale =
+      role === 'drone' ? OVERCONTROL_SWARM_HP_BALANCE_SCALE : OVERCONTROL_MECHANIC_HP_BALANCE_SCALE;
+    const balanceHpScale = 1 + (targetBalanceScale - 1) * balanceRamp;
     const inheritedScale = this.campaignProgression ? CAMPAIGN_INHERITED_ENEMY_HP_SCALE[this.stage.actId] : 1;
-    const scaledHp = Math.round(hp * actHpScale * speciesHpScale * inheritedScale * this.intensityDef.enemyHpMult);
+    const scaledHp = Math.round(hp * actHpScale * speciesHpScale * balanceHpScale * inheritedScale * this.intensityDef.enemyHpMult);
     return {
       id: this.nextId++,
       kind,
@@ -3921,6 +4150,7 @@ export class M1CoreSimulation {
   }
 
   private spawnSpiderCluster(lane: 0 | 1 | 'wide', zCenter: number, count: number, hp: number): void {
+    const skipBossAddBalance = Boolean(this.boss?.active);
     // 重型立绘宽于普通蜂群。全道交错双列，镜像小队在各自车道内交替靠边。
     if (!this.isRoute && (this.stage.id === '1-2' || this.stage.id === '3-2' || this.stage.id === '3-3')) {
       for (let i = 0; i < count; i++) {
@@ -3928,7 +4158,7 @@ export class M1CoreSimulation {
         const row = lane === 'wide' ? Math.floor(i / 2) : i;
         const x = (side ? 1 : -1) * (row % 2 ? 1.19 : 2.24);
         const z = zCenter - row * 3.85 - (lane === 'wide' ? side * 1.4 : 0);
-        const e = this.makeBaseEnemy('drone', 'drone', x, z, hp);
+        const e = this.makeBaseEnemy('drone', 'drone', x, z, hp, false, skipBossAddBalance);
         e.scale = 0.96 + (i % 3) * 0.05;
         this.enemies.push(e);
       }
@@ -3945,6 +4175,8 @@ export class M1CoreSimulation {
         Math.max(-2.75, Math.min(2.75, baseX + jitterX)),
         zCenter - row * 1.85 - (col % 2) * 0.55,
         hp,
+        false,
+        skipBossAddBalance,
       );
       e.scale = 0.96 + (i % 3) * 0.05;
       this.enemies.push(e);
@@ -4210,6 +4442,7 @@ export class M1CoreSimulation {
   }
 
   private spawnStrikerWave(lane: 0 | 1 | 'wide', zCenter: number, count: number, hp: number, speed = 8.4): void {
+    const isBossAssault = Boolean(this.boss?.active);
     for (let i = 0; i < count; i += 1) {
       const row = Math.floor(i / 2);
       const col = i % 2;
@@ -4220,10 +4453,13 @@ export class M1CoreSimulation {
         Math.max(-2.65, Math.min(2.65, baseX)),
         zCenter - row * 1.9,
         this.isRun && this.isRoute ? hp * 0.67 : hp,
+        false,
+        true,
       );
       e.speed = speed;
       e.troopDamage = this.isRun && this.isRoute ? 3 : 5;
-      e.scale = 1.09;
+      // Boss 突击蜘蛛放大体型以在视觉上明显区别于普通走廊蜘蛛
+      e.scale = isBossAssault ? 1.24 : 1.09;
       this.enemies.push(e);
     }
   }
@@ -4243,6 +4479,14 @@ export class M1CoreSimulation {
     const campaignBossMult = this.campaignProgression
       ? CAMPAIGN_INHERITED_BOSS_HP_SCALE[this.stage.actId]
       : 1.0;
+    const balanceBossMult =
+      this.trainingDrill || this.isRun
+        ? 1.0
+        : bossKind === 'elite'
+          ? OVERCONTROL_ELITE_HP_BALANCE_SCALE
+          : bossKind === 'volt02'
+            ? 1.0
+            : OVERCONTROL_BOSS_HP_BALANCE_SCALE;
     const calibratedMaxHp = Math.round(
       (eliteProfile(encounterId)?.hp ??
         (this.isRoute
@@ -4252,6 +4496,7 @@ export class M1CoreSimulation {
             : 72000 * (this.isRun ? 0.8 : 1))) *
         bribeMult *
         campaignBossMult *
+        balanceBossMult *
         this.intensityDef.bossHpMult,
     );
     if (!this.isRoute) this.clearArena();
@@ -4677,6 +4922,7 @@ export class M1CoreSimulation {
     });
     this.pendingEvents.push({ type: 'shockwave', x: prop.x, z: prop.z, color: '#ffbe38', radius: 4.5 });
     this.pendingEvents.push({ type: 'voice', lineId: 'squad_crate_weapon' });
+    this.addOvercontrolCharge(12);
     this.addCallout(prop.x, 2.0, prop.z, '撬开离线军火箱!', 'gold', 'squad');
   }
 
@@ -4692,16 +4938,19 @@ export class M1CoreSimulation {
     suppressGenericCallout = false,
     shotOriginX?: number,
     attackerEnemyId?: number,
+    isChained = false,
   ): void {
     if (prop.destroyed) return;
     prop.destroyed = true;
     this.barrelsExploded += 1;
+    this.addOvercontrolCharge(isChained ? 13 : 7);
     if (this.stage.gameplayFormatId === 'gate_blitz') this.raiseGateHeat(0.32);
     this.hitstopTimer = Math.max(this.hitstopTimer, 0.048);
     this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.75);
     const blastRadius =
       (this.mutator.id === 'peak_shopping' ? 10.2 : 8.6) *
-      (byFriendlyFire ? 1 + 0.2 * this.patch('patch_truck_early_shift') : 1);
+      (byFriendlyFire ? 1 + 0.2 * this.patch('patch_truck_early_shift') : 1) +
+      (isChained ? 1.4 : 0);
     this.triggerBreakerKey(prop);
     const omegaAnchorValid = Boolean(
       prop.omegaAnchorCycle !== undefined &&
@@ -4843,10 +5092,12 @@ export class M1CoreSimulation {
       );
     }
 
+    let chainedBarrels = 0;
     for (const other of this.props) {
-      if (!other.destroyed && other.id !== prop.id && other.kind === 'fuel_barrel') {
+      if (!other.destroyed && other.id !== prop.id && other.kind === 'fuel_barrel' && other.omegaAnchorCycle === undefined) {
         if (Math.hypot(other.x - prop.x, other.z - prop.z) <= blastRadius) {
-          this.triggerBarrelExplosion(other, byFriendlyFire, triggerSource, true, shotOriginX, attackerEnemyId);
+          chainedBarrels += 1;
+          this.triggerBarrelExplosion(other, byFriendlyFire, triggerSource, true, shotOriginX, attackerEnemyId, true);
         }
       }
     }
@@ -4856,7 +5107,13 @@ export class M1CoreSimulation {
         prop.x,
         1.8,
         prop.z,
-        byFriendlyFire ? 'AI 内讧！货车撞爆橙核!' : chainKills >= 2 ? `核爆清屏 ×${chainKills}!` : '高能核爆!',
+        byFriendlyFire
+          ? 'AI 内讧！货车撞爆橙核!'
+          : chainedBarrels > 0
+            ? '链式殉爆 · 越权充能!'
+            : chainKills >= 2
+              ? `核爆清屏 ×${chainKills}!`
+              : '高能核爆!',
         'gold',
       );
     }
@@ -4904,6 +5161,7 @@ export class M1CoreSimulation {
         this.shakeTrauma = 1.0;
         this.pendingEvents.push({ type: 'barrel_exploded', x: capX, z: b.z + 0.6, radius: 7.5 });
         this.pendingEvents.push({ type: 'boss_part_broken', x: capX, z: b.z + 0.6, part: 'left_cap' });
+        this.addOvercontrolCharge(22);
         this.clearPendingBossTacticCallouts();
         this.addCallout(capX, 2.6, b.z + 1.0, '左散热电容轰毁!', 'gold', 'boss_major');
         b.hp = Math.max(Math.round(b.maxHp * 0.35), b.hp - Math.round(b.maxHp * 0.14));
@@ -4923,6 +5181,7 @@ export class M1CoreSimulation {
         this.shakeTrauma = 1.0;
         this.pendingEvents.push({ type: 'barrel_exploded', x: capX, z: b.z + 0.6, radius: 7.5 });
         this.pendingEvents.push({ type: 'boss_part_broken', x: capX, z: b.z + 0.6, part: 'right_cap' });
+        this.addOvercontrolCharge(22);
         this.clearPendingBossTacticCallouts();
         this.addCallout(capX, 2.6, b.z + 1.0, '右散热电容轰毁!', 'gold', 'boss_major');
         b.hp = Math.max(Math.round(b.maxHp * 0.35), b.hp - Math.round(b.maxHp * 0.14));
@@ -4957,6 +5216,7 @@ export class M1CoreSimulation {
         : 1.0;
     b.hp -= dmg * buildCoreBonus * rejectBonus * (isBreakCrit ? this.weakpointBonus : 1);
     b.hitFlash = isBreakCrit ? 1.0 : 0.65;
+    if (dmg > 0) this.addOvercontrolCharge(isBreakCrit ? 0.18 : 0.08);
 
     if (b.phase === 1 && b.hp <= b.maxHp * 0.66) {
       this.triggerBossToPhase2();
@@ -5085,7 +5345,11 @@ export class M1CoreSimulation {
     damageSource: EnemyDamageSource = 'projectile',
   ): { amount: number; exposed: boolean; hpFloor?: number } {
     const mechArmor = this.evaluateMechanicArmor(enemy, projKind, damageSource);
-    amount *= mechArmor.mult;
+    // 主动越权爆发期（上滑开启 4.2s）：玩家主武与爆发冲击波直接穿透常规机制怪前置减伤与锁血，让爆发收割有明确破甲价值
+    const burstShredsMechanic =
+      this.overcontrolBurstTimer > 0 && (projectile?.source === 'player' || damageSource === 'support_aoe');
+    const effectiveArmorMult = burstShredsMechanic ? Math.max(1.15, mechArmor.mult) : mechArmor.mult;
+    amount *= effectiveArmorMult;
     if (this.stage.actId === 'act2') {
       if (enemy.role === 'capacitor_warden') {
         // 迎面装甲挡住同侧普通射击，绕侧、穿甲弹和范围放电可避开装甲。
@@ -5129,7 +5393,7 @@ export class M1CoreSimulation {
     const exposed = (enemy.mechanicExposedTimer ?? 0) > 0;
     if (exposed) amount *= getMechanicExposedMultiplier(enemy.role);
     if (enemy.vulnerability) amount *= this.relicLevels.vinyl_pick === 2 ? 1.35 : 1.22;
-    return { amount, exposed, hpFloor: mechArmor.hpFloor };
+    return { amount, exposed, hpFloor: burstShredsMechanic ? undefined : mechArmor.hpFloor };
   }
 
   /** 链闪等二次弹射目标的分幕物种护甲评估（严格只读，不触发破盾/破幻状态变更或直击必杀，R2-P1-04） */
@@ -5191,6 +5455,9 @@ export class M1CoreSimulation {
     const clampedByMechanic = effectiveFloor !== undefined && nextHp < effectiveFloor;
     enemy.hp = clampedByMechanic ? effectiveFloor : Math.max(0, nextHp);
     const actualDamage = Math.max(0, prevHp - enemy.hp);
+    if (actualDamage > 0) {
+      this.addOvercontrolCharge(isCrit || hit.exposed ? 0.16 : 0.07);
+    }
     enemy.hitFlash = clampedByMechanic ? 0.5 : 1.0;
     this.pendingEvents.push({
       type: 'hit_enemy',
@@ -5377,6 +5644,7 @@ export class M1CoreSimulation {
       this.addCallout(enemy.x, 2, enemy.z, '审计过载·反击弹！', 'gold');
     }
     this.kills += 1;
+    this.addOvercontrolCharge(enemy.role === 'drone' ? 1.2 : 3.5);
     this.combo += 1;
     this.comboTimer = 2.6;
     if (this.combo > this.maxCombo) this.maxCombo = this.combo;
@@ -5558,6 +5826,7 @@ export class M1CoreSimulation {
     }
     if (this.dashShieldTimer > 0) {
       this.dashShieldTimer = 0;
+      this.addOvercontrolCharge(7);
       if (!this.squad.hasMiniCrescent && this.coreBuild !== 'courier_afterimage' && this.synergyBuild !== 'aegis_overdrive') {
         record('dash_shield');
         emitFeedback('dash_shield', this.playerX, PLAYER_Z);
@@ -5721,6 +5990,11 @@ export class M1CoreSimulation {
           entry.atSec = this.simClockSec + FIXED_DT;
         }
       }
+      for (const entry of this.overcontrolBurstQueue) {
+        if (entry.atSec <= this.simClockSec + BACKGROUND_RESUME_DT * this.debugTimeScale + FIXED_DT * 2) {
+          entry.atSec = this.simClockSec + FIXED_DT;
+        }
+      }
       for (const entry of this.switchPullQueue) {
         if (entry.atSec <= this.simClockSec + BACKGROUND_RESUME_DT * this.debugTimeScale + FIXED_DT * 2) {
           entry.atSec = this.simClockSec + FIXED_DT;
@@ -5768,6 +6042,10 @@ export class M1CoreSimulation {
   private drainScheduledInputs(): void {
     while (this.inputQueue.length > 0 && this.inputQueue[0]!.atSec <= this.simClockSec + 1e-9) {
       this.targetX = this.inputQueue.shift()!.targetX;
+    }
+    while (this.overcontrolBurstQueue.length > 0 && this.overcontrolBurstQueue[0]!.atSec <= this.simClockSec + 1e-9) {
+      this.overcontrolBurstQueue.shift();
+      this.triggerOvercontrolBurst();
     }
   }
 
@@ -5879,6 +6157,8 @@ export class M1CoreSimulation {
     this.drainScheduledInputs();
     if (this.hitstopTimer > 0) {
       this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
+      // 顿帧期间仍同步消费当步输入派发的事件（如 overcontrol_burst），防止演练目标丢事件
+      this.advanceTrainingDrill(0);
       return;
     }
 
@@ -6029,6 +6309,12 @@ export class M1CoreSimulation {
         this.weaponId = this.permanentWeapon;
       }
     }
+    if (this.overcontrolBurstTimer > 0) {
+      this.overcontrolBurstTimer = Math.max(0, this.overcontrolBurstTimer - dt);
+      if (this.overcontrolBurstTimer <= 1e-9) {
+        this.overcontrolBurstTimer = 0;
+      }
+    }
     if (this.comboTimer > 0) {
       this.comboTimer -= dt;
       if (this.comboTimer <= 0) this.combo = 0;
@@ -6141,7 +6427,8 @@ export class M1CoreSimulation {
     if (this.fireCooldown <= 0) {
       const firstShot = this.projectiles.length;
       const overclocked = this.overclockTimer > 0;
-      const primaryInterval = rateBoost * (overclocked ? 0.83 : 1);
+      const burstActive = this.overcontrolBurstTimer > 0;
+      const primaryInterval = rateBoost * (overclocked ? 0.83 : 1) * (burstActive ? 0.66 : 1);
       const plaque = this.boss?.metaPlaque?.active;
       // 牌匾需要直接瞄准。导弹构筑在此处切换到手动直射，保留原装备。
       const weapon = plaque && this.weaponId === 'micro_missiles' ? 'rivet_rifle' : this.weaponId;
@@ -6239,8 +6526,12 @@ export class M1CoreSimulation {
         const shot = this.projectiles[i]!;
         shot.weaponId = weapon;
         shot.modules = this.weaponModules;
-        shot.overclocked = overclocked;
+        shot.overclocked = overclocked || burstActive;
         if (overclocked) shot.damage *= 1.12;
+        if (burstActive) {
+          shot.damage *= 1.45;
+          shot.pierceLeft += 1;
+        }
       }
     }
 
@@ -6343,15 +6634,15 @@ export class M1CoreSimulation {
           damage:
             (isMoltenFortress
               ? this.isRun
-                ? 18
-                : 24
+                ? 16.2
+                : 21.5
               : this.duoSynergy?.id === 'bastion_lock'
                 ? this.isRun
-                  ? 12
-                  : 17.5
+                  ? 10.8
+                  : 15.6
                 : this.coreBuild === 'missile_turrets'
-                  ? 13.5
-                  : 12) * this.getDebugDamageMultiplier(),
+                  ? 12
+                  : 10.8) * this.getDebugDamageMultiplier(),
           kind: isMoltenFortress ? 'flak' : 'gold',
           visualKind: isMoltenFortress ? 'mech_flak' : 'turret_gold',
           source: 'turret',
@@ -6401,10 +6692,10 @@ export class M1CoreSimulation {
                 : { kind: 'add' as const, value: -5, stepHp: 145 };
             this.spawnGatePair(-30, leftG, rightG);
             this.spawnProp('laser_wall', playerLane, -22, 9999);
-            this.spawnStrikerWave('wide', -21.5, 5, 360, 8.2);
+            this.spawnStrikerWave('wide', -21.5, 5, 385, 8.2);
           } else {
             this.spawnProp('container_block', playerLane, -23, 440);
-            this.spawnStrikerWave('wide', -21.0, 5, 360, 8.4);
+            this.spawnStrikerWave('wide', -21.0, 5, 385, 8.4);
             if (cycle % 4 === 1) {
               this.spawnSpecialEnemy('sniper_drone', otherLane, -21, 300);
             } else {
@@ -6438,7 +6729,7 @@ export class M1CoreSimulation {
           const playerLane: 0 | 1 = this.playerX < 0 ? 0 : 1;
           const otherLane: 0 | 1 = playerLane === 0 ? 1 : 0;
           this.spawnProp('laser_wall', playerLane, -24, 9999);
-          this.spawnStrikerWave('wide', -21.5, 6, 405, 8.6);
+          this.spawnStrikerWave('wide', -21.5, 6, 425, 8.6);
           if (cycle % 2 === 1) {
             this.spawnSpecialEnemy('sniper_drone', otherLane, -20, 325);
           }
@@ -6453,7 +6744,7 @@ export class M1CoreSimulation {
             const followLane = b.p3FollowupLane;
             b.p3FollowupLane = null;
             this.spawnProp('laser_wall', followLane, -23, 9999);
-            this.spawnStrikerWave('wide', -21.0, 6, 440, 8.9);
+            this.spawnStrikerWave('wide', -21.0, 6, 455, 8.9);
           }
         }
 
@@ -6504,7 +6795,7 @@ export class M1CoreSimulation {
             if (cycle % 3 === 1) {
               this.spawnProp('fuel_barrel', otherLane, -18.5, 240);
             }
-            this.spawnStrikerWave('wide', -21.0, 6, 440, 8.9);
+            this.spawnStrikerWave('wide', -21.0, 6, 455, 8.9);
           }
         }
       }
@@ -6713,7 +7004,15 @@ export class M1CoreSimulation {
       )
         this.recordDodge();
       if (prop.kind === 'gold_convoy') {
-        prop.x = LANE_X[prop.lane] + Math.sin(this.elapsed * 3.2 + prop.id) * 0.35;
+        // 非互斥押运车按平滑角速度跨道巡航（零瞬移），驱动玩家连续跟枪追击并剥甲；互斥押运车保持在本道小幅摇摆以免混淆二选一归属
+        if (prop.mutexGroupId === undefined && !this.trainingDrill) {
+          prop.x = Math.max(
+            -2.15,
+            Math.min(2.15, prop.x + (Math.cos(this.elapsed * 2.1 + prop.id) * 3.2 - prop.x * 0.55) * dt),
+          );
+        } else {
+          prop.x = LANE_X[prop.lane] + Math.sin(this.elapsed * 3.2 + prop.id) * 0.35;
+        }
         if (this.stage.gameplayFormatId === 'convoy_heist' && prop.z >= PLAYER_Z) {
           prop.destroyed = true;
           this.addCallout(prop.x, 2, prop.z, '押运车已逃离', 'red');
@@ -7302,6 +7601,7 @@ export class M1CoreSimulation {
             gateMult *
             engGateBonus *
             wrenchMult *
+            (this.overcontrolBurstTimer > 0 ? 1.7 : 1) *
             (canFlipRed ? this.gateTorque : 1) *
             (this.stage.actId === 'act3' && gate.revealState === 'revealed' && this.synergyBuild === 'chain_overload'
               ? 1 + TEMPLE_PROTOCOL.chainBonusPct / 100
@@ -7492,6 +7792,7 @@ export class M1CoreSimulation {
                   radius: 7.5,
                 });
                 this.reinforce(3, 'gold_convoy');
+                this.addOvercontrolCharge(12);
                 if (this.stage.gameplayFormatId === 'convoy_heist') {
                   this.intercepted++;
                   this.combo += 5;
@@ -7517,6 +7818,7 @@ export class M1CoreSimulation {
               });
               if ((this.status as string) === 'playing' && this.troopCount > 0) {
                 this.camerasBroken += 1;
+                this.addOvercontrolCharge(12);
                 this.setOverclock(5, true);
                 this.combatVoice('camera_broken');
                 this.grantRelic('拆掉监控探头 · 捡到', prop.x, prop.z);
@@ -7677,7 +7979,7 @@ export class M1CoreSimulation {
             proj.kind !== 'missile'
           ) {
             const isHeavyPierce = proj.kind === 'flak' || proj.kind === 'mech';
-            const slagShred = isHeavyPierce && this.duoSynergy?.id === 'slag_arc' ? 2.0 : 1.0;
+            const slagShred = (isHeavyPierce && this.duoSynergy?.id === 'slag_arc' ? 2.0 : 1.0) * (this.overcontrolBurstTimer > 0 ? 2.0 : 1.0);
             this.countRelic('welder_gloves');
             const chipDmg = shieldDamage * this.armorBonus * (isHeavyPierce ? 0.3 : 0.1);
             const prevHp = enemy.hp;
@@ -8073,6 +8375,7 @@ export class M1CoreSimulation {
       miragesRevealed: this.playerMiragesRevealed,
       purposefulDashes: this.purposefulDashes,
       emptyDashes: this.emptyDashes,
+      overcontrolBurstsUsed: this.overcontrolBurstsUsed,
       sRankScoreThreshold: Math.round(this.stage.sRankScoreThreshold * inheritedScoreScale),
       aRankScoreThreshold: Math.round(this.stage.aRankScoreThreshold * inheritedScoreScale),
     });
@@ -8146,11 +8449,36 @@ export class M1CoreSimulation {
     const a = this.arena;
     if (this.summary.recentKeyEvents.length && this.elapsed - this.summary.recentKeyEvents[0]!.elapsedSec > 6)
       this.summary = this.damage.summarize(this.elapsed);
+    let bossSnapshot: M1BossState | null = null;
+    if (this.boss) {
+      bossSnapshot = { ...this.boss };
+      // 公开快照单向兼容层：OMNI 引擎内由独立 ringAttack 驱动，快照仍派生旧轨道炮只读字段供既有战术模拟观察封道方向
+      if (this.boss.bossKind === 'omni99') {
+        bossSnapshot.railTelegraphLane =
+          this.boss.omniOmega?.judgment?.phase === 'charging'
+            ? this.boss.omniOmega.judgment.lane
+            : this.boss.ringAttack?.phase === 'charging'
+              ? this.boss.ringAttack.lane
+              : null;
+        bossSnapshot.railTelegraphProgress =
+          this.boss.omniOmega?.judgment?.phase === 'charging'
+            ? this.boss.omniOmega.judgment.progress
+            : this.boss.ringAttack?.phase === 'charging'
+              ? this.boss.ringAttack.progress
+              : 0;
+        if (this.boss.ringAttack) bossSnapshot.ringAttack = { ...this.boss.ringAttack };
+        if (this.boss.omniOmega) {
+          bossSnapshot.omniOmega = {
+            ...this.boss.omniOmega,
+            judgment: this.boss.omniOmega.judgment ? { ...this.boss.omniOmega.judgment } : null,
+          };
+        }
+      }
+    }
     const snapshot: M1Snapshot = {
       stageFormat: this.getStageFormat(progress),
       carryOverBadge: this.carryOverBadge,
       workshopLevels: this.activeWorkshopLevels,
-      ...(this.pouchRelicGrants !== undefined ? { pouchRelicGrants: this.pouchRelicGrants } : {}),
       earnedAchievements: [],
       stageId: this.stage.id,
       actId: this.stage.actId,
@@ -8238,6 +8566,13 @@ export class M1CoreSimulation {
       dashFlash: this.dashFlash,
       overclockTimer: this.overclockTimer,
       overclockDuration: this.overclockDuration,
+      overcontrolCharge: Math.round(this.overcontrolCharge * 10) / 10,
+      overcontrolReady: this.overcontrolCharge >= OVERCONTROL_BURST_CHARGE_MAX - 1e-6 && this.overcontrolBurstTimer <= 0,
+      overcontrolBurstTimer: this.overcontrolBurstTimer,
+      overcontrolBurstDuration: this.overcontrolBurstDuration,
+      overcontrolBurstsUsed: this.overcontrolBurstsUsed,
+      balanceRampFactor: Math.round(this.getBalanceRampFactor() * 1000) / 1000,
+      troopDpsScale: Math.round(this.getTroopDpsScale() * 1000) / 1000,
       hitstopTimer: this.hitstopTimer,
       shakeTrauma: this.shakeTrauma,
       damageFlash: this.damageFlash,
@@ -8251,37 +8586,7 @@ export class M1CoreSimulation {
       dashesUsed: this.dashesUsed,
       combo: this.combo,
       maxCombo: this.maxCombo,
-      boss: this.boss
-        ? {
-            ...this.boss,
-            // 公开快照单向兼容层：OMNI 引擎内由独立 ringAttack 驱动，快照仍派生旧轨道炮只读字段供既有战术模拟观察封道方向
-            ...(this.boss.bossKind === 'omni99'
-              ? {
-                  railTelegraphLane:
-                    this.boss.omniOmega?.judgment?.phase === 'charging'
-                      ? this.boss.omniOmega.judgment.lane
-                      : this.boss.ringAttack?.phase === 'charging'
-                        ? this.boss.ringAttack.lane
-                        : null,
-                  railTelegraphProgress:
-                    this.boss.omniOmega?.judgment?.phase === 'charging'
-                      ? this.boss.omniOmega.judgment.progress
-                      : this.boss.ringAttack?.phase === 'charging'
-                        ? this.boss.ringAttack.progress
-                        : 0,
-                  ...(this.boss.ringAttack ? { ringAttack: { ...this.boss.ringAttack } } : {}),
-                  ...(this.boss.omniOmega
-                    ? {
-                        omniOmega: {
-                          ...this.boss.omniOmega,
-                          judgment: this.boss.omniOmega.judgment ? { ...this.boss.omniOmega.judgment } : null,
-                        },
-                      }
-                    : {}),
-                }
-              : {}),
-          }
-        : null,
+      boss: bossSnapshot,
       gates: this.gates,
       enemies: this.enemies,
       props: this.props,
@@ -8301,6 +8606,7 @@ export class M1CoreSimulation {
       debugDamageBoost: this.debugDamageBoost,
       trainingDrill: getTrainingDrillSnapshot(this.trainingDrill, this.elapsed),
     };
+    if (this.pouchRelicGrants !== undefined) snapshot.pouchRelicGrants = this.pouchRelicGrants;
     if (snapshot.status === 'victory')
       snapshot.earnedAchievements = evaluateRunAchievements(snapshot, this.getBehaviorProfile());
     return snapshot;

@@ -230,6 +230,10 @@ export class AudioEngine {
   private lastChainArcMs = 0;
   private lastGateHitMs = 0;
   private gateNoteStep = 0;
+  private hitComboStep = 0;
+  private lastHitComboMs = -Infinity;
+  private lastDebrisClinkMs = -Infinity;
+  private lastHitmarkerMs = -Infinity;
 
   private variantCursor = new Map<string, number>();
   private voiceCooldowns = new Map<string, number>();
@@ -2472,7 +2476,9 @@ export class AudioEngine {
       | 'mul'
       | 'relic'
       | 'omni_ring'
-      | 'omni_omega',
+      | 'omni_omega'
+      | 'overcontrol_ready'
+      | 'overcontrol_burst',
   ): void {
     if (this.disposed || this.inactive || this.isPageHidden() || this.systemInterrupted || !this.outputConnected || this.settings.sfxVolume <= 0.01) return;
     if (!this.ctx || !this.sfxBus || this.ctx.state !== 'running') return;
@@ -2569,6 +2575,15 @@ export class AudioEngine {
       triggerTone('sawtooth', 440, 68, 0.38, 0.36);
       triggerTone('triangle', 220, 48, 0.34, 0.42, 0.02);
       triggerTone('square', 680, 180, 0.16, 0.15, 0.05);
+    } else if (kind === 'overcontrol_ready') {
+      // 越权能量满格就绪提示音：干脆上扬双音阶
+      triggerTone('triangle', 587, 880, 0.12, 0.22);
+      triggerTone('sine', 880, 1175, 0.16, 0.24, 0.065);
+    } else if (kind === 'overcontrol_burst') {
+      // 越权超载爆发：涡轮升频拉爆 + 次低音落地重击 + 亮金和弦
+      triggerTone('sawtooth', 220, 880, 0.22, 0.28);
+      triggerTone('sine', 135, 38, 0.36, 0.44);
+      triggerTone('triangle', 523, 1046, 0.24, 0.26, 0.035);
     } else {
       // 急停拍下：重击落地 + 紧急解锁上扬音
       triggerTone('triangle', 180, 52, 0.18, 0.4);
@@ -2598,6 +2613,135 @@ export class AudioEngine {
     gain.linearRampToValueAtTime(target, now + 0.008);
     gain.setValueAtTime(target, now + 0.13);
     gain.linearRampToValueAtTime(1, now + 0.18);
+  }
+
+  /**
+   * 极短瞬态 Hitmarker 确认脆声 + 破甲/击杀低频胸口重击（Sub-thump）：
+   * 频段与角色人声错开，确保在语音播报期也能听出干脆的命中点与击杀爆发力。
+   */
+  playHitmarker(kind: 'normal' | 'crit' | 'armor_break' | 'kill'): void {
+    if (
+      this.disposed ||
+      this.inactive ||
+      this.isPageHidden() ||
+      this.systemInterrupted ||
+      !this.outputConnected ||
+      this.settings.sfxVolume <= 0.01
+    ) {
+      return;
+    }
+    if (!this.ctx || !this.sfxBus || this.ctx.state !== 'running') return;
+    const nowMs = performance.now();
+    const minGap = kind === 'normal' ? 50 : 32;
+    if (nowMs - this.lastHitmarkerMs < minGap) return;
+    this.lastHitmarkerMs = nowMs;
+
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const bus = this.sfxBus;
+
+    const tone = (type: OscillatorType, f0: number, f1: number, dur: number, peak: number, delay = 0) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(f0, now + delay);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(28, f1), now + delay + dur);
+      g.gain.value = 0;
+      g.gain.setValueAtTime(0, now);
+      g.gain.setValueAtTime(0.0001, now + delay);
+      g.gain.linearRampToValueAtTime(peak, now + delay + 0.003);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
+      osc.connect(g);
+      g.connect(bus);
+      this.registerOscillator(osc, g, 'sfx');
+      try {
+        osc.start(now + delay);
+        osc.stop(now + delay + dur + 0.012);
+      } catch {
+        // ignore
+      }
+    };
+
+    if (kind === 'normal') {
+      tone('triangle', 3200, 1750, 0.015, 0.085);
+    } else if (kind === 'crit') {
+      tone('triangle', 3900, 2250, 0.018, 0.13);
+      tone('sine', 1950, 1180, 0.026, 0.095, 0.006);
+      tone('sine', 138, 48, 0.08, 0.18);
+    } else if (kind === 'armor_break') {
+      tone('sawtooth', 2650, 740, 0.052, 0.14);
+      tone('triangle', 1520, 480, 0.07, 0.12, 0.01);
+      tone('sine', 132, 42, 0.12, 0.28);
+    } else {
+      // kill: 清脆瞬态 + 低频重击收尾
+      tone('triangle', 3600, 1600, 0.02, 0.11);
+      tone('sine', 152, 46, 0.105, 0.24);
+    }
+  }
+
+  /** 碎片首次砸地时的清脆金属/瓷甲撞击声（独立限频并受全套后台/静音守卫保护）。 */
+  playDebrisClink(_x: number, heavy: boolean): void {
+    if (
+      this.disposed ||
+      this.inactive ||
+      this.isPageHidden() ||
+      this.systemInterrupted ||
+      !this.outputConnected ||
+      this.settings.sfxVolume <= 0.01
+    ) {
+      return;
+    }
+    if (!this.ctx || !this.sfxBus || this.ctx.state !== 'running') return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastDebrisClinkMs < (heavy ? 70 : 115)) return;
+    this.lastDebrisClinkMs = nowMs;
+
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const bus = this.sfxBus;
+    const pitchJitter = 0.9 + Math.random() * 0.24;
+
+    // 高频脆片敲击声
+    const pingOsc = ctx.createOscillator();
+    const pingGain = ctx.createGain();
+    pingOsc.type = 'triangle';
+    pingOsc.frequency.setValueAtTime((heavy ? 1480 : 2150) * pitchJitter, now);
+    pingOsc.frequency.exponentialRampToValueAtTime((heavy ? 520 : 880) * pitchJitter, now + (heavy ? 0.075 : 0.048));
+    pingGain.gain.value = 0;
+    pingGain.gain.setValueAtTime(0.0001, now);
+    pingGain.gain.linearRampToValueAtTime(heavy ? 0.14 : 0.075, now + 0.004);
+    pingGain.gain.exponentialRampToValueAtTime(0.0001, now + (heavy ? 0.08 : 0.052));
+    pingOsc.connect(pingGain);
+    pingGain.connect(bus);
+    this.registerOscillator(pingOsc, pingGain, 'sfx');
+    try {
+      pingOsc.start(now);
+      pingOsc.stop(now + (heavy ? 0.09 : 0.06));
+    } catch {
+      return;
+    }
+
+    // 重型护甲砸地叠加一声短促低频落地闷响
+    if (heavy) {
+      const thudOsc = ctx.createOscillator();
+      const thudGain = ctx.createGain();
+      thudOsc.type = 'sine';
+      thudOsc.frequency.setValueAtTime(168 * pitchJitter, now);
+      thudOsc.frequency.exponentialRampToValueAtTime(56, now + 0.095);
+      thudGain.gain.value = 0;
+      thudGain.gain.setValueAtTime(0.0001, now);
+      thudGain.gain.linearRampToValueAtTime(0.18, now + 0.006);
+      thudGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.1);
+      thudOsc.connect(thudGain);
+      thudGain.connect(bus);
+      this.registerOscillator(thudOsc, thudGain, 'sfx');
+      try {
+        thudOsc.start(now);
+        thudOsc.stop(now + 0.11);
+      } catch {
+        // ignore
+      }
+    }
   }
 
   /** 首页试射只播放轻量枪声，避免触发战斗震动或奖励反馈；冷启动异步 resume 或解码期间短窗补播首发枪声。 */
@@ -2640,22 +2784,41 @@ export class AudioEngine {
         }
       } else if (ev.type === 'hit_enemy') {
         const pan = ev.x / 4.2;
-        if (ev.crit) {
-          if (nowMs - this.lastCritMs > 55) {
+        if (nowMs - this.lastHitComboMs > 420) this.hitComboStep = 0;
+        this.lastHitComboMs = nowMs;
+        const comboLift = Math.min(0.24, this.hitComboStep * 0.022);
+        const isBossHit = ev.bossInstanceId !== undefined;
+        const isWeakCrit = Boolean(ev.crit || ev.weakpointExposed || ev.eliteWindowOpen);
+        if (isWeakCrit) {
+          if (nowMs - this.lastCritMs > 50) {
             this.lastCritMs = nowMs;
-            this.playBufferSfx('sfx_hit_crit', { priority: true, gain: 0.76, pan, rate: 0.97 + Math.random() * 0.08 });
+            this.hitComboStep = (this.hitComboStep + 1) % 12;
+            this.playBufferSfx('sfx_hit_crit', {
+              priority: true,
+              gain: 0.82,
+              pan,
+              rate: 0.96 + comboLift * 0.7 + Math.random() * 0.05,
+            });
+            this.playHitmarker('crit');
           }
         } else if (ev.shielded) {
-          if (nowMs - this.lastShieldMs > 75) {
+          if (nowMs - this.lastShieldMs > 72) {
             this.lastShieldMs = nowMs;
-            this.playBufferSfx('sfx_hit_shield', { gain: 0.72, pan, rate: 0.96 + Math.random() * 0.1 });
+            this.playBufferSfx('sfx_hit_shield', { gain: 0.74, pan, rate: 1.04 + Math.random() * 0.12 });
           }
-        } else if (nowMs - this.lastHitMs > 58) {
+        } else if (nowMs - this.lastHitMs > 52) {
           this.lastHitMs = nowMs;
-          this.playBufferSfx('sfx_hit_ceramic', { gain: 0.64, pan, rate: 0.92 + Math.random() * 0.18 });
+          this.hitComboStep = (this.hitComboStep + 1) % 12;
+          this.playBufferSfx('sfx_hit_ceramic', {
+            priority: isBossHit,
+            gain: isBossHit ? 0.74 : 0.68,
+            pan,
+            rate: (isBossHit ? 0.84 : 0.94) + comboLift + Math.random() * 0.06,
+          });
+          this.playHitmarker('normal');
         }
-        if ((ev.crit || ev.visualKind === 'mech_shell' || ev.visualKind === 'mech_flak' ||
-          ev.visualKind === 'breach_shotgun' || ev.visualKind === 'sonic_cannon') && nowMs - this.lastHeavyHitMs > 95) {
+        if ((isWeakCrit || ev.visualKind === 'mech_shell' || ev.visualKind === 'mech_flak' ||
+          ev.visualKind === 'breach_shotgun' || ev.visualKind === 'sonic_cannon') && nowMs - this.lastHeavyHitMs > 90) {
           this.lastHeavyHitMs = nowMs;
           this.playSynthesizedCue('impact');
         }
@@ -2676,10 +2839,12 @@ export class AudioEngine {
       } else if (ev.type === 'kill_enemy') {
         const heavy = ev.kind === 'heavy_mech' || ev.kind === 'shieldbot' || ev.kind === 'capacitor';
         this.playBufferSfx('sfx_kill_shatter', {
-          gain: heavy ? 0.98 : 0.74,
+          priority: true,
+          gain: heavy ? 0.98 : 0.78,
           pan: ev.x / 4.2,
           rate: heavy ? 0.85 : 1.05 + Math.random() * 0.12,
         });
+        this.playHitmarker(heavy ? 'armor_break' : 'kill');
         if (heavy) this.vibrate(22);
       } else if (ev.type === 'gate_hit') {
         if (nowMs - this.lastGateHitMs > 62) {
@@ -2698,6 +2863,18 @@ export class AudioEngine {
         this.vibrate([20, 18, 32]);
       } else if (ev.type === 'relic_granted') {
         this.playSynthesizedCue('relic');
+      } else if (ev.type === 'overcontrol_ready') {
+        this.playSynthesizedCue('overcontrol_ready');
+        this.vibrate(14);
+      } else if (ev.type === 'overcontrol_burst') {
+        this.playBufferSfx('sfx_gate_override', {
+          priority: true,
+          gain: 0.96,
+          pan: ev.x / 4.2,
+          rate: 1.22,
+        });
+        this.playSynthesizedCue('overcontrol_burst');
+        this.vibrate([24, 14, 46]);
       } else if (ev.type === 'gate_entered' && ev.positive && (ev.overclocked || ev.gateKind === 'mul')) {
         this.playSynthesizedCue(ev.overclocked ? 'gold' : 'mul');
       } else if (ev.type === 'gate_entered') {

@@ -28,7 +28,8 @@ export type TrainingDrillId =
   | 'boss_act1_route01'
   | 'boss_act2_volt02'
   | 'boss_act3_omni99'
-  | 'boss_act3_omni_omega';
+  | 'boss_act3_omni_omega'
+  | 'overcontrol_burst_drill';
 
 export type TrainingDrillGroup = 'core' | 'act' | 'elites' | 'bosses';
 
@@ -48,7 +49,8 @@ export type ArchiveIllustrationId =
   | 'wpn_breach_shotgun'
   | 'mech_gates_gold'
   | 'mech_dam_grid'
-  | 'mech_mirage_relay';
+  | 'mech_mirage_relay'
+  | 'mech_overcontrol_burst';
 
 export interface TrainingDrillObjectiveDef {
   id: string;
@@ -145,8 +147,8 @@ export const TRAINING_DRILLS: readonly TrainingDrillDef[] = [
     categoryLabel: '第一幕核心',
     stageId: '1-3',
     squadId: 'engineers',
-    summary: '引爆橙核油桶清场，并诱导 503 重甲无人货车锁道冲锋：切道无伤闪避、借刀碾杀同道敌军，或趁冲锋 2.4s 易伤/撞爆橙核反杀。',
-    keyTechniques: ['高爆橙核穿透重甲', '503 货车诱锁切道', 'AI 内讧借刀碾压', '冲锋 1.80x 易伤反杀'],
+    summary: '引爆橙核油桶清场（相邻油桶可触发链式殉爆并叠加 +13 越权充能），并诱导 503 重甲无人货车锁道冲锋：切道无伤闪避、借刀碾杀同道敌军，或趁冲锋 2.4s 易伤/撞爆橙核反杀。',
+    keyTechniques: ['高爆橙核穿透重甲', '相邻油桶链式殉爆充能', '503 货车诱锁切道', 'AI 内讧借刀碾压'],
     objectives: [
       { id: 'explode_barrel', label: '主动切道射击或诱撞引爆 1 颗高爆橙核油桶' },
       { id: 'truck_counter', label: '诱发 503 冲锋后无伤切道躲避 / 借刀击杀 / 冲锋击毁' },
@@ -340,13 +342,13 @@ export const TRAINING_DRILLS: readonly TrainingDrillDef[] = [
     categoryLabel: 'Boss 演练',
     stageId: '1-3',
     squadId: 'engineers',
-    summary: '直入 ROUTE-01 二阶段，实操诱偏六边形偏转盾逐个击毁双侧散热电容，随后应对三阶段过载轨道炮红线切道闪避。',
-    keyTechniques: ['诱偏 ROUTE-01 偏转盾', '逐个击毁双侧散热电容', '三阶段轨道炮红线切道'],
+    summary: '直入 ROUTE-01 二阶段，实操诱偏六边形偏转盾逐个击毁双侧散热电容，随后应对三阶段过载轨道炮红线切道闪避与反制油桶打断（正式 1-3 在 552m 拒签 OMNI 贿赂门可换 1 层护盾与 Boss 破甲 +25%）。',
+    keyTechniques: ['诱偏 ROUTE-01 偏转盾', '逐个击毁双侧散热电容', '三阶段轨道炮切道与爆桶打断', '留越权爆发清突击蜘蛛波'],
     objectives: [
       { id: 'break_cap', label: '绕开偏转盾击毁 ROUTE-01 至少 1 侧散热电容' },
       { id: 'route_p3', label: '击毁第二侧电容进入三阶段（或无伤躲过轨道炮）' },
     ],
-    coachTip: '偏转盾追踪有 1.05 秒延迟：先站有盾侧诱盾横移，再立刻切回未破电容侧猛攻；双电容全破进入三阶段后看红线提前滑去安全道！',
+    coachTip: '偏转盾追踪有 1.05 秒延迟：先站有盾侧诱盾横移，再立刻切回未破电容侧猛攻；双电容全破进三阶段后看红线切安全道并用主武器射爆橙桶打断主炮！',
   }),
   defineDrill({
     id: 'boss_act2_volt02',
@@ -400,6 +402,23 @@ export const TRAINING_DRILLS: readonly TrainingDrillDef[] = [
     ],
     coachTip: 'OMNI Ω 常态有 0.42x 奇点护幕硬打很慢！先看双拍裁决红光滑去安全道，瞄准安全道上的高爆奇点锚射爆——爆炸直接打断裁决并令核心瘫痪 2.4 秒（全伤 1.85x），立刻爆发输出！',
   }),
+  defineDrill({
+    id: 'overcontrol_burst_drill',
+    order: 18,
+    code: 'DRILL-18',
+    group: 'core',
+    title: '上滑越权爆发、链式油桶与巡航车',
+    categoryLabel: '主动爆发',
+    stageId: '1-2',
+    squadId: 'engineers',
+    summary: '实战练习通过射击链式双油桶与跨道巡航押运车充满越权能量，在不中断左右滑动下手指上滑（或按 W/↑/空格、点击底部能量条）开启 3.6 秒越权超载，强穿机制怪锁血并高速翻开高抗红门。',
+    keyTechniques: ['相邻油桶链式殉爆 +13 充能', '非互斥押运车跨道追射', '上滑触发 3.6s 全弹穿甲爆发', '爆发期 1.7x 翻红门与穿锁血'],
+    objectives: [
+      { id: 'trigger_burst', label: '切道打爆链式油桶或巡航车充满能量，上滑触发 1 次越权超载爆发' },
+      { id: 'burst_break', label: '在越权爆发期内击落 401 狙击机或翻开 1 扇高抗红门' },
+    ],
+    coachTip: '先切去左道打爆双联链式油桶瞬间充满越权能量，保持滑动直接向上一划（或按 W/↑/空格）开启 3.6 秒穿甲爆发，顺势一举打穿 401 狙击机锁血与高抗红门！',
+  }),
 ];
 
 export const TRAINING_DRILL_MAP: Record<TrainingDrillId, TrainingDrillDef> = Object.fromEntries(
@@ -419,7 +438,7 @@ export const TACTICAL_ARCHIVE_ENTRIES: readonly TacticalArchiveEntry[] = [
     roleSummary: '四段状态机重甲冲锋载具：逼近 → 追踪玩家车道 → 琥珀锁道 → 全速冲锋并碾碎沿途敌军与路障。',
     signatureMoves: ['追踪锁死当前车道', '高速冲锋碾压同道敌军与集装箱', '撞击高爆橙核引发连锁爆破'],
     armorOrTriggerNote: `冲锋前车头重甲仅吃 ${fmtMult(MECHANIC_COUNTER_RULES.cargo_truck.preLightMult)} 常规伤害（重武器 ${fmtMult(MECHANIC_COUNTER_RULES.cargo_truck.preHeavyMult)}）且带 ${fmtPct(MECHANIC_COUNTER_RULES.cargo_truck.hpFloorRatio)} 机制锁血（高爆橙核爆炸可直穿重甲）；进入全速冲锋瞬间解除重甲并开启 ${fmtSec(MECHANIC_COUNTER_RULES.cargo_truck.exposedSec)} ${fmtMult(MECHANIC_COUNTER_RULES.cargo_truck.exposedMult)} 反打易伤窗口。`,
-    counterTips: ['琥珀锁道亮起立刻切去对侧安全道，不要站桩硬拼', '把货车引向敌群、盾卫或高爆橙核车道触发 AI 内讧借刀清屏', '失真声波炮可直接把全速冲锋的货车震退并眩晕'],
+    counterTips: ['琥珀锁道亮起立刻切去对侧安全道，不要站桩硬拼', '把货车引向敌群、盾卫或高爆橙核车道触发 AI 内讧借刀清屏', '失真声波炮可震退冲锋货车；开启上滑越权爆发可强穿冲锋前重甲并加速剥离车体装甲片'],
     drillId: 'barrel_and_truck',
   },
   {
@@ -434,7 +453,7 @@ export const TACTICAL_ARCHIVE_ENTRIES: readonly TacticalArchiveEntry[] = [
     roleSummary: '动态将实体偏转重盾朝向玩家所在侧，正面硬打仅吃 0.10x 伤害，绕至无盾侧翼则触发 2.25x 暴击。',
     signatureMoves: ['0.85 秒延迟自动追踪玩家车道调整盾朝向', '正面高额格挡减伤', '二幕衍生绝缘重盾、三幕衍生律法重盾'],
     armorOrTriggerNote: '重盾拥有独立耐久条；穿甲重霰弹/机甲重炮可硬凿破盾，但先引盾再滑步切翼最省力高效。',
-    counterTips: ['先在一侧露面诱使盾牌锁定，再滑步切到无盾侧翼集火', '可借 503 货车冲锋、高爆橙核或追踪导弹绕盾破防'],
+    counterTips: ['先在一侧露面诱使盾牌锁定，再滑步切到无盾侧翼集火', '可借 503 货车冲锋、高爆橙核、追踪导弹绕盾，或上滑开越权爆发以 2.0x 削盾与近身冲击波强破重盾'],
     drillId: 'shield_and_healer',
   },
   {
@@ -448,7 +467,7 @@ export const TACTICAL_ARCHIVE_ENTRIES: readonly TacticalArchiveEntry[] = [
     roleSummary: '高空悬停锁定玩家当前真实车道，红色瞄准激光蓄力 1.32 秒后发动高伤精确狙击。',
     signatureMoves: ['实时锁定当前车道拉出红线预警（1.32 秒）', '充能完毕爆发精准狙击'],
     armorOrTriggerNote: `首轮锁定期间（-6m 以远）开启 ${fmtMult(MECHANIC_COUNTER_RULES.sniper_drone.preLightMult)} 高空偏导锁血护盾防提前蒸发（重武器 ${fmtMult(MECHANIC_COUNTER_RULES.sniper_drone.preHeavyMult)}），确保打出狙击红线；首发射击后护盾过热解除，进入 ${fmtSec(MECHANIC_COUNTER_RULES.sniper_drone.exposedSec)} ${fmtMult(MECHANIC_COUNTER_RULES.sniper_drone.exposedMult)} 易伤窗口。`,
-    counterTips: ['看到红线锁定时保持冷静，充能过半再滑向对侧无伤触发极限闪避', '闪过首枪后立刻切回狙击所在车道反杀易伤本体'],
+    counterTips: ['看到红线锁定时保持冷静，充能过半再滑向对侧无伤触发极限闪避', '闪过首枪后立刻切回反杀，或上滑开启越权爆发直接击穿高空偏导锁血'],
     drillId: 'dash_and_sniper',
   },
   {
@@ -681,7 +700,7 @@ export const TACTICAL_ARCHIVE_ENTRIES: readonly TacticalArchiveEntry[] = [
     accentColor: '#ff7e36',
     roleSummary: '工业龙门巨构主机，经历货柜投放 → 双散热电容偏转盾攻防 → 过载轨道炮三阶段死斗。',
     signatureMoves: ['P1 龙门投放：投放高爆橙核、路障与应急翻门', 'P2 偏转盾电容：双侧独立散热电容，偏转盾延迟 1.05s 追踪玩家侧', 'P3 过载轨道炮：红线锁定整条车道发射致命穿透光束'],
-    counterTips: ['P2 切忌傻打有盾侧！先诱盾再切去未破电容侧集中点爆两座电容', 'P3 轨道炮红线出现后立刻滑去安全道，炸毁橙核可打断充能'],
+    counterTips: ['P2 切忌傻打有盾侧！先诱盾再切去未破电容侧集中点爆两座电容', 'P3 轨道炮红线出现后立刻滑去安全道，主武器炸毁橙核可打断充能并进入 1.45x 晕眩窗口', '552m 的 OMNI 贿赂门拒签可获 1 层护盾与 Boss 破甲 +25%；留上滑越权爆发清突击蜘蛛波与抢拆电容'],
     drillId: 'boss_act1_route01',
   },
   {
@@ -825,9 +844,9 @@ export const TACTICAL_ARCHIVE_ENTRIES: readonly TacticalArchiveEntry[] = [
     actTag: '通用机关',
     illustrationId: 'mech_gates_gold',
     accentColor: '#ffd84d',
-    roleSummary: '用火力把减员红门翻正为增援蓝门，继续集火升金星超频门赢取增援、12 秒超频、18 秒炮台与 4 枚导弹；同排互斥组拿一即锁另一侧。',
-    signatureMoves: ['红门 → 蓝门 → 金星超频门（增援 + 12s 超频 + 18s 炮台 + 4 导弹）', '横移门动态移动并临近锁定', '互斥补给强制二选一'],
-    counterTips: ['优先把近处红门翻蓝，兵力充足时追射升金星门拉满火力', '互斥排提前看清是抢押运车/军火箱还是翻高额门'],
+    roleSummary: '用火力把减员红门翻正为增援蓝门，继续集火升金星超频门赢取增援、12 秒超频、18 秒炮台与 4 枚导弹；同排互斥组拿一即锁另一侧，非互斥金色押运车则会跨道巡航诱发追射。',
+    signatureMoves: ['红门 → 蓝门 → 金星超频门（增援 + 12s 超频 + 18s 炮台 + 4 导弹）', '横移门动态移动并临近锁定；非互斥金色押运车跨道巡航', '互斥补给强制二选一；越权爆发期内翻红门效率 1.7x'],
+    counterTips: ['优先把近处红门翻蓝，兵力充足时追射升金星门拉满火力', '中后期高抗红门可留上滑越权爆发强行翻蓝；互斥排提前看清是抢押运车/军火箱还是翻高额门'],
     drillId: 'gates_and_gold',
   },
   {
@@ -855,5 +874,19 @@ export const TACTICAL_ARCHIVE_ENTRIES: readonly TacticalArchiveEntry[] = [
     signatureMoves: ['+15 闪烁假门实为减员陷阱，开火即可显形', '离网护盾可完整抵挡一次致命减员', '关键节点触发 4 位战友定向接力（加速/雷网/导弹齐射/破幻）'],
     counterTips: ['养成路过闪烁高额蓝门先点射试探的习惯，切忌无脑直冲'],
     drillId: 'sanctuary_mirage_audit',
+  },
+  {
+    id: 'mech_overcontrol_burst',
+    category: 'weapons_props',
+    code: 'MECH-04',
+    name: '上滑越权爆发、链式油桶与巡航车',
+    actTag: '主动节奏',
+    illustrationId: 'mech_overcontrol_burst',
+    accentColor: '#ffca2c',
+    roleSummary: '命中、击杀、翻红门、引爆油桶、拦截押运车与击破 Boss 部位确定性充能至 100%，手指上滑（或按 W/↑/空格、点击底部能量条）开启 3.6 秒主动强攻爆发。',
+    signatureMoves: ['激活瞬间触发 0.085s 顿帧与 5.8m 穿甲冲击波（击退小怪并重削盾卫护盾）', '3.6 秒内射速间隔 ×0.66、伤害 ×1.45、穿透 +1、翻红门 ×1.70、削盾 ×2.0，且强穿常规机制怪锁血', '相邻普通油桶触发链式殉爆（范围 +1.4m、总计 +13 充能，保护 OMNI Ω 锚点不误爆）'],
+    armorOrTriggerNote: '爆发期属于强攻窗口（不附带免费无敌），仍需切道躲避激光、货车与 Boss 技能；保留 Boss 阶段/护盾/OMNI Ω 锁机制，3-3 假牌匾与实体总闸期间禁止误触。',
+    counterTips: ['蓄满后不必立刻交掉，留给高抗红门、未破招机制怪堆或 Boss 突击蜘蛛波与暴露核心收益最高', '双联相邻油桶一枪触发链式殉爆既能清屏又能快速攒满爆发能量'],
+    drillId: 'overcontrol_burst_drill',
   },
 ];

@@ -326,6 +326,8 @@ export type SimEvent =
     }
   | { type: 'truck_locked'; enemyId: number; targetLane: 0 | 1; playerX: number }
   | { type: 'truck_friendly_fire'; enemyId: number; victimRole: string; playerX: number }
+  | { type: 'overcontrol_ready'; x: number; z: number }
+  | { type: 'overcontrol_burst'; x: number; z: number; duration: number }
   | { type: 'voice'; lineId: string }
   | { type: 'segment_clear'; segment: number }
   | { type: 'victory' }

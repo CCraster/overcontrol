@@ -11,6 +11,7 @@ import {
 } from '../content/campaign';
 import type { WeaponId } from '../content/types';
 import {
+  DEBUG_BOSS_SHORTCUTS,
   DEBUG_DAMAGE_CASES,
   DEBUG_SPAWN_OPTIONS,
   DEBUG_TIME_SCALES,
@@ -27,7 +28,11 @@ import {
   type M1CoreBuildId,
   type M1SynergyId,
 } from '../engine/m1Director';
-import type { M1Snapshot } from '../engine/m1Prototype';
+import {
+  OVERCONTROL_MECHANIC_HP_BALANCE_SCALE,
+  OVERCONTROL_SWARM_HP_BALANCE_SCALE,
+  type M1Snapshot,
+} from '../engine/m1Prototype';
 import type { V2DebugOptions, V2RenderMetrics } from './FirstSceneShowcase';
 
 type DebugTabId = 'stage' | 'loadout' | 'sandbox' | 'telemetry';
@@ -59,6 +64,13 @@ export interface V2DebugOverlayProps {
   onToggleDrawer: () => void;
   onChangeRenderOpts: (patch: Partial<V2DebugOptions>) => void;
   onJumpStage?: (stageId: StageId, seed?: number, squadId?: PlayableSquadId, ascension?: 0 | 1 | 2 | 3 | 4 | 5) => void;
+  onJumpStagePhase?: (
+    stageId: StageId,
+    presetId: DebugPhasePresetId,
+    seed?: number,
+    squadId?: PlayableSquadId,
+    ascension?: 0 | 1 | 2 | 3 | 4 | 5,
+  ) => void;
   onJumpOvercontrolRunPreview?: () => void;
   onJumpDailyPreview?: () => void;
   onJumpPhase?: (presetId: DebugPhasePresetId) => void;
@@ -67,6 +79,8 @@ export interface V2DebugOverlayProps {
   onSetBuild?: (core: M1CoreBuildId | null, synergy: M1SynergyId | null) => void;
   onSetTroops?: (troops: number) => void;
   onSetAegis?: (charges: number) => void;
+  onSetOvercontrolCharge?: (value: number) => void;
+  onTriggerOvercontrolBurst?: () => void;
   onToggleGodMode?: (enabled: boolean) => void;
   onToggleDamageBoost?: (enabled: boolean) => void;
   onGrantRelic?: (relicId: ExtendedRelicId) => void;
@@ -390,6 +404,27 @@ export function V2DebugOverlay(props: V2DebugOverlayProps) {
                   </div>
                 ) : null}
 
+                {props.onJumpStagePhase ? (
+                  <div className="v2-dbg-section">
+                    <div className="v2-dbg-stage-head">全 9 关精英 / Boss 一键直达（跨关一步进战）</div>
+                    <div className="v2-dbg-actions is-compact">
+                      {DEBUG_BOSS_SHORTCUTS.map((sc) => (
+                        <button
+                          key={sc.id}
+                          type="button"
+                          className={`v2-dbg-act-btn is-${sc.tone}`}
+                          onClick={() => {
+                            props.onJumpStagePhase?.(sc.stageId, sc.presetId, activeSeed, undefined, activeAscension);
+                            props.onToggleDrawer();
+                          }}
+                        >
+                          {sc.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+
                 {props.onJumpPhase ? (
                   <div className="v2-dbg-section">
                     <div className="v2-dbg-stage-head">
@@ -703,6 +738,49 @@ export function V2DebugOverlay(props: V2DebugOverlayProps) {
                       </div>
                     </>
                   ) : null}
+                  {props.onSetOvercontrolCharge || props.onTriggerOvercontrolBurst ? (
+                    <>
+                      <div className="v2-dbg-stage-head">
+                        越权超载爆发（
+                        {hud && hud.overcontrolBurstTimer > 0
+                          ? `爆发中 ${hud.overcontrolBurstTimer.toFixed(1)}s`
+                          : `${Math.round(hud?.overcontrolCharge ?? 0)}% · 已用 ${hud?.overcontrolBurstsUsed ?? 0} 次`}
+                        ）
+                      </div>
+                      <div className="v2-dbg-actions">
+                        {props.onSetOvercontrolCharge ? (
+                          <>
+                            <button
+                              type="button"
+                              className="v2-dbg-act-btn is-gold"
+                              onClick={() => props.onSetOvercontrolCharge?.(100)}
+                            >
+                              满能 100%
+                            </button>
+                            <button
+                              type="button"
+                              className="v2-dbg-act-btn"
+                              onClick={() => props.onSetOvercontrolCharge?.(0)}
+                            >
+                              清零 0%
+                            </button>
+                          </>
+                        ) : null}
+                        {props.onTriggerOvercontrolBurst ? (
+                          <button
+                            type="button"
+                            className="v2-dbg-act-btn is-accent"
+                            onClick={() => {
+                              props.onTriggerOvercontrolBurst?.();
+                              props.onToggleDrawer();
+                            }}
+                          >
+                            立刻爆发
+                          </button>
+                        ) : null}
+                      </div>
+                    </>
+                  ) : null}
                 </div>
 
                 {props.onTriggerDamageCase ? (
@@ -838,6 +916,30 @@ export function V2DebugOverlay(props: V2DebugOverlayProps) {
                           {telemetry.activeTargetBreakdown.props} · 机关{telemetry.activeTargetBreakdown.arenaHazards}
                         </strong>
                       </div>
+                      {hud ? (
+                        <>
+                          <div>
+                            <small>越权超载状态</small>
+                            <strong>
+                              {hud.overcontrolBurstTimer > 0
+                                ? `爆发 ${hud.overcontrolBurstTimer.toFixed(1)}s`
+                                : hud.overcontrolReady
+                                  ? '100% 就绪'
+                                  : `${Math.round(hud.overcontrolCharge)}%`}{' '}
+                              · 已用 {hud.overcontrolBurstsUsed} 次
+                            </strong>
+                          </div>
+                          <div>
+                            <small>实时平衡曲线（{Math.round(hud.scrollDistance)}m）</small>
+                            <strong>
+                              爬坡 {Math.round(hud.balanceRampFactor * 100)}% · 怪 ×
+                              {(1 + (OVERCONTROL_SWARM_HP_BALANCE_SCALE - 1) * hud.balanceRampFactor).toFixed(2)} / 机 ×
+                              {(1 + (OVERCONTROL_MECHANIC_HP_BALANCE_SCALE - 1) * hud.balanceRampFactor).toFixed(2)} · 兵力 ×
+                              {hud.troopDpsScale.toFixed(2)}
+                            </strong>
+                          </div>
+                        </>
+                      ) : null}
                     </div>
                   </div>
                 ) : null}

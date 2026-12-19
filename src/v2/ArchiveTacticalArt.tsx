@@ -218,5 +218,21 @@ function renderArt(id: ArchiveIllustrationId) {
           <path d="M80 56 L86 63 L98 48" fill="none" stroke="#ffffff" strokeWidth="3.5" strokeLinecap="round" />
         </g>
       );
+    case 'mech_overcontrol_burst':
+      return (
+        <g stroke="#0c121b" strokeWidth="3" strokeLinejoin="round">
+          {/* 双环金青越权冲击波 */}
+          <circle cx="60" cy="64" r="38" fill="none" stroke="#42f0ff" strokeWidth="3" strokeDasharray="7 4" />
+          <circle cx="60" cy="64" r="27" fill="#ffca2c" fillOpacity="0.2" stroke="#ffca2c" strokeWidth="3.2" />
+          {/* 上滑双箭头 */}
+          <polyline points="42,38 60,20 78,38" fill="none" stroke="#ffe46b" strokeWidth="5" strokeLinecap="round" />
+          <polyline points="48,50 60,38 72,50" fill="none" stroke="#ff9624" strokeWidth="4" strokeLinecap="round" />
+          {/* 中心穿甲闪电 */}
+          <polygon points="62,48 48,72 59,72 55,94 74,66 62,66" fill="#ffd94a" />
+          {/* 底部满格能量槽 */}
+          <rect x="26" y="96" width="68" height="10" rx="5" fill="#172334" />
+          <rect x="29" y="99" width="62" height="4" rx="2" fill="#42f0ff" stroke="none" />
+        </g>
+      );
   }
 }

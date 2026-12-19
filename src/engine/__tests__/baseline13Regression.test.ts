@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { setImmediate } from 'node:timers/promises';
 import { expect, it } from 'vitest';
+import { shouldTriggerOvercontrolBurst } from './battleTactics';
 import { createDefaultRunConfig } from '../../content/campaign';
 /** 固定 Round 6 run_gate_sim.ts 的战术策略、60 Hz 观测顺序和原始 JSON 字段顺序。 */
 import {
@@ -377,6 +378,7 @@ function runSingleSim(
     }
 
     sim.setTargetX(decideTacticalTarget(snap, core));
+    if (shouldTriggerOvercontrolBurst(snap)) sim.triggerOvercontrolBurst();
     const prevPropMap = new Map(snap.props.map((p) => [p.id, p]));
     const prevGateMap = new Map(snap.gates.map((g) => [g.id, g]));
 
@@ -575,8 +577,8 @@ it.each(['engineers', 'couriers'] as const)(
   30000,
 );
 
-// v2.7.0 黄金基线保留 Round 6 的种子、决策与序列化顺序，在 v2.6.0 基础上接入方案 B 硬核克制护甲/破招倍率、高兵力溢伤收敛（1.62 上限）、0.44s 受击无敌帧及过载加特林链闪按发射武器归因与同帧竞争道具规范排序。
-it('v2.7.0 战术 900 局逐比特回归及 182 次失败归因', async () => {
+// v2.8.1 平滑 9 关曲线基线保留 Round 6 的种子、决策与序列化顺序：自 20m（第 1 波）起以 0.72 切入走廊压力并在 160m 拉满（走廊小怪 1.68×、机制怪 1.56×、红门 1.52×，1-1 教学段保持 0.15 缓冲），同时移除精英护卫与 Boss 突击波二次叠血（ROUTE-01 突击波收束至 385/425/455 并放大体型区分，精英/Boss 本体倍率回调至 1.06×/1.04×）。
+it('v2.8.1 战术 900 局逐比特回归及 109 次失败归因', async () => {
   losses.clear();
   const results: RunResult[] = [];
   for (const core of CORES) {
@@ -584,20 +586,23 @@ it('v2.7.0 战术 900 局逐比特回归及 182 次失败归因', async () => {
       for (const seed of SEEDS_100) {
         results.push(runSingleSim(seed, core, syn));
         // 仅在完整对局之间处理 Vitest 的进度通知，保留基准样本和摘要顺序。
-        if (results.length % 25 === 0) await setImmediate();
+        if (results.length % 5 === 0) await setImmediate();
       }
     }
   }
   const sha = createHash('sha256').update(JSON.stringify(results)).digest('hex');
   const wins = results.filter((r) => r.status === 'victory').length;
   const sRanks = results.filter((r) => r.rank === 'S').length;
-  console.info('v2.7.0 900 SHA-256', sha, { wins, sRanks, losses });
   expect(wins / results.length).toBeGreaterThanOrEqual(0.70);
   expect(wins / results.length).toBeLessThanOrEqual(0.88);
   expect(sRanks / results.length).toBeGreaterThanOrEqual(0.08);
   expect(sRanks / results.length).toBeLessThanOrEqual(0.28);
-  expect(sha).toBe('0b48ddecbcccefcf367cbfea6e2564f9a837edcd46d443a85de327cb7281ac28');
-  expect(wins).toBe(718);
-  expect(sRanks).toBe(131);
-  expect(Object.fromEntries(losses)).toEqual({ 'drone/drone': 155, 'healer_bot/red_gate': 27 });
-}, 300000);
+  expect(sha).toBe('d86d95400d7164809e1257abb3d965f468318216f8a2bc5f6e86215fa415c790');
+  expect(wins).toBe(791);
+  expect(sRanks).toBe(109);
+  expect(Object.fromEntries(losses)).toEqual({
+    'crane_builder/crane_builder': 54,
+    'healer_bot/red_gate': 27,
+    'drone/drone': 28,
+  });
+}, 600000);

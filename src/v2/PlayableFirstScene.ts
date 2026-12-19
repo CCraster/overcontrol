@@ -201,8 +201,8 @@ export interface SquadSpeechBubble {
 }
 
 export const PRIMARY_RECOIL: Record<WeaponId, number> = {
-  rivet_rifle: 0.25, dual_pulse: 0.16, arc_coil: 0.22, micro_missiles: 0.48,
-  breach_shotgun: 0.75, sonic_cannon: 0.85, overload_gatling: 0.22,
+  rivet_rifle: 0.38, dual_pulse: 0.24, arc_coil: 0.3, micro_missiles: 0.54,
+  breach_shotgun: 0.8, sonic_cannon: 0.88, overload_gatling: 0.32,
 };
 
 /** 三段线性阻尼曲线，16ms 达峰，33ms 反向，83ms 回到原位。 */
@@ -432,7 +432,7 @@ export class PlayableFirstScene {
   private homeVelocity = 0;
   private homeSlideBoost = 0;
   private homeEntryAt = -Infinity;
-  private homeBottom = 0.69;
+  private homeBottom = 0.72;
   private nextHomeShotMs?: number;
   private lastRadioMs = -Infinity;
   private lobbyPokeIdx = new Map<string, number>();
@@ -448,6 +448,11 @@ export class PlayableFirstScene {
   private pointerDown = false;
   private activePointerId: number | null = null;
   private lastClientX = 0;
+  private swipeAnchorX = 0;
+  private swipeAnchorY = 0;
+  private swipeAnchorMs = 0;
+  private swipeAnchorValid = false;
+  private swipeBurstFiredOnPointer = false;
   private rafId = 0;
   private activeRafCount = 0;
   private renderingPaused = false;
@@ -884,10 +889,10 @@ export class PlayableFirstScene {
     this.audio.skipActiveVoice();
   }
 
-  /** 将首页试驾区下沿换算为画布高度占比，给滑板和按钮间留出 12px。 */
+  /** 将首页试驾区下沿换算为画布高度占比，给滑板和按钮间留出 8px（收紧底部按钮后允许人物更自然下沉到视野中下段）。 */
   setHomeStageBottom(bottom: number) {
     const { top, height } = this.renderer.domElement.getBoundingClientRect();
-    if (height > 0) this.homeBottom = Math.min(0.7, (bottom - top - 12) / height);
+    if (height > 0) this.homeBottom = Math.min(0.76, (bottom - top - 8) / height);
   }
 
   /** dx 是本次指针采样与上一次的差。首次越过阈值时包含按下后的整段位移。 */
@@ -1020,6 +1025,15 @@ export class PlayableFirstScene {
     }
     const scaledIntra = this.sim.getScaledIntraFrameSec(this.getIntraFrameSec(this.resolveEventTimeMs(eventOrMs)));
     this.sim.scheduleMasterSwitchRelease(this.sim.getExactInputClockSec() + scaledIntra);
+  }
+
+  /** 主动越权爆发触发入口（上滑手势、键盘 W/↑/空格或点击 HUD 就绪条共用，按逻辑时钟排入确定性队列）。 */
+  triggerOvercontrolBurst(eventOrMs?: number | { timeStamp?: number }): void {
+    const snap = this.sim.getSnapshot();
+    if (snap.status !== 'playing' || !snap.overcontrolReady) return;
+    if (snap.boss?.masterSwitch?.active || snap.boss?.metaPlaque?.active) return;
+    const scaledIntra = this.sim.getScaledIntraFrameSec(this.getIntraFrameSec(this.resolveEventTimeMs(eventOrMs)));
+    this.sim.scheduleOvercontrolBurst(this.sim.getExactInputClockSec() + scaledIntra);
   }
 
   getBehaviorProfile(): OmniBehaviorProfile {
@@ -1325,6 +1339,7 @@ export class PlayableFirstScene {
 
   /** RAF、暂停前补步与 Debug 共用同一批事件，战损只在这里触发人物和机甲表现。 */
   private consumeCombatEvents(events: SimEvent[], snap: M1Snapshot) {
+    this.fx?.setSceneAct?.(this.activeActId);
     this.fx?.setProtocolAct(snap.coreBuild || snap.synergyBuild ? this.activeActId : 'act1');
     this.voiceDirector.consume(events, snap, (id, tutorial) => this.audio.triggerVoice(id, tutorial));
     if (!events.length) return;
@@ -1349,6 +1364,15 @@ export class PlayableFirstScene {
         if (!snap.boss?.active) this.audio.setIntensity('overclock');
       } else if (ev.type === 'crate_broken' && !snap.boss?.active) {
         this.audio.setIntensity('overclock');
+      } else if (ev.type === 'overcontrol_ready') {
+        this.hudSyncAccum = 0;
+        this.callbacks.onHudUpdate?.(snap);
+      } else if (ev.type === 'overcontrol_burst') {
+        this.impactPunch = Math.max(this.impactPunch, 0.92);
+        this.fovKick = Math.max(this.fovKick, 2.8);
+        if (!snap.boss?.active) this.audio?.setIntensity?.('overclock');
+        this.hudSyncAccum = 0;
+        this.callbacks.onHudUpdate?.(snap);
       } else if (ev.type === 'master_switch_pulled') {
         this.impactPunch = 1.0;
         this.fovKick = 3.2;
@@ -1850,6 +1874,27 @@ export class PlayableFirstScene {
     this.renderPausedPreviewFrame();
   }
 
+  debugSetOvercontrolCharge(value: number): void {
+    this.ensureCombatPoolsReady?.();
+    this.currentRunDebugTainted = true;
+    this.sim.debugSetOvercontrolCharge(value);
+    const snap = this.flushStepFeedback(this.sim.step(0));
+    this.lastSyncedNonPlayingStatus = null;
+    this.callbacks.onHudUpdate?.(snap);
+    this.renderPausedPreviewFrame();
+  }
+
+  debugTriggerOvercontrolBurst(): void {
+    this.ensureCombatPoolsReady?.();
+    this.currentRunDebugTainted = true;
+    if (this.sim.debugTriggerOvercontrolBurst()) {
+      const snap = this.flushStepFeedback(this.sim.step(0));
+      this.lastSyncedNonPlayingStatus = null;
+      this.callbacks.onHudUpdate?.(snap);
+      this.renderPausedPreviewFrame();
+    }
+  }
+
   debugGrantRelic(relicId: ExtendedRelicId): void {
     this.currentRunDebugTainted = true;
     this.sim.debugGrantRelic(relicId);
@@ -2104,12 +2149,23 @@ export class PlayableFirstScene {
     this.gradePass.uniforms.uResolution!.value.set(width * dpr, height * dpr);
   }
 
-  private handlePointerDown(e: Pick<PointerEvent, 'pointerId' | 'clientX' | 'timeStamp'>): void {
+  private handlePointerDown(
+    e: Pick<PointerEvent, 'pointerId' | 'clientX' | 'timeStamp'> & { clientY?: number },
+  ): void {
     if (this.pointerDown && this.activePointerId !== null && this.activePointerId !== e.pointerId) return;
     this.audio.unlock();
     this.pointerDown = true;
     this.activePointerId = e.pointerId;
     this.lastClientX = e.clientX;
+    this.swipeBurstFiredOnPointer = false;
+    if (typeof e.clientY === 'number' && Number.isFinite(e.clientY)) {
+      this.swipeAnchorX = e.clientX;
+      this.swipeAnchorY = e.clientY;
+      this.swipeAnchorMs = this.resolveEventTimeMs(e);
+      this.swipeAnchorValid = true;
+    } else {
+      this.swipeAnchorValid = false;
+    }
     try {
       this.renderer.domElement.setPointerCapture(e.pointerId);
     } catch {
@@ -2130,13 +2186,15 @@ export class PlayableFirstScene {
 
   private handlePointerMove(
     e: Pick<PointerEvent, 'pointerId' | 'clientX' | 'timeStamp'> & {
-      getCoalescedEvents?: () => Array<Pick<PointerEvent, 'clientX' | 'timeStamp'>>;
+      clientY?: number;
+      getCoalescedEvents?: () => Array<Pick<PointerEvent, 'clientX' | 'timeStamp'> & { clientY?: number }>;
     },
   ): void {
     if (!this.pointerDown) return;
     if (this.activePointerId !== null && e.pointerId !== this.activePointerId) return;
     if (this.sim.getSnapshot().status !== 'playing') {
       this.lastClientX = e.clientX;
+      this.swipeAnchorValid = false;
       return;
     }
     const width = Math.max(320, this.container.clientWidth || 390);
@@ -2145,11 +2203,40 @@ export class PlayableFirstScene {
     const coalesced = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [];
     const samples = coalesced.length > 0 ? coalesced : [e];
     for (const sample of samples) {
+      const sampleTimeMs = this.resolveEventTimeMs(sample);
+      const intraFrameSec = this.getIntraFrameSec(sampleTimeMs);
       const dx = sample.clientX - this.lastClientX;
       this.lastClientX = sample.clientX;
-      if (dx === 0) continue;
-      const intraFrameSec = this.getIntraFrameSec(this.resolveEventTimeMs(sample));
-      this.sim.applyViewportSwipeDelta(dx, width, sensitivity, intraFrameSec);
+      if (dx !== 0) {
+        this.sim.applyViewportSwipeDelta(dx, width, sensitivity, intraFrameSec);
+      }
+      // 在不中断连续横向跟手的前提下，用 380ms 滚动锚点窗口识别干脆的上滑爆发手势（支持长按滑行中途直接上挑）
+      if (typeof sample.clientY === 'number' && Number.isFinite(sample.clientY) && !this.swipeBurstFiredOnPointer) {
+        if (
+          !this.swipeAnchorValid ||
+          sampleTimeMs - this.swipeAnchorMs > 380 ||
+          sample.clientY > this.swipeAnchorY + 8
+        ) {
+          this.swipeAnchorX = sample.clientX;
+          this.swipeAnchorY = sample.clientY;
+          this.swipeAnchorMs = sampleTimeMs;
+          this.swipeAnchorValid = true;
+        } else {
+          const upDy = this.swipeAnchorY - sample.clientY;
+          const absDx = Math.abs(sample.clientX - this.swipeAnchorX);
+          if (upDy >= 44 && (upDy >= absDx * 0.8 || upDy >= 60)) {
+            const curSnap = this.sim.getSnapshot();
+            if (curSnap.overcontrolReady && !curSnap.boss?.masterSwitch?.active && !curSnap.boss?.metaPlaque?.active) {
+              const scaledIntra = this.sim.getScaledIntraFrameSec(intraFrameSec);
+              this.sim.scheduleOvercontrolBurst(this.sim.getExactInputClockSec() + scaledIntra);
+              this.swipeBurstFiredOnPointer = true;
+            }
+            this.swipeAnchorX = sample.clientX;
+            this.swipeAnchorY = sample.clientY;
+            this.swipeAnchorMs = sampleTimeMs;
+          }
+        }
+      }
     }
   }
 
@@ -2198,6 +2285,11 @@ export class PlayableFirstScene {
       this.sim.nudgeTargetX(-0.9, atSec);
     } else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') {
       this.sim.nudgeTargetX(0.9, atSec);
+    } else if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W' || e.key === ' ') {
+      const curSnap = this.sim.getSnapshot();
+      if (curSnap.overcontrolReady && !curSnap.boss?.metaPlaque?.active) {
+        this.sim.scheduleOvercontrolBurst(atSec);
+      }
     }
   }
 
@@ -2214,6 +2306,8 @@ export class PlayableFirstScene {
     if (this.activePointerId !== null && e.pointerId !== this.activePointerId) return;
     this.pointerDown = false;
     this.activePointerId = null;
+    this.swipeAnchorValid = false;
+    this.swipeBurstFiredOnPointer = false;
     try {
       if (this.renderer.domElement.hasPointerCapture(e.pointerId)) {
         this.renderer.domElement.releasePointerCapture(e.pointerId);
@@ -2227,6 +2321,8 @@ export class PlayableFirstScene {
     if (this.activePointerId !== null && e.pointerId !== this.activePointerId) return;
     this.pointerDown = false;
     this.activePointerId = null;
+    this.swipeAnchorValid = false;
+    this.swipeBurstFiredOnPointer = false;
   };
 
   private onKeyDown = (e: KeyboardEvent) => {
@@ -2380,7 +2476,19 @@ export class PlayableFirstScene {
       boss!.ringAttack?.phase === 'charging' ||
       snap.arcConduits.some(c => c.state === 'warning') || snap.stormZones.some(z => !z.struck) ||
       snap.ballLightnings.length || boss!.eliteState?.telegraphProgress != null));
-    this.fx?.update(visualDt, snap.projectiles, this.camera.position, warning);
+    this.fx?.setSceneAct?.(this.activeActId);
+    const armorDetached = this.fx?.syncDamageSnapshots?.(snap.enemies, snap.boss) ?? 0;
+    if (armorDetached > 0) {
+      this.impactPunch = Math.max(this.impactPunch, 0.44);
+      this.audio?.playHitmarker?.('armor_break');
+    }
+    this.fx?.update(visualDt, snap.projectiles, this.camera.position, warning, scrollDelta);
+    const landedDebris = this.fx?.drainDebrisLandings?.();
+    if (landedDebris && landedDebris.length > 0) {
+      for (const hit of landedDebris) {
+        this.audio?.playDebrisClink?.(hit.x, hit.heavy);
+      }
+    }
   }
 
   /** 战损与收获牌均优先落在靠屏幕中轴内侧空位，避免竖屏右道压住队长标记，双牌并存时自动纵向错开。 */
@@ -2644,7 +2752,8 @@ export class PlayableFirstScene {
     this.gradePass.uniforms.uLiberationWarmth!.value = lib;
     this.gradePass.uniforms.uTempleDawn.value = this.activeLightingStageId === '3-3' ? lib : 0;
     const ocGlow = snap.overclockTimer > 0 ? 0.65 + Math.sin(t * 10) * 0.2 : 0;
-    this.gradePass.uniforms.uOverclockGlow!.value = Math.max(ocGlow, snap.dashFlash * 0.9);
+    const burstGlow = snap.overcontrolBurstTimer > 0 ? 0.9 + Math.sin(t * 14) * 0.16 : 0;
+    this.gradePass.uniforms.uOverclockGlow!.value = Math.max(ocGlow, burstGlow, snap.dashFlash * 0.9);
 
     this.renderer.info.reset();
     this.composer.render();

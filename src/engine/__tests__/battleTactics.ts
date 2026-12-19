@@ -235,3 +235,28 @@ export function decideBlindV2Target(
 
   return { x: 0, dash: false };
 }
+
+/** 仅读取公开快照判定高价值上滑越权爆发时机（密集敌群 / 机制怪 / 高额红门 / 首领暴露窗口）。 */
+export function shouldTriggerOvercontrolBurst(snap: M1Snapshot): boolean {
+  if (!snap.overcontrolReady || snap.status !== 'playing') return false;
+  if (snap.boss?.masterSwitch?.active || snap.boss?.metaPlaque?.active) return false;
+  if (snap.boss?.active) {
+    const b = snap.boss;
+    if (typeof b.phase !== 'number') return false;
+    if (b.bossKind === 'volt02') {
+      return b.voltWindow === 'exposed' || b.stunTimer > 0;
+    }
+    if (b.bossKind === 'omni99' && b.phase === 4) {
+      return (b.omniOmega?.exposedTimer ?? 0) > 0 || b.stunTimer > 0;
+    }
+    return true;
+  }
+  let liveVisible = 0;
+  for (const e of snap.enemies) {
+    if (e.dead || e.z <= -26 || e.z >= 1.2) continue;
+    if (e.role !== 'drone') return true;
+    liveVisible += 1;
+    if (liveVisible >= 4) return true;
+  }
+  return snap.gates.some((g) => !g.consumed && g.kind === 'add' && g.value <= -3 && g.z > -24 && g.z < -4);
+}

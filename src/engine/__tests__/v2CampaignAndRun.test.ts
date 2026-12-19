@@ -1,4 +1,4 @@
-import { decideBlindV2Target, voltTarget } from './battleTactics';
+import { decideBlindV2Target, shouldTriggerOvercontrolBurst, voltTarget } from './battleTactics';
 import { setImmediate } from 'node:timers/promises';
 import { describe, expect, it } from 'vitest';
 import { createDailyBreachDefinition } from '../../campaign/dailyChallenge';
@@ -197,6 +197,7 @@ function play(config: RunConfig, afk?: number) {
     if (afk === undefined && s.boss?.masterSwitch?.active && s.boss.masterSwitch.alignedAtCenter) {
       sim.setMasterSwitchPull(1, true);
     } else {
+      if (afk === undefined && shouldTriggerOvercontrolBurst(s)) sim.triggerOvercontrolBurst();
       sim.setTargetX(afk ?? steer(s));
     }
     const { snapshot, events } = sim.step(0.1);

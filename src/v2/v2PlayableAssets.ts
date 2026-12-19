@@ -440,22 +440,56 @@ export function createDynamicGatePool(
     slots.push({ group: sg, mat, badgeMesh, badgeMat, chargeBar, lastKey: '' });
   }
 
+  // 每个门独立的机械靶牌后仰弹簧与跳字弹跳状态（纯表现，不污染门槽复用）
+  const gateSprings = new Map<
+    number,
+    { angle: number; vel: number; prevHitFlash: number; prevValue: number; stepPop: number }
+  >();
+  let lastGateSyncTime = -1;
+
   const sync = (gates: readonly M1Gate[], time: number) => {
+    const dt = lastGateSyncTime >= 0 && time >= lastGateSyncTime ? Math.min(0.05, time - lastGateSyncTime) : 1 / 60;
+    if (time < lastGateSyncTime) gateSprings.clear();
+    lastGateSyncTime = time;
     frames.begin();
     let idx = 0;
+    const seenGateIds = new Set<number>();
     for (const g of gates) {
       if (g.consumed || g.z < -56 || g.z > 5.5) continue;
       if (idx >= slots.length) break;
       const slot = slots[idx]!;
       idx += 1;
       slot.group.visible = true;
+      seenGateIds.add(g.id);
+
+      let spr = gateSprings.get(g.id);
+      if (!spr) {
+        spr = { angle: 0, vel: 0, prevHitFlash: g.hitFlash, prevValue: g.value, stepPop: 0 };
+        gateSprings.set(g.id, spr);
+      }
+      // 每次受击脉冲沿底轴向后猛踢门板，弹簧回弹还原实体翻牌铁靶质感
+      if (g.hitFlash > spr.prevHitFlash + 0.04) {
+        spr.vel = Math.max(-4.6, spr.vel - 2.35);
+      }
+      if (g.value !== spr.prevValue) {
+        spr.stepPop = 1.0;
+        spr.vel = Math.max(-5.2, spr.vel - 1.5);
+        spr.prevValue = g.value;
+      }
+      spr.prevHitFlash = g.hitFlash;
+      // 二阶阻尼弹簧更新（k=180, c=17）
+      const accel = -180 * spr.angle - 17 * spr.vel;
+      spr.vel += accel * dt;
+      spr.angle = THREE.MathUtils.clamp(spr.angle + spr.vel * dt, -0.22, 0.06);
+      spr.stepPop = Math.max(0, spr.stepPop - dt * 6.5);
 
       // 幻觉门（mirage_gate）伪装态带有微妙像素抖动提示；正常或揭露态则清晰显示真实值
       const isMirageDisguised = g.revealState === 'disguised';
       const shimmerX = isMirageDisguised ? Math.sin(time * 38 + g.id * 3) * 0.048 : 0;
-      const shudderX = g.hitFlash > 0.02 ? Math.sin(time * 95 + g.id) * 0.075 * g.hitFlash : 0;
-      const shudderZ = g.hitFlash > 0.02 ? -0.08 * g.hitFlash : 0;
+      const shudderX = g.hitFlash > 0.02 ? Math.sin(time * 95 + g.id) * 0.042 * g.hitFlash : 0;
+      const shudderZ = g.hitFlash > 0.02 ? -0.11 * g.hitFlash : 0;
       slot.group.position.set(g.x + shudderX + shimmerX, 0, g.z + shudderZ);
+      slot.group.rotation.x = spr.angle;
 
       const shownVal = isMirageDisguised ? g.displayedValue ?? g.value : g.value;
       const isRed = !isMirageDisguised && g.kind === 'add' && shownVal < 0;
@@ -486,6 +520,8 @@ export function createDynamicGatePool(
       const inDecisionWindow = g.z >= -34 && g.z <= -1.35;
       slot.badgeMat.depthTest = !inDecisionWindow;
       slot.badgeMesh.renderOrder = 80 + Math.round(Math.max(0, Math.min(35, g.z + 35)));
+      const badgePop = 1 + g.hitFlash * 0.1 + spr.stepPop * 0.24;
+      slot.badgeMesh.scale.set(badgePop, badgePop, 1);
 
       slot.mat.uniforms.uTime!.value = time;
       slot.mat.uniforms.uIsRed!.value = isRed ? 1.0 : 0.0;
@@ -531,6 +567,12 @@ export function createDynamicGatePool(
     frames.end();
     for (let i = idx; i < slots.length; i += 1) {
       slots[i]!.group.visible = false;
+      slots[i]!.group.rotation.x = 0;
+    }
+    if (gateSprings.size > seenGateIds.size + 12) {
+      for (const id of gateSprings.keys()) {
+        if (!seenGateIds.has(id)) gateSprings.delete(id);
+      }
     }
   };
 
@@ -1136,7 +1178,35 @@ export function createDynamicSpiderPool(
     group.add(echo);
     return echo;
   });
+  interface DyingSpider {
+    role: 'drone' | 'shieldbot';
+    species?: M1Enemy['species'];
+    x: number;
+    y: number;
+    z: number;
+    scale: number;
+    vx: number;
+    vy: number;
+    vz: number;
+    spinZ: number;
+    age: number;
+    maxAge: number;
+  }
+  const prevLiveSpiders = new Map<
+    number,
+    { role: 'drone' | 'shieldbot'; species?: M1Enemy['species']; x: number; y: number; z: number; scale: number }
+  >();
+  const dyingSpiders = new Map<number, DyingSpider>();
+  let lastSpiderSyncTime = -1;
+
   const sync: DynamicSpiderPool['sync'] = (enemies, time, hits, playerX = 0, conducting = false) => {
+    const dt =
+      lastSpiderSyncTime >= 0 && time >= lastSpiderSyncTime ? Math.min(0.05, time - lastSpiderSyncTime) : 1 / 60;
+    if (time < lastSpiderSyncTime || enemies.length === 0) {
+      prevLiveSpiders.clear();
+      dyingSpiders.clear();
+    }
+    lastSpiderSyncTime = time;
     rims.begin();
     rotors.begin();
     for (const echo of echoes) echo.count = 0;
@@ -1163,12 +1233,14 @@ export function createDynamicSpiderPool(
     let logical = 0;
     let dropped = 0;
     const maxShadows = maxSpiders + maxShieldbots;
+    const currentLiveIds = new Set<number>();
 
     // 动作与引擎使用同一个 elapsed 和物种周期，受击压缩最后叠加。
     for (const e of enemies) {
       if (e.dead || e.z < -56 || e.z > 5.5) continue;
       if (e.role !== 'drone' && e.role !== 'shieldbot') continue;
       logical++;
+      currentLiveIds.add(e.id);
       const sp = e.species;
       let batch: (typeof actBatches)[number] | undefined;
       let idx = 0;
@@ -1250,8 +1322,8 @@ export function createDynamicSpiderPool(
         }
         const hit = hits?.get(e.id);
         const compression = hit?.compression ?? 0;
-        pTmp.set(e.x, y, e.z - (hit?.lean ?? 0) * 0.27);
-        qTmp.setFromEuler(eTmp.set(pitch - (hit?.lean ?? 0) * 0.22, yaw, roll));
+        pTmp.set(e.x, y, e.z - (hit?.lean ?? 0) * 0.38);
+        qTmp.setFromEuler(eTmp.set(pitch - (hit?.lean ?? 0) * 0.28, yaw, roll));
         // 两幕实体盾原画已含大盾，避免重复乘上第一幕盾卫的放大系数。
         const scale = e.role === 'shieldbot' ? 1.12 : e.scale;
         sTmp.set(scale * (1 + spread + compression), scale * (1 - squash - compression), scale);
@@ -1287,6 +1359,7 @@ export function createDynamicSpiderPool(
           sTmp.set(scale * 1.24, 1, scale * 1.12);
           shadowInst.setMatrixAt(shIdx++, mShadow.compose(pTmp, qTmp.identity(), sTmp));
         }
+        prevLiveSpiders.set(e.id, { role: e.role, species: sp, x: e.x, y, z: e.z, scale });
         continue;
       }
 
@@ -1300,19 +1373,20 @@ export function createDynamicSpiderPool(
         const skitter = Math.sin(cycle);
         const hop = Math.abs(Math.cos(cycle * 0.5)) * 0.075;
         const hit = hits?.get(e.id);
-        const knockZ = -(hit?.lean ?? 0) * 0.27;
+        const knockZ = -(hit?.lean ?? 0) * 0.38;
         const squashY = 1 - (hit?.compression ?? 0) + Math.sin(cycle) * 0.03;
         const squashX = 1 + (hit?.compression ?? 0) - Math.sin(cycle) * 0.025;
 
         pTmp.set(e.x, hop * e.scale, e.z + knockZ);
         // 轻度后仰 -0.16 rad 迎合俯拍视角，保留正面高精立绘比例且地面倒影完整连脚！
-        eTmp.set(-0.16 - (hit?.lean ?? 0) * 0.22, 0, skitter * 0.055);
+        eTmp.set(-0.16 - (hit?.lean ?? 0) * 0.28, 0, skitter * 0.055);
         qTmp.setFromEuler(eTmp);
         sTmp.set(e.scale * squashX, e.scale * squashY, e.scale);
         mBody.compose(pTmp, qTmp, sTmp);
         spiderInst.setMatrixAt(i, mBody);
         spiderFrames[i] = Math.floor(cycle * 0.85) % 2;
         spiderFlashes[i] = e.hitFlash;
+        prevLiveSpiders.set(e.id, { role: 'drone', species: sp, x: e.x, y: hop * e.scale, z: e.z, scale: e.scale });
 
         if (shIdx < maxShadows) {
           pTmp.set(e.x + 0.14, 0.018, e.z + knockZ * 0.4 + 0.09);
@@ -1331,18 +1405,19 @@ export function createDynamicSpiderPool(
         const march = time * 4.4 + e.id * 1.1;
         const hoverBob = 0.04 + Math.abs(Math.sin(march)) * 0.065;
         const hit = hits?.get(e.id);
-        const knockZ = -(hit?.lean ?? 0) * 0.27;
+        const knockZ = -(hit?.lean ?? 0) * 0.34;
         const squashY = 1 - (hit?.compression ?? 0) + Math.sin(march * 2) * 0.02;
         const squashX = 1 + (hit?.compression ?? 0);
 
         pTmp.set(e.x, hoverBob, e.z + knockZ);
-        eTmp.set(-0.16 - (hit?.lean ?? 0) * 0.22, 0, Math.sin(march) * 0.055);
+        eTmp.set(-0.16 - (hit?.lean ?? 0) * 0.26, 0, Math.sin(march) * 0.055);
         qTmp.setFromEuler(eTmp);
         sTmp.set(e.scale * squashX, e.scale * squashY, e.scale);
         mBody.compose(pTmp, qTmp, sTmp);
         shieldbotInst.setMatrixAt(i, mBody);
         sbFrames[i] = 0;
         sbFlashes[i] = e.hitFlash;
+        prevLiveSpiders.set(e.id, { role: 'shieldbot', species: sp, x: e.x, y: hoverBob, z: e.z, scale: e.scale });
 
         if (shIdx < maxShadows) {
           pTmp.set(e.x + 0.16, 0.018, e.z + 0.1);
@@ -1359,6 +1434,93 @@ export function createDynamicSpiderPool(
           // 直接消费 60Hz 确定性 shieldVisualYaw，彻底消除与引擎受击侧错位（P1-10）
           sm.rotation.y = e.shieldVisualYaw;
         }
+      }
+    }
+
+    // 击杀物理击飞解体动画（纯表现复用现有实例空槽，零新增 DrawCall 且绝不抢占活体上限）
+    for (const [id, prev] of prevLiveSpiders) {
+      if (currentLiveIds.has(id)) continue;
+      prevLiveSpiders.delete(id);
+      if (prev.z > -38 && prev.z < PLAYER_Z - 0.65 && dyingSpiders.size < 18) {
+        const side = Math.sign(prev.x - playerX) || (id % 2 === 0 ? 1 : -1);
+        const isHeavy = prev.role === 'shieldbot';
+        dyingSpiders.set(id, {
+          role: prev.role,
+          species: prev.species,
+          x: prev.x,
+          y: prev.y,
+          z: prev.z,
+          scale: prev.scale,
+          vx: side * (2.6 + (id % 5) * 0.55),
+          vy: isHeavy ? 4.4 : 5.4,
+          vz: isHeavy ? -10.5 : -13.8,
+          spinZ: side * (isHeavy ? 6.5 : 10.5),
+          age: 0,
+          maxAge: isHeavy ? 0.3 : 0.25,
+        });
+      }
+    }
+    for (const [id, d] of dyingSpiders) {
+      d.age += dt;
+      if (d.age >= d.maxAge) {
+        dyingSpiders.delete(id);
+        continue;
+      }
+      const frozen = d.age < 0.042;
+      if (!frozen) {
+        d.vy -= 26.0 * dt;
+        d.x += d.vx * dt;
+        d.y = Math.max(0.02, d.y + d.vy * dt);
+        d.z += d.vz * dt;
+      }
+      const u = d.age / d.maxAge;
+      const shrink = u > 0.66 ? Math.max(0.08, 1 - (u - 0.66) / 0.34) : 1;
+      const sx = d.scale * (frozen ? 1.16 : shrink);
+      const sy = d.scale * (frozen ? 0.82 : shrink);
+      const flash = frozen ? 1.0 : Math.max(0, 1 - (d.age - 0.042) * 9);
+      const charTint = frozen ? 1.25 : Math.max(0.32, 1 - u * 0.72);
+      pTmp.set(d.x, d.y, d.z);
+      eTmp.set(-0.22 - (frozen ? 0 : u * 1.15), 0, frozen ? 0 : d.spinZ * (d.age - 0.042));
+      qTmp.setFromEuler(eTmp);
+      sTmp.set(sx, sy, d.scale * shrink);
+      mBody.compose(pTmp, qTmp, sTmp);
+
+      const sp = d.species;
+      let targetBatch: (typeof actBatches)[number] | undefined;
+      let targetIdx = -1;
+      if (sp === 'freight_loader' && hd2d.enemyFreightLoader && freightIdx < freightBatch.cap) {
+        targetBatch = freightBatch; targetIdx = freightIdx++;
+      } else if (sp === 'hydro_skimmer' && hd2d.enemyHydroSkimmer && hydroIdx < hydroBatch.cap) {
+        targetBatch = hydroBatch; targetIdx = hydroIdx++;
+      } else if (sp === 'turbine_drone' && hd2d.enemyTurbineDrone && turbineIdx < turbineBatch.cap) {
+        targetBatch = turbineBatch; targetIdx = turbineIdx++;
+      } else if (sp === 'arc_striker' && hd2d.enemyArcStriker && arcStrikerIdx < arcStrikerBatch.cap) {
+        targetBatch = arcStrikerBatch; targetIdx = arcStrikerIdx++;
+      } else if (sp === 'coil_sentinel' && hd2d.enemyCoilSentinel && coilIdx < coilBatch.cap) {
+        targetBatch = coilBatch; targetIdx = coilIdx++;
+      } else if (sp === 'mirage_wisp' && hd2d.enemyMirageWisp && wispIdx < wispBatch.cap) {
+        targetBatch = wispBatch; targetIdx = wispIdx++;
+      } else if (sp === 'mirror_striker' && hd2d.enemyMirrorStriker && mirrorStrikerIdx < mirrorStrikerBatch.cap) {
+        targetBatch = mirrorStrikerBatch; targetIdx = mirrorStrikerIdx++;
+      } else if (sp === 'sanctuary_seraph' && hd2d.enemySanctuarySeraph && seraphIdx < seraphBatch.cap) {
+        targetBatch = seraphBatch; targetIdx = seraphIdx++;
+      } else if (sp === 'order_aegis' && hd2d.enemyOrderAegis && aegisIdx < aegisBatch.cap) {
+        targetBatch = aegisBatch; targetIdx = aegisIdx++;
+      }
+      if (targetBatch && targetIdx >= 0) {
+        targetBatch.mesh.setMatrixAt(targetIdx, mBody);
+        targetBatch.flashes[targetIdx] = flash;
+        targetBatch.tintAttr.setXYZ(targetIdx, charTint, charTint, charTint * 1.04);
+      } else if (d.role === 'drone' && spIdx < maxSpiders) {
+        spiderInst.setMatrixAt(spIdx, mBody);
+        spiderFrames[spIdx] = 0;
+        spiderFlashes[spIdx] = flash;
+        spIdx += 1;
+      } else if (d.role === 'shieldbot' && sbIdx < maxShieldbots) {
+        shieldbotInst.setMatrixAt(sbIdx, mBody);
+        sbFrames[sbIdx] = 0;
+        sbFlashes[sbIdx] = flash;
+        sbIdx += 1;
       }
     }
 
@@ -2407,7 +2569,7 @@ export function createRoute01GantryBossRig(
     const homeRot = new THREE.Euler(...cfg.rot);
     mesh.position.copy(homePos);
     mesh.rotation.copy(homeRot);
-    mesh.visible = false;
+    mesh.visible = true;
     mesh.layers.set(1);
     bodyGroup.add(mesh);
     return {
@@ -2526,8 +2688,9 @@ export function createRoute01GantryBossRig(
   group.add(sunShaftGroup);
   disposables.push(telegraphGeo, beamGeo, beamMat, sunShaftTex, sunShaftGeo, sunShaftMat);
 
-  let wasDetached = false;
+  let lastBossInstanceId = -1;
   let lastShieldVisualX = 2.32;
+  const plateDetachThresholds = [0.8, 0.62, 0.44, 0.34] as const;
 
   const sync = (boss: M1BossState | null, time: number, dt: number, warningScale = 1) => {
     if (!boss || (!boss.active && boss.liberationBlend <= 0.01)) {
@@ -2538,8 +2701,8 @@ export function createRoute01GantryBossRig(
       gantryMat.uniforms.uMap.value = eyeMat.uniforms.uMap.value = null;
       capLeft.capMat.uniforms.uMap.value = capRight.capMat.uniforms.uMap.value = null;
       lastShieldVisualX = 2.32;
-      if (wasDetached) {
-        wasDetached = false;
+      if (lastBossInstanceId !== -1) {
+        lastBossInstanceId = -1;
         gantryMesh.position.y = gantryCenterY;
         eyeMesh.position.y = gantryCenterY - 0.01;
         capLeft.pod.visible = true;
@@ -2550,12 +2713,26 @@ export function createRoute01GantryBossRig(
         armorPlates.forEach((p) => {
           p.launched = false;
           p.life = 0;
-          p.mesh.visible = false;
+          p.mesh.visible = true;
+          p.mesh.scale.setScalar(1);
           p.mesh.position.copy(p.homePos);
           p.mesh.rotation.copy(p.homeRot);
         });
       }
       return;
+    }
+
+    // 新 Boss 实例登场时复位 4 块真实外挂重甲板为附着可见态
+    if (boss.bossInstanceId !== lastBossInstanceId) {
+      lastBossInstanceId = boss.bossInstanceId;
+      armorPlates.forEach((p) => {
+        p.launched = false;
+        p.life = 0;
+        p.mesh.visible = true;
+        p.mesh.scale.setScalar(1);
+        p.mesh.position.copy(p.homePos);
+        p.mesh.rotation.copy(p.homeRot);
+      });
     }
 
     // 胜利后保持温暖阳光柱继续照耀解放的 404 走廊
@@ -2577,34 +2754,40 @@ export function createRoute01GantryBossRig(
     const isP3 = boss.phase === 3;
     const isLiberating = boss.phase === 'liberating';
 
-    // 触发 4 块重甲物理炸裂弹飞（三阶段）
-    if (boss.armorDetached && !wasDetached) {
-      wasDetached = true;
-      armorPlates.forEach((p, idx) => {
+    // 4 块重甲板按血量阈值（80%/62%/44%/34% 或 P3 强制脱甲）从龙门身上逐块真实脱离并砸地弹跳
+    const bossHpRatio = boss.maxHp > 0 ? boss.hp / boss.maxHp : 1;
+    armorPlates.forEach((p, idx) => {
+      if (!p.launched && (boss.armorDetached || bossHpRatio <= plateDetachThresholds[idx]!)) {
         p.launched = true;
         p.life = 0;
         p.mesh.visible = true;
         p.vel.set(...plateConfigs[idx]!.vel);
-      });
-    }
+      }
+    });
     for (const p of armorPlates) {
       if (!p.launched) continue;
       p.life += dt;
-      if (p.life > 1.8) {
+      if (p.life > 2.0) {
         p.mesh.visible = false;
         continue;
       }
-      p.vel.y -= 16.5 * dt;
+      p.vel.y -= 17.5 * dt;
       p.mesh.position.addScaledVector(p.vel, dt);
       p.mesh.rotation.x += p.angVel.x * dt;
       p.mesh.rotation.y += p.angVel.y * dt;
       p.mesh.rotation.z += p.angVel.z * dt;
       if (p.mesh.position.y < 0.14) {
         p.mesh.position.y = 0.14;
-        p.vel.y = Math.abs(p.vel.y) * 0.42;
-        p.vel.x *= 0.72;
-        p.vel.z *= 0.72;
+        p.vel.y = Math.abs(p.vel.y) * 0.38;
+        p.vel.x *= 0.65;
+        p.vel.z *= 0.65;
+        if (Math.abs(p.vel.y) < 0.7) {
+          p.vel.set(0, 0, 0);
+          p.angVel.set(0, 0, 0);
+        }
       }
+      const fade = p.life > 1.55 ? Math.max(0.05, 1 - (p.life - 1.55) / 0.45) : 1;
+      p.mesh.scale.setScalar(fade);
     }
 
     // 从走廊天花板顶轨隆隆降落（entryProgress 0->1 -> y: 8.5 -> 0）
@@ -2665,7 +2848,7 @@ export function createRoute01GantryBossRig(
     gantryMesh.position.y = useShatteredArt ? 2.92 : gantryCenterY;
 
     const capHitActive = isP2 && (boss.capLeftHitFlash > 0.05 || boss.capRightHitFlash > 0.05);
-    gantryMat.uniforms.uHitFlash!.value = Math.max(phaseFlash * 0.55, capHitActive ? 0.0 : boss.hitFlash * 0.14);
+    gantryMat.uniforms.uHitFlash!.value = Math.max(phaseFlash * 0.55, capHitActive ? 0.0 : boss.hitFlash * 0.38);
     gantryMat.uniforms.uCharred!.value = isLiberating ? boss.phaseProgress * 0.65 : 0;
     if (useShatteredArt) {
       const overdrivePulse = 0.5 + 0.5 * Math.sin(time * 20);
@@ -2849,10 +3032,12 @@ export interface SpecialEnemyPool {
 export function createSpecialEnemyPool(mats: V2Materials, hd2d: Hd2dSpritePack): SpecialEnemyPool {
   const group = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
-  // 401、200、408 和扫描机共用实体与线圈两批，切幕只改实例装配与配色。
-  const shell = new MovingParts(group, 'ServiceArmor', 144, new THREE.BoxGeometry());
+  // 401、200、408、扫描机及分幕机制怪可拆 3D 护甲共用同一实体批次（0 新增 DrawCall）
+  const shell = new MovingParts(group, 'ServiceArmor', 260, new THREE.BoxGeometry());
   const windings = new MovingParts(group, 'ServiceCoils', 48, new THREE.TorusGeometry(1, 0.14, 5, 16), true);
-  disposables.push(shell, windings);
+  // 受伤才浮现的机制怪/盾卫迷你血条与白色延迟扣血残影（全屏合批仅占 1 DrawCall）
+  const hpBars = new MovingParts(group, 'EnemyHpBars', 108, new THREE.BoxGeometry(), true);
+  disposables.push(shell, windings, hpBars);
   const unitSph = new THREE.SphereGeometry(0.5, 14, 10);
 
   const emeraldMat = new THREE.MeshBasicMaterial({
@@ -3122,8 +3307,35 @@ export function createSpecialEnemyPool(mats: V2Materials, hd2d: Hd2dSpritePack):
   let waveIdx = 0;
   let auditIdx = 0;
   let haloIdx = 0;
+  const hpTrails = new Map<number, { trail: number; hold: number }>();
+  interface DyingSpecial {
+    role: M1Enemy['role'];
+    isHoloDecoy?: boolean;
+    x: number;
+    y: number;
+    z: number;
+    size: number;
+    vx: number;
+    vy: number;
+    vz: number;
+    spinZ: number;
+    age: number;
+    maxAge: number;
+  }
+  const prevLiveSpecials = new Map<
+    number,
+    { role: M1Enemy['role']; isHoloDecoy?: boolean; x: number; y: number; z: number; size: number }
+  >();
+  const dyingSpecials = new Map<number, DyingSpecial>();
+  let lastSpecialSyncTime = -1;
 
-  const syncActEnemy = (e: M1Enemy, time: number, hits?: EnemyHitMotion): boolean => {
+  const syncActEnemy = (
+    e: M1Enemy,
+    time: number,
+    hits: EnemyHitMotion | undefined,
+    armorColor: string,
+    trimColor: string,
+  ): boolean => {
     const tex =
       e.role === 'volt_leech'
         ? hd2d.enemyVoltLeech
@@ -3200,15 +3412,45 @@ export function createSpecialEnemyPool(mats: V2Materials, hd2d: Hd2dSpritePack):
     const idx = batch.count++;
     const pose = hits?.get(e.id);
     const compression = pose?.compression ?? 0;
-    actPos.set(e.x, y, e.z - (pose?.lean ?? 0) * 0.25);
+    const knockZ = -(pose?.lean ?? 0) * 0.36;
+    actPos.set(e.x, y, e.z + knockZ);
     actScale.set(size * (1 + compression), size * (1 - compression), size);
     actM.compose(actPos, actQuat, actScale);
     batch.mesh.setMatrixAt(idx, actM);
     batch.flashes[idx] = e.hitFlash;
+
+    // 分幕实体机制怪双侧挂载真实可拆 3D 护甲板：66% 掉左甲，33% 掉右甲（与 FX 飞甲 1:1 严格同步）
+    if (!e.isHoloDecoy && e.maxHp > 0) {
+      const hpRatio = e.hp / e.maxHp;
+      const sideOffset = e.role === 'capacitor_warden' ? 0.96 : 0.72;
+      const plateH = e.role === 'capacitor_warden' ? 0.74 : 0.56;
+      if (hpRatio > 0.66) {
+        shell.add(armorColor, e.x - sideOffset, y + 0.06, e.z + knockZ + 0.16, 0.24, plateH, 0.36, 0, 0, 0.22);
+      }
+      if (hpRatio > 0.33) {
+        shell.add(trimColor, e.x + sideOffset, y + 0.06, e.z + knockZ + 0.16, 0.24, plateH, 0.36, 0, 0, -0.22);
+      }
+    }
+    prevLiveSpecials.set(e.id, {
+      role: e.role,
+      isHoloDecoy: e.isHoloDecoy,
+      x: e.x,
+      y,
+      z: e.z,
+      size,
+    });
     return true;
   };
 
   const sync = (enemies: readonly M1Enemy[], time: number, hits?: EnemyHitMotion, roadSpeed = 12.6) => {
+    const dt =
+      lastSpecialSyncTime >= 0 && time >= lastSpecialSyncTime ? Math.min(0.05, time - lastSpecialSyncTime) : 1 / 60;
+    if (time < lastSpecialSyncTime || enemies.length === 0) {
+      prevLiveSpecials.clear();
+      dyingSpecials.clear();
+      hpTrails.clear();
+    }
+    lastSpecialSyncTime = time;
     const dam = hd2d.activeActId === 'act2';
     const temple = hd2d.activeActId === 'act3';
     const casing = dam ? '#c57844' : temple ? '#e4e8e7' : '#ecad2e';
@@ -3218,6 +3460,7 @@ export function createSpecialEnemyPool(mats: V2Materials, hd2d: Hd2dSpritePack):
     patchCoreMat.color.set(optic);
     shell.begin();
     windings.begin();
+    hpBars.begin();
     for (const tm of truckMats) {
       if (tm.uniforms.uMap!.value !== hd2d.truck503) {
         tm.uniforms.uMap!.value = hd2d.truck503;
@@ -3243,11 +3486,52 @@ export function createSpecialEnemyPool(mats: V2Materials, hd2d: Hd2dSpritePack):
     for (const al of auditLanes) al.visible = false;
     for (const h of prismHalos) h.visible = false;
     for (const b of actSpecBatches) b.count = 0;
+    const currentLiveSpecialIds = new Set<number>();
+    const currentHpIds = new Set<number>();
+
+    const drawEnemyHpBar = (e: M1Enemy, barY: number, width = 1.24) => {
+      if (e.maxHp <= 0 || e.hp >= e.maxHp * 0.995 || e.z < -32 || e.z > 2.6) return;
+      currentHpIds.add(e.id);
+      const ratio = Math.max(0.02, Math.min(1, e.hp / e.maxHp));
+      let st = hpTrails.get(e.id);
+      if (!st) {
+        st = { trail: 1, hold: 0.1 };
+        hpTrails.set(e.id, st);
+      }
+      if (ratio < st.trail) {
+        if (st.hold > 0) {
+          st.hold = Math.max(0, st.hold - dt);
+        } else {
+          st.trail = Math.max(ratio, st.trail - dt * 1.55);
+        }
+      } else {
+        st.trail = ratio;
+        st.hold = 0.09;
+      }
+      // 1) 粗黑背板；2) 格斗/动作级白色延迟扣血残影；3) 状态分色当前血条
+      hpBars.add('#0c131d', e.x, barY, e.z + 0.18, width + 0.1, 0.16, 0.06);
+      if (st.trail > ratio + 0.01) {
+        const tw = width * st.trail;
+        hpBars.add('#fff6e5', e.x - (width - tw) * 0.5, barY, e.z + 0.215, tw, 0.1, 0.05);
+      }
+      const exposed = (e.mechanicExposedTimer ?? 0) > 0;
+      const fillHex = exposed ? '#ffe052' : ratio <= 0.34 ? '#ff3a54' : '#ff982b';
+      const fw = width * ratio;
+      hpBars.add(fillHex, e.x - (width - fw) * 0.5, barY, e.z + 0.245, fw, 0.1, 0.05);
+    };
 
     for (const e of enemies) {
       if (e.dead || e.z < -56 || e.z > 6.0) continue;
-      if (e.role === 'drone' || e.role === 'shieldbot') continue;
+      if (e.role === 'shieldbot') {
+        drawEnemyHpBar(e, 2.28 * e.scale, 1.18);
+        continue;
+      }
+      if (e.role === 'drone') continue;
       logical += 1;
+      currentLiveSpecialIds.add(e.id);
+      const hpRatio = e.maxHp > 0 ? e.hp / e.maxHp : 1;
+      const hasLeftArmor = hpRatio > 0.66;
+      const hasRightArmor = hpRatio > 0.33;
       if (
         e.role === 'volt_leech' ||
         e.role === 'capacitor_warden' ||
@@ -3255,9 +3539,13 @@ export function createSpecialEnemyPool(mats: V2Materials, hd2d: Hd2dSpritePack):
         e.role === 'audit_turret_drone'
       ) {
         logicalAct += 1;
-        if (syncActEnemy(e, time, hits)) {
+        if (syncActEnemy(e, time, hits, casing, trim)) {
           rendered += 1;
           renderedAct += 1;
+          if (!e.isHoloDecoy) {
+            const barY = e.role === 'audit_turret_drone' ? 4.05 : e.role === 'capacitor_warden' ? 3.15 : 2.55;
+            drawEnemyHpBar(e, barY, 1.32);
+          }
         } else {
           dropped += 1;
           droppedAct += 1;
@@ -3271,17 +3559,21 @@ export function createSpecialEnemyPool(mats: V2Materials, hd2d: Hd2dSpritePack):
         if (pi < patchDrones.length) {
           const slot = patchDrones[pi++]!;
           slot.root.visible = true;
-          slot.root.position.set(e.x, 2.85 + Math.sin(time * 5.2 + e.id) * 0.16, e.z - lean * 0.25);
+          const py = 2.85 + Math.sin(time * 5.2 + e.id) * 0.16;
+          slot.root.position.set(e.x, py, e.z - lean * 0.36);
           slot.root.scale.set(1 + compression, 1 - compression, 1);
           slot.ring.rotation.z = time * 4.5;
           slot.root.updateMatrix();
           const base = slot.root.matrix;
           for (const s of [-1, 1]) {
+            if ((s < 0 && !hasLeftArmor) || (s > 0 && !hasRightArmor)) continue;
             shell.add(casing, s * 0.46, 0.06, 0, 0.42, 0.31, 0.62, 0, 0, temple ? s * 0.78 : 0, base);
             if (dam) windings.add(trim, s * 0.58, 0, 0, 0.46, 0.46, 0.46, 0, 0.35, 0, base);
             else shell.add(trim, s * 0.49, 0.27, 0, 0.14, temple ? 0.67 : 0.33, 0.23, 0, 0, -s * 0.46, base);
           }
           slot.cone.scale.setScalar(0.92 + Math.sin(time * 12 + e.id) * 0.12);
+          drawEnemyHpBar(e, py + 0.85, 1.18);
+          prevLiveSpecials.set(e.id, { role: e.role, x: e.x, y: py, z: e.z, size: 1 });
           rendered += 1;
         } else {
           dropped += 1;
@@ -3297,21 +3589,25 @@ export function createSpecialEnemyPool(mats: V2Materials, hd2d: Hd2dSpritePack):
         const slot = snipers[si++]!;
         slot.root.visible = true;
         const hoverY = 3.15 + Math.sin(time * 4.2 + e.id) * 0.14;
-        slot.root.position.set(e.x, hoverY, e.z - lean * 0.25);
+        slot.root.position.set(e.x, hoverY, e.z - lean * 0.36);
         slot.root.scale.set(1 + compression, 1 - compression, 1);
-        slot.root.rotation.set(0.14 - lean * 0.22, 0, Math.sin(time * 3 + e.id) * 0.08);
+        slot.root.rotation.set(0.14 - lean * 0.26, 0, Math.sin(time * 3 + e.id) * 0.08);
         slot.root.updateMatrix();
         const base = slot.root.matrix;
-        shell.add('#243549', 0, 0, 0, 0.77, 0.51, 0.88, 0, 0, temple ? 0.79 : 0, base);
+        shell.add(hasRightArmor ? '#243549' : '#161e29', 0, 0, 0, 0.77, 0.51, 0.88, 0, 0, temple ? 0.79 : 0, base);
         shell.add('#ff3352', 0, -0.06, 0.49, 0.29, 0.23, 0.12, 0, 0, 0, base);
         windings.add(optic, 0, -0.06, 0.54, 0.23, 0.23, 0.23, 0, 0, 0, base);
+        // 左右机翼装甲按 66%/33% 血量真实脱落消失，露出裸机中枢
         for (const s of [-1, 1]) {
+          if ((s < 0 && !hasLeftArmor) || (s > 0 && !hasRightArmor)) continue;
           shell.add(casing, s * 0.69, 0.12, 0, 0.84, 0.21, 0.51, 0, 0, s * (temple ? 0.84 : 0.23), base);
           if (dam) {
             windings.add('#54feff', s * 0.71, 0.16, 0.31, 0.38, 0.38, 0.38, 0, 0, 0, base);
             windings.add(casing, s * 0.71, 0.16, 0.25, 0.48, 0.48, 0.48, 0, 0, 0, base);
           } else shell.add(trim, s * 0.91, 0, 0.09, 0.31, 0.49, 0.52, 0, 0, temple ? -s * 0.78 : 0, base);
         }
+        drawEnemyHpBar(e, hoverY + 0.88, 1.24);
+        prevLiveSpecials.set(e.id, { role: e.role, x: e.x, y: hoverY, z: e.z, size: 1 });
         if (e.sniperTargetLane != null) {
           const bounds = getLaneHazardBounds(e.sniperTargetLane);
           slot.laser.visible = e.sniperLockProgress < 0.78 || Math.floor(time * 28) % 2 === 0;
@@ -3340,15 +3636,17 @@ export function createSpecialEnemyPool(mats: V2Materials, hd2d: Hd2dSpritePack):
         rendered += 1;
         const slot = cranes[ci++]!;
         slot.root.visible = true;
-        slot.root.position.set(e.x, 3.55 + Math.sin(time * 3.1 + e.id) * 0.1, e.z - lean * 0.25);
+        const cy = 3.55 + Math.sin(time * 3.1 + e.id) * 0.1;
+        slot.root.position.set(e.x, cy, e.z - lean * 0.36);
         slot.root.scale.set(1 + compression, 1 - compression, 1);
         slot.root.rotation.z = Math.sin(time * 5 + e.id) * 0.06;
         slot.cargo.visible = !e.craneDropped;
         slot.root.updateMatrix();
         const base = slot.root.matrix;
         shell.add('#1b2d40', 0, 0.08, 0, 1.86, 0.29, 1.19, 0, 0, 0, base);
-        shell.add(casing, 0, 0.38, 0, 1.69, 0.46, 1.14, 0, 0, 0, base);
+        if (hasRightArmor) shell.add(casing, 0, 0.38, 0, 1.69, 0.46, 1.14, 0, 0, 0, base);
         for (const s of [-1, 1]) {
+          if ((s < 0 && !hasLeftArmor) || (s > 0 && !hasRightArmor)) continue;
           const spread = e.craneDropped ? 0.49 : 0;
           shell.add(trim, s * (0.75 + spread * 0.4), -0.39, 0, 0.19, 0.96, 0.31, 0, 0, s * spread, base);
           if (temple) {
@@ -3360,6 +3658,8 @@ export function createSpecialEnemyPool(mats: V2Materials, hd2d: Hd2dSpritePack):
           } else for (const k of [0.22, 0.61])
             shell.add('#162436', s * k, 0.39, 0.58, 0.21, 0.47, 0.06, 0, 0, -0.44, base);
         }
+        drawEnemyHpBar(e, cy + 1.05, 1.48);
+        prevLiveSpecials.set(e.id, { role: e.role, x: e.x, y: cy, z: e.z, size: 1.2 });
       } else if (e.role === 'healer_bot') {
         if (hi >= healers.length) {
           dropped += 1;
@@ -3369,18 +3669,21 @@ export function createSpecialEnemyPool(mats: V2Materials, hd2d: Hd2dSpritePack):
         const slot = healers[hi++]!;
         slot.root.visible = true;
         const hy = 1.48 + Math.sin(time * 5.2 + e.id) * 0.14;
-        slot.root.position.set(e.x, hy, e.z - lean * 0.25);
+        slot.root.position.set(e.x, hy, e.z - lean * 0.36);
         slot.root.scale.set(1 + compression, 1 - compression, 1);
         slot.ring.rotation.z = time * 3.8;
         slot.root.updateMatrix();
         const base = slot.root.matrix;
-        shell.add(casing, 0, 0, 0, 1.03, 0.69, 0.79, 0, 0, temple ? 0.79 : 0, base);
-        if (!dam && !temple) shell.add(trim, 0, 0.48, 0, 0.54, 0.19, 0.23, 0, 0, 0, base);
+        shell.add(hasRightArmor ? casing : '#3a495a', 0, 0, 0, 1.03, 0.69, 0.79, 0, 0, temple ? 0.79 : 0, base);
+        if (!dam && !temple && hasRightArmor) shell.add(trim, 0, 0.48, 0, 0.54, 0.19, 0.23, 0, 0, 0, base);
         for (const s of [-1, 1]) {
+          if ((s < 0 && !hasLeftArmor) || (s > 0 && !hasRightArmor)) continue;
           shell.add(trim, s * 0.47, 0, 0, 0.21, 0.85, 0.86, 0, 0, temple ? -s * 0.71 : 0, base);
           if (dam) windings.add('#df9659', s * 0.45, 0.06, 0.39, 0.32, 0.48, 0.41, 0, 0, 0, base);
           if (temple) shell.add(casing, s * 0.8, 0.36, 0, 0.17, 0.78, 0.24, 0, 0, -s * 0.48, base);
         }
+        drawEnemyHpBar(e, hy + 0.96, 1.2);
+        prevLiveSpecials.set(e.id, { role: e.role, x: e.x, y: hy, z: e.z, size: 1 });
         if (e.healTargetId !== null) {
           slot.beam.visible = true;
           slot.positions[0] = e.x;
@@ -3410,20 +3713,31 @@ export function createSpecialEnemyPool(mats: V2Materials, hd2d: Hd2dSpritePack):
           : Math.sin(time * 18) * 0.02;
         const bounceY =
           Math.abs(Math.sin(time * (e.charging ? 26 : isLocked ? 18 : 10) + e.id)) * (e.charging ? 0.08 : 0.03);
-        slot.root.position.set(e.x + vib, 0, e.z - lean * 0.25);
+        slot.root.position.set(e.x + vib, 0, e.z - lean * 0.32);
         slot.root.scale.set(1 + compression, 1 - compression, 1);
         slot.sprite.position.y = bounceY;
         slot.sprite.rotation.set(
-          -0.15 - lean * 0.18,
+          -0.15 - lean * 0.22,
           0,
           vib * 0.55 + (isTracking ? 0.06 * Math.sin(time * 12) : 0),
         );
         const sx = 1.0 + (isLocked ? 0.04 * Math.sin(time * 24) : 0);
         slot.sprite.scale.set(sx, 1.0 / Math.sqrt(sx), 1);
         slot.mat.uniforms.uHitFlash!.value = Math.max(
-          e.hitFlash * 0.6,
+          e.hitFlash * 0.65,
           isLocked ? 0.16 + 0.12 * Math.sin(time * 28) : 0,
         );
+        // 503 无人货车双侧挂装重型钢制保险杠护甲板，66% 掉左板、33% 掉右板并叠加车体焦痕
+        slot.mat.uniforms.uCharred!.value = !hasRightArmor ? 0.52 : !hasLeftArmor ? 0.24 : 0;
+        const tz = e.z - lean * 0.32 + 0.32;
+        if (hasLeftArmor) {
+          shell.add('#d8962e', e.x + vib - 0.86, 0.88 + bounceY, tz, 0.32, 0.84, 0.44, 0, 0.18, 0.1);
+        }
+        if (hasRightArmor) {
+          shell.add('#d8962e', e.x + vib + 0.86, 0.88 + bounceY, tz, 0.32, 0.84, 0.44, 0, -0.18, -0.1);
+        }
+        drawEnemyHpBar(e, 2.75, 1.62);
+        prevLiveSpecials.set(e.id, { role: e.role, x: e.x, y: 0.9, z: e.z, size: 1.4 });
         if (isLocked || e.charging) {
           const bounds = getLaneHazardBounds(e.truckTargetLane);
           slot.warnStrip.visible = true;
@@ -3441,8 +3755,97 @@ export function createSpecialEnemyPool(mats: V2Materials, hd2d: Hd2dSpritePack):
       }
     }
 
+    // 机制怪击杀后 260ms 物理击飞翻滚解体（复用已有批次与 shell 空槽，零新增 DrawCall）
+    for (const [id, prev] of prevLiveSpecials) {
+      if (currentLiveSpecialIds.has(id)) continue;
+      prevLiveSpecials.delete(id);
+      if (prev.z > -38 && prev.z < PLAYER_Z - 0.6 && dyingSpecials.size < 10) {
+        const side = id % 2 === 0 ? 1 : -1;
+        dyingSpecials.set(id, {
+          role: prev.role,
+          isHoloDecoy: prev.isHoloDecoy,
+          x: prev.x,
+          y: prev.y,
+          z: prev.z,
+          size: prev.size,
+          vx: side * (2.8 + (id % 4) * 0.5),
+          vy: 4.5,
+          vz: -11.5,
+          spinZ: side * 7.8,
+          age: 0,
+          maxAge: 0.28,
+        });
+      }
+    }
+    for (const [id, d] of dyingSpecials) {
+      d.age += dt;
+      if (d.age >= d.maxAge) {
+        dyingSpecials.delete(id);
+        continue;
+      }
+      const frozen = d.age < 0.045;
+      if (!frozen) {
+        d.vy -= 24.0 * dt;
+        d.x += d.vx * dt;
+        d.y = Math.max(0.18, d.y + d.vy * dt);
+        d.z += d.vz * dt;
+      }
+      const u = d.age / d.maxAge;
+      const shrink = u > 0.65 ? Math.max(0.08, 1 - (u - 0.65) / 0.35) : 1;
+      const flash = frozen ? 1.0 : Math.max(0, 1 - (d.age - 0.045) * 8);
+      if (
+        d.role === 'volt_leech' ||
+        d.role === 'capacitor_warden' ||
+        d.role === 'prism_weaver' ||
+        d.role === 'audit_turret_drone'
+      ) {
+        const batch =
+          d.role === 'volt_leech'
+            ? voltLeechBatch
+            : d.role === 'capacitor_warden'
+            ? wardenBatch
+            : d.role === 'prism_weaver'
+            ? d.isHoloDecoy
+              ? prismEchoBatch
+              : prismBatch
+            : auditBatch;
+        if (batch.count < ACT_BATCH_CAP) {
+          const di = batch.count++;
+          actPos.set(d.x, d.y, d.z);
+          const dq = new THREE.Quaternion().setFromEuler(
+            new THREE.Euler(-0.2 - (frozen ? 0 : u * 1.1), 0, frozen ? 0 : d.spinZ * (d.age - 0.045)),
+          );
+          actScale.set(d.size * (frozen ? 1.15 : shrink), d.size * (frozen ? 0.85 : shrink), d.size * shrink);
+          actM.compose(actPos, dq, actScale);
+          batch.mesh.setMatrixAt(di, actM);
+          batch.flashes[di] = flash;
+        }
+      } else {
+        // 3D 程序化机制怪与货车死亡残核翻滚倒飞
+        const sc = d.size * shrink;
+        shell.add(
+          frozen ? '#ffffff' : '#263240',
+          d.x,
+          d.y,
+          d.z,
+          0.95 * sc,
+          0.62 * sc,
+          0.95 * sc,
+          frozen ? 0 : u * 4.5,
+          frozen ? 0 : u * 3.2,
+          frozen ? 0 : d.spinZ * (d.age - 0.045),
+        );
+      }
+    }
+    if (hpTrails.size > currentHpIds.size + 16) {
+      for (const id of hpTrails.keys()) {
+        if (!currentHpIds.has(id)) hpTrails.delete(id);
+      }
+    }
+
     shell.end();
     windings.end();
+    hpBars.end();
     for (let i = si; i < snipers.length; i += 1) {
       snipers[i]!.root.visible = false;
       snipers[i]!.laser.visible = false;

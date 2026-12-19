@@ -417,7 +417,7 @@ export function createV2ActEncountersRig(
   // 落雷、球形闪电和接力共用折线段。端点严格落在目标位置，只有中间节点抖动。
   const strokes = new MovingParts(group, 'ArcSegments', 512, new THREE.BoxGeometry(), true);
   const rings = new MovingParts(group, 'RelayRings', 12, new THREE.TorusGeometry(1, 0.038, 6, 36), true);
-  const arms = new MovingParts(group, 'RelayArms', 16, new THREE.BoxGeometry());
+  const arms = new MovingParts(group, 'RelayArms', 32, new THREE.BoxGeometry());
   disposables.push(strokes, rings, arms);
   const plasma = new THREE.Color(0.42, 1.7, 2.4);
   const gold = new THREE.Color(2.28, 1.17, 0.25);
@@ -479,6 +479,7 @@ export function createV2ActEncountersRig(
   const splitCrimson = new THREE.Color(2.35, 0.34, 0.42);
   const omegaCrimson = new THREE.Color(2.65, 0.24, 0.46);
   const resolveEliteWarningPattern = (kind: EliteAttackKind | undefined): WarningPattern => kind ?? 'elite';
+  let latestActiveBoss: V2BossExtView | null = null;
   let voltVisualState: {
     x: number;
     z: number;
@@ -512,6 +513,7 @@ export function createV2ActEncountersRig(
     laneWarnMesh.visible = false;
     voltVisualState = null;
     omniVisualState = null;
+    latestActiveBoss = null;
     const isNonRoute01 = boss && (boss.active || boss.liberationBlend > 0) && encId !== 'boss_route01';
     if (!isNonRoute01 || !boss) {
       mainMat.uniforms.uMap.value = decoyMat.uniforms.uMap.value = null;
@@ -533,6 +535,7 @@ export function createV2ActEncountersRig(
     }
 
     encRoot.visible = boss.active;
+    latestActiveBoss = boss.active ? boss : null;
     const isVolt = encId === 'boss_volt02';
     const isOmni = encId === 'boss_omni99';
     const isOmega = isOmni && (boss.phase === 'to_phase4' || boss.phase === 4 || Boolean(boss.omniOmega));
@@ -1024,6 +1027,53 @@ export function createV2ActEncountersRig(
     rings.begin();
     arms.begin();
     for (const ghost of ghosts) ghost.visible = false;
+    // 2.4) 精英与 Act 2/3 Boss 4 块实体可拆外挂重甲（80%/60%/40%/20% 逐块真消失，与 FX 飞甲 1:1 严格对齐，零新增 DrawCall）
+    const activeBoss = latestActiveBoss;
+    if (
+      activeBoss &&
+      activeBoss.active &&
+      activeBoss.bossKind !== 'route01' &&
+      typeof activeBoss.phase === 'number' &&
+      activeBoss.maxHp > 0 &&
+      !activeBoss.metaPlaque?.active &&
+      !activeBoss.masterSwitch?.active
+    ) {
+      const hpRatio = activeBoss.hp / activeBoss.maxHp;
+      const isOmega = activeBoss.bossKind === 'omni99' && activeBoss.phase === 4;
+      const primaryPlate =
+        activeBoss.bossKind === 'volt02'
+          ? '#c87741'
+          : activeBoss.bossKind === 'omni99'
+            ? isOmega
+              ? '#f5c65c'
+              : '#eef3fa'
+            : '#d4dfe8';
+      const secondaryPlate =
+        activeBoss.bossKind === 'volt02'
+          ? '#478d89'
+          : activeBoss.bossKind === 'omni99'
+            ? isOmega
+              ? '#ff335a'
+              : '#d2ae6b'
+            : '#465b70';
+      const spanX = activeBoss.isActBoss ? 1.92 : 1.18;
+      const baseY = activeBoss.isActBoss ? 2.2 : 1.62;
+      const pw = activeBoss.isActBoss ? 0.82 : 0.56;
+      const ph = activeBoss.isActBoss ? 0.62 : 0.46;
+      const pd = 0.24;
+      const bz = activeBoss.z - activeBoss.hitFlash * 0.18 + 0.44;
+      const plates: ReadonlyArray<{ threshold: number; side: -1 | 1; dy: number; color: string }> = [
+        { threshold: 0.8, side: -1, dy: -0.14, color: primaryPlate },
+        { threshold: 0.6, side: 1, dy: -0.14, color: primaryPlate },
+        { threshold: 0.4, side: -1, dy: 0.68, color: secondaryPlate },
+        { threshold: 0.2, side: 1, dy: 0.68, color: secondaryPlate },
+      ];
+      for (const pl of plates) {
+        if (hpRatio > pl.threshold) {
+          arms.add(pl.color, activeBoss.x + pl.side * spanX, baseY + pl.dy, bz, pw, ph, pd, 0.08, -pl.side * 0.2, pl.side * 0.14);
+        }
+      }
+    }
     // 2.5) VOLT-02 P1 铜质供电链路 & P2 暴露涡轮泄电弧（复用固定容量实例池，端点严格绑定真实活跃电网边界）
     if (voltVisualState) {
       const vs = voltVisualState;
