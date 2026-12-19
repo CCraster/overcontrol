@@ -4830,14 +4830,14 @@ describe('R6 页面真实结算和突击承接回调', () => {
     await flush();
     expect(startDblPage.env.run?.runGeneration).toBe(1);
 
-    // 4) P2-R3-01 / P2-R3-03 / P2-R3-06：续玩持锁期间打开「加桌面」安装引导或战术档案均取消旧续玩；焦点在关闭模态解除 inert 后恢复；重练透传 focusEntryId
+    // 4) P2-R3-01 / P2-R3-03 / P2-R3-06：续玩持锁期间打开「全屏」安装引导或战术档案均取消旧续玩；焦点在关闭模态解除 inert 后恢复；重练透传 focusEntryId
     {
       const installPage = await startTrial();
       installPage.render().components.find((c) => c.onSelectRouteAndDeploy)!.onSelectRouteAndDeploy!('1-1');
       await flush();
       installPage.loadStage.mockClear();
 
-      // 模拟 iOS Safari（无原生全屏 -> 顶部按钮为「加桌面」guide）并挂载可追踪聚焦顺序的虚拟触发按钮
+      // 模拟 iOS Safari（无原生全屏 -> 顶部按钮统一展示为「全屏」guide）并挂载可追踪聚焦顺序的虚拟触发按钮
       const focusOrder: string[] = [];
       const triggerBtn = {
         isConnected: true,
@@ -4866,7 +4866,7 @@ describe('R6 页面真实结算和突击承接回调', () => {
       // 触发一次 resize 让 useFullscreenControl 读取新的 iOS guide 能力
       installPage.events.get('resize')?.();
       const homeBefore = installPage.render().home!;
-      expect(homeBefore.fullscreenLabel).toBe('加桌面');
+      expect(homeBefore.fullscreenLabel).toBe('全屏');
 
       const lockInstall = holdNextLock(installPage);
       const resumeP3 = homeBefore.onResumeOvercontrolRun!();

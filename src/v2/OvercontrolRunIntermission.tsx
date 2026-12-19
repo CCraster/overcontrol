@@ -43,14 +43,19 @@ export function OvercontrolRunIntermission(props: OvercontrolRunIntermissionProp
   return (
     <div className="v2-result-overlay" onPointerDown={(e) => e.stopPropagation()}>
       <div className="v2-protocol-panel v2-run-intermission">
-        <div className="v2-start-eyebrow">
-          {run.trialActOnly ? 'ACT I TRIAL' : 'OVERCONTROL RUN'} // 节点 {Math.min(totalNodes, run.currentNodeIndex + 1)} / {totalNodes} 整备
+        <div className="v2-protocol-top-row">
+          <div>
+            <div className="v2-start-eyebrow">
+              {run.trialActOnly ? 'ACT I TRIAL' : 'OVERCONTROL RUN'} // 节点 {Math.min(totalNodes, run.currentNodeIndex + 1)} / {totalNodes} 整备
+            </div>
+            <h2 className="v2-protocol-title">
+              {needsModPick ? '第 3 幕终极改装接入（三选一）' : '路线决策与 OMNI 行为分析'}
+            </h2>
+          </div>
         </div>
-        <h2 className="v2-protocol-title">
-          {needsModPick ? '第 3 幕终极改装接入（三选一）' : '路线决策与 OMNI 行为分析'}
-        </h2>
 
-        <div className="v2-run-summary-strip">
+        <div className="v2-intermission-scroll">
+          <div className="v2-run-summary-strip">
           <span>余兵 {run.troops}</span>
           <span>护盾 {run.aegisCharges}</span>
           <span>遗物 {Object.keys(run.relicLevels).length}/4</span>
@@ -130,19 +135,20 @@ export function OvercontrolRunIntermission(props: OvercontrolRunIntermissionProp
           <div className="v2-save-warn">最新进度仅保存在当前会话内存，刷新或关闭页面会丢失。</div>
         ) : saveWarning ? <div className="v2-save-warn">{saveWarning}</div> : null}
 
-        <div className="v2-result-actions-pair">
-          <button type="button" className="v2-secondary-btn" onClick={onSaveAndReturnHub}>
-            {isDebugPreview
-              ? '预览不写档 · 返回中枢'
-              : persistenceState === 'persisted'
-                ? '已存档 · 返回中枢'
-                : persistenceState === 'unverified' ? '断点待核实 · 返回中枢' : '仅本会话 · 返回中枢'}
-          </button>
-          {onSaveAndReturnHome ? (
-            <button type="button" className="v2-secondary-btn" onClick={onSaveAndReturnHome}>
-              返回首页
+          <div className="v2-result-actions-pair">
+            <button type="button" className="v2-secondary-btn" onClick={onSaveAndReturnHub}>
+              {isDebugPreview
+                ? '预览不写档 · 返回中枢'
+                : persistenceState === 'persisted'
+                  ? '已存档 · 返回中枢'
+                  : persistenceState === 'unverified' ? '断点待核实 · 返回中枢' : '仅本会话 · 返回中枢'}
             </button>
-          ) : null}
+            {onSaveAndReturnHome ? (
+              <button type="button" className="v2-secondary-btn" onClick={onSaveAndReturnHome}>
+                返回首页
+              </button>
+            ) : null}
+          </div>
         </div>
       </div>
     </div>

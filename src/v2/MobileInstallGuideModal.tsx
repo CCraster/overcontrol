@@ -299,16 +299,20 @@ export function MobileInstallGuideModal({
             </h2>
           </div>
           <button ref={closeBtnRef} type="button" className="v2-settings-x" onClick={onClose} aria-label="关闭引导">
-            ✕
+            <svg className="v2-close-icon" viewBox="0 0 14 14" aria-hidden="true">
+              <path d="M2.5 2.5 11.5 11.5M11.5 2.5 2.5 11.5" />
+            </svg>
           </button>
         </div>
 
-        <p className="v2-install-lead">
-          把 OVERCONTROL 添加到手机主屏幕后，启动时自动隐藏浏览器地址栏，单指滑屏视野更大、操作更跟手。
-        </p>
+        <div className="v2-install-scroll">
+          <p className="v2-install-lead">
+            把 OVERCONTROL 添加到手机主屏幕后，启动时自动隐藏浏览器地址栏，单指滑屏视野更大、操作更跟手。
+          </p>
 
-        <MobileInstallGuideSteps />
-        <LocalRecordNotice />
+          <MobileInstallGuideSteps />
+          <LocalRecordNotice />
+        </div>
 
         <div className="v2-install-actions">
           <button type="button" className="v2-primary-btn" onClick={onClose}>

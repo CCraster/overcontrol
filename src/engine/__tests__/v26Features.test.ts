@@ -1286,18 +1286,26 @@ describe('v2.6.0 404 战术档案 32 词条全视觉映射、16 课实战演练�
     expect(failedClear.warning).toBeTruthy();
     expect(loadCompletedDrills()).toEqual(['gates_and_gold']);
 
-    // 校验 CSS 模态层级严格压过调度中枢(30)/暂停(28)与高对比深墨标题
+    // 校验 CSS 模态层级严格压过调度中枢(30)/暂停(28)、高对比深墨标题、美漫关闭按钮与固定顶栏内部滚动
     const css = readFileSync(join(process.cwd(), 'src', 'v2', 'v2Styles.css'), 'utf8');
     expect(css).toMatch(/\.v2-archive-overlay,\s*\.v2-install-overlay\s*\{[^}]*z-index:\s*44/);
     expect(css).toMatch(/\.v2-install-modal \.v2-result-title[\s\S]*?color:\s*#111822/);
     expect(css).toMatch(/\.v2-drill-hud\s*\{[^}]*position:\s*relative/);
-    // 校验首页文案动态绑定课程总数（不再写死 10 课，P2-R2-04）
+    expect(css).toMatch(/\.v2-settings-x\s*\{[^}]*border:\s*2\.5px solid #090c12[^}]*box-shadow:\s*3px 3px 0 #090c12/);
+    expect(css).toMatch(/\.v2-settings-panel\s*\{[^}]*overflow:\s*hidden/);
+    expect(css).toMatch(/\.v2-settings-scroll\s*\{[^}]*overflow-y:\s*auto/);
+    expect(css).toMatch(/\.v2-install-modal\s*\{[^}]*overflow:\s*hidden/);
+    expect(css).toMatch(/\.v2-install-scroll\s*\{[^}]*overflow-y:\s*auto/);
+    // 校验首页文案动态绑定课程总数、设置面板使用固定顶栏 + 内部滚动，且首页全屏按钮统一为「全屏」
     const homeTsx = readFileSync(join(process.cwd(), 'src', 'v2', 'HomeAndStoryShell.tsx'), 'utf8');
     expect(homeTsx).toContain('TRAINING_DRILLS.length');
     expect(homeTsx).not.toContain('10 课演练');
-    // 校验包版本已升级至 2.8.1
+    expect(homeTsx).toContain('v2-settings-scroll');
+    const viewTsx = readFileSync(join(process.cwd(), 'src', 'v2', 'V2FirstSceneView.tsx'), 'utf8');
+    expect(viewTsx).not.toContain("'加桌面'");
+    // 校验包版本已升级至 2.8.2
     const pkg = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8')) as { version: string };
-    expect(pkg.version).toBe('2.8.1');
+    expect(pkg.version).toBe('2.8.2');
   });
 
   it('跨帧率演练确定性（P1-R3-01）：6/20/30/60/90/120 Hz 下 DRILL-12 有效伤害、通关时刻与 DRILL-01 过门判定严格一致', () => {

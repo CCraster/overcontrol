@@ -507,15 +507,53 @@ html.ios-standalone .v2-viewport {
   cursor: pointer;
 }
 
-.v2-update-close {
-  width: 20px;
-  height: 20px;
-  border: none;
-  background: transparent;
-  color: #3a4658;
-  font-size: 12px;
+.v2-update-text {
   font-weight: 900;
+  color: #101724;
+  white-space: nowrap;
+}
+
+.v2-close-icon {
+  width: 12px;
+  height: 12px;
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.8;
+  stroke-linecap: square;
+  pointer-events: none;
+}
+
+.v2-update-close {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid #090c12;
+  border-radius: 5px;
+  background: #141d2e;
+  color: #fff8e6;
+  box-shadow: 2px 2px 0 #090c12;
   cursor: pointer;
+  flex-shrink: 0;
+  transition: transform 0.08s ease, box-shadow 0.08s ease, background-color 0.12s ease, color 0.12s ease;
+}
+
+.v2-update-close:hover {
+  background: #ff354d;
+  color: #fffaf0;
+}
+
+.v2-update-close:active {
+  transform: translate(1.5px, 1.5px);
+  box-shadow: 0.5px 0.5px 0 #090c12;
+}
+
+.v2-update-close .v2-close-icon {
+  width: 10px;
+  height: 10px;
 }
 
 /* =========================================================
@@ -1056,16 +1094,30 @@ html.ios-standalone .v2-viewport {
 }
 
 .v2-dbg-close {
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: 2px solid #090c12;
-  border-radius: 5px;
+  border-radius: 6px;
   background: #ffca2c;
   color: #090c12;
-  font-size: 12px;
-  font-weight: 950;
   box-shadow: 2px 2px 0 #090c12;
   cursor: pointer;
+  flex-shrink: 0;
+  transition: transform 0.08s ease, box-shadow 0.08s ease, background-color 0.12s ease, color 0.12s ease;
+}
+
+.v2-dbg-close:hover {
+  background: #ff354d;
+  color: #fffaf0;
+}
+
+.v2-dbg-close:active {
+  transform: translate(1.5px, 1.5px);
+  box-shadow: 0.5px 0.5px 0 #090c12;
 }
 
 .v2-dbg-metrics {
@@ -2744,6 +2796,9 @@ html.ios-standalone .v2-viewport {
 }
 
 .v2-protocol-top-row {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -3989,17 +4044,25 @@ html.ios-standalone .v2-viewport {
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.12);
   color: #f3f7ff;
+  box-shadow: 2px 2px 0 #05070c;
   font-size: 10.5px;
   font-weight: 900;
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
+  transition: transform 0.08s ease, box-shadow 0.08s ease, background-color 0.12s ease, color 0.12s ease;
 }
 
 .v2-hub-back-btn:hover,
 .v2-hub-settings-btn:hover {
   background: rgba(255, 202, 44, 0.24);
   color: #ffdd66;
+}
+
+.v2-hub-back-btn:active,
+.v2-hub-settings-btn:active {
+  transform: translate(1.5px, 1.5px);
+  box-shadow: 0.5px 0.5px 0 #05070c;
 }
 
 .v2-hub-tagline-top {
@@ -4158,6 +4221,12 @@ html.ios-standalone .v2-viewport {
   font-size: 11px;
   font-weight: 900;
   cursor: pointer;
+  transition: transform 0.08s ease, box-shadow 0.08s ease;
+}
+
+.v2-home-icon-btn:active {
+  transform: translate(1.5px, 1.5px);
+  box-shadow: 1.5px 1.5px 0 #090c12;
 }
 
 .v2-home-icon-btn.is-muted {
@@ -4911,22 +4980,35 @@ html.ios-standalone .v2-viewport {
 .v2-story-skip-btn {
   flex-shrink: 0;
   white-space: nowrap;
-  padding: 4px 7px;
+  padding: 4px 8px;
   border: 2px solid #090c12;
   border-radius: 6px;
+  box-shadow: 2px 2px 0 #090c12;
   font-size: 10px;
   font-weight: 900;
   cursor: pointer;
+  transition: transform 0.08s ease, box-shadow 0.08s ease, background-color 0.12s ease, color 0.12s ease;
+}
+
+.v2-story-mini-btn:active,
+.v2-story-skip-btn:active {
+  transform: translate(1.5px, 1.5px);
+  box-shadow: 0.5px 0.5px 0 #090c12;
 }
 
 .v2-story-mini-btn {
   background: #eaf0f7;
-  color: #243347;
+  color: #141d2e;
 }
 
 .v2-story-skip-btn {
-  background: #101826;
-  color: #ffffff;
+  background: #141d2e;
+  color: #ffca2c;
+}
+
+.v2-story-skip-btn:hover {
+  background: #ff354d;
+  color: #fffaf0;
 }
 
 .v2-story-stage {
@@ -5218,37 +5300,159 @@ html.ios-standalone .v2-viewport {
   font-size: 13.5px;
 }
 
-/* ---------- 3. 系统设置面板（SettingsModal） ---------- */
+/* ---------- 3. 系统设置面板（SettingsModal：固定顶部深墨标题栏 + 内部独立滚动） ---------- */
 .v2-settings-overlay {
   z-index: 58;
 }
 
 .v2-settings-panel {
   max-width: 416px;
-}
-
-.v2-settings-panel .v2-protocol-title,
-.v2-run-intermission .v2-protocol-title {
-  color: #090c12;
-  text-shadow: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  overflow: hidden;
 }
 
 .v2-settings-head {
+  flex-shrink: 0;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
+  padding: 11px 14px;
+  background: #141d2e;
+  border-bottom: 3px solid #090c12;
+}
+
+.v2-settings-head .v2-start-eyebrow {
+  color: #ffca2c;
+}
+
+.v2-settings-head .v2-protocol-title {
+  margin: 2px 0 0;
+  color: #fffaf0;
+  text-shadow: none;
 }
 
 .v2-settings-close {
-  padding: 5px 10px;
-  border: 2px solid #090c12;
-  border-radius: 6px;
-  background: #edf2f8;
-  color: #101826;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  border: 2.5px solid #090c12;
+  border-radius: 7px;
+  background: #ffca2c;
+  color: #090c12;
+  box-shadow: 2.5px 2.5px 0 #090c12;
   font-size: 11.5px;
-  font-weight: 900;
+  font-weight: 950;
   cursor: pointer;
+  transition: transform 0.08s ease, box-shadow 0.08s ease, background-color 0.12s ease, color 0.12s ease;
+}
+
+.v2-settings-close:hover {
+  background: #ff354d;
+  color: #fffaf0;
+}
+
+.v2-settings-close:active {
+  transform: translate(1.5px, 1.5px);
+  box-shadow: 1px 1px 0 #090c12;
+}
+
+.v2-settings-close .v2-close-icon {
+  width: 10px;
+  height: 10px;
+}
+
+/* 独立滚动体：标题栏与关闭按钮始终固定在弹窗顶部 */
+.v2-settings-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 11px 14px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.v2-settings-scroll > * {
+  flex-shrink: 0;
+}
+
+/* 美漫工业风方形关闭按钮（用于 404 战术档案与移动端全屏引导弹窗右上角） */
+.v2-settings-x {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 2.5px solid #090c12;
+  border-radius: 7px;
+  background: #141d2e;
+  color: #ffca2c;
+  box-shadow: 3px 3px 0 #090c12;
+  cursor: pointer;
+  transition: transform 0.08s ease, box-shadow 0.08s ease, background-color 0.12s ease, color 0.12s ease;
+}
+
+.v2-settings-x:hover {
+  background: #ff354d;
+  color: #fffaf0;
+}
+
+.v2-settings-x:active {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 #090c12;
+}
+
+.v2-settings-x:focus-visible {
+  outline: 2px solid #fffaf0;
+  outline-offset: 2px;
+}
+
+.v2-settings-close:focus-visible,
+.v2-dbg-close:focus-visible,
+.v2-update-close:focus-visible {
+  outline: 2px solid #ffca2c;
+  outline-offset: 2px;
+}
+
+.v2-run-intermission {
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.v2-run-intermission .v2-protocol-top-row {
+  position: static;
+  margin: 0;
+  flex-shrink: 0;
+}
+
+.v2-intermission-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 10px 14px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.v2-intermission-scroll > * {
+  flex-shrink: 0;
 }
 
 .v2-settings-story-box {
@@ -5256,6 +5460,7 @@ html.ios-standalone .v2-viewport {
   border: 2.5px solid #090c12;
   border-radius: 10px;
   background: linear-gradient(135deg, #fff6db 0%, #ffefc2 100%);
+  box-shadow: 3px 3px 0 #090c12;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -5305,7 +5510,8 @@ html.ios-standalone .v2-viewport {
   padding: 8px 10px;
   border: 2px solid #090c12;
   border-radius: 8px;
-  background: rgba(255, 255, 255, 0.85);
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 2px 2px 0 #090c12;
 }
 
 .v2-setting-label {
@@ -5355,9 +5561,16 @@ html.ios-standalone .v2-viewport {
   border-radius: 6px;
   background: #edf2f8;
   color: #1f2e42;
+  box-shadow: 1.5px 1.5px 0 #090c12;
   font-size: 10.5px;
   font-weight: 900;
   cursor: pointer;
+  transition: transform 0.08s ease, box-shadow 0.08s ease;
+}
+
+.v2-vol-pill:active {
+  transform: translate(1px, 1px);
+  box-shadow: 0.5px 0.5px 0 #090c12;
 }
 
 .v2-vol-pill.is-active {
@@ -5528,12 +5741,14 @@ html.ios-standalone .v2-viewport {
 }
 
 /* 视口智能收敛：保证 390×844 / 393×852 / 1280×800 下设置、序章、调度中枢、暂停与战报零无谓滚动 */
-.v2-settings-panel {
-  padding: 12px 14px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+.v2-protocol-panel.v2-settings-panel {
   max-height: calc(100dvh - 36px - var(--safe-top) - var(--safe-bottom));
+}
+
+.v2-result-card.v2-settlement .v2-result-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
 }
 
 .v2-settings-story-box {
@@ -6763,15 +6978,37 @@ html.ios-standalone .v2-viewport {
   color: #3f5268 !important;
 }
 
-/* 移动端添加到主屏幕分步引导 */
+/* 移动端添加到主屏幕分步引导（固定顶栏与操作栏 + 中段独立滚动） */
 .v2-install-modal {
   max-width: 450px;
   max-height: min(88dvh, 740px);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  overflow: hidden;
+}
+
+.v2-install-modal .v2-result-head {
+  flex-shrink: 0;
+  margin: 0;
+}
+
+.v2-install-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 10px 14px 12px;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
+}
+
+.v2-install-scroll > * {
+  flex-shrink: 0;
 }
 
 .v2-install-lead {
@@ -6843,17 +7080,18 @@ html.ios-standalone .v2-viewport {
 
 .v2-install-num {
   flex-shrink: 0;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
+  width: 21px;
+  height: 21px;
+  border-radius: 5px;
   background: #ffbe38;
   color: #0c1420;
-  border: 1.5px solid #090c12;
+  border: 2px solid #090c12;
+  box-shadow: 1.5px 1.5px 0 #090c12;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   font-size: 11px;
-  font-weight: 900;
+  font-weight: 950;
 }
 
 .v2-install-standalone-ok,
@@ -6865,16 +7103,20 @@ html.ios-standalone .v2-viewport {
 }
 
 .v2-install-actions {
+  flex-shrink: 0;
   display: flex;
   gap: 8px;
-  margin-top: 4px;
+  margin-top: 0;
+  padding: 9px 14px 12px;
+  border-top: 2px solid rgba(9, 12, 18, 0.16);
+  background: rgba(255, 247, 228, 0.96);
 }
 
 .v2-install-actions > button {
   flex: 1;
 }
 
-/* 404 战术档案（32 词条真实图鉴 + 16 课全机制实战演练场） */
+/* 404 战术档案（34 词条真实图鉴 + 18 课全机制实战演练场） */
 .v2-archive-modal {
   width: min(94vw, 760px);
   max-width: 760px;
@@ -6885,7 +7127,13 @@ html.ios-standalone .v2-viewport {
   overflow: hidden;
 }
 
+.v2-archive-modal .v2-result-head {
+  flex-shrink: 0;
+  margin: 0 -14px 0;
+}
+
 .v2-archive-main-tabs {
+  flex-shrink: 0;
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px;
@@ -6894,13 +7142,19 @@ html.ios-standalone .v2-viewport {
 .v2-archive-tab-btn {
   padding: 9px 10px;
   border: 2.5px solid #090c12;
-  border-radius: 9px;
+  border-radius: 8px;
   background: #172333;
   color: #e2eefb;
   box-shadow: 3px 3px 0 #090c12;
   font-size: 13px;
   font-weight: 900;
   cursor: pointer;
+  transition: transform 0.08s ease, box-shadow 0.08s ease;
+}
+
+.v2-archive-tab-btn:active {
+  transform: translate(1.5px, 1.5px);
+  box-shadow: 1.5px 1.5px 0 #090c12;
 }
 
 .v2-archive-tab-btn.is-active {
@@ -6909,6 +7163,7 @@ html.ios-standalone .v2-viewport {
 }
 
 .v2-archive-sub-tabs {
+  flex-shrink: 0;
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
@@ -6917,12 +7172,19 @@ html.ios-standalone .v2-viewport {
 .v2-archive-pill {
   padding: 4px 10px;
   border: 2px solid #090c12;
-  border-radius: 999px;
+  border-radius: 6px;
   background: #182536;
   color: #d6e6f7;
+  box-shadow: 2px 2px 0 #090c12;
   font-size: 11.5px;
-  font-weight: 800;
+  font-weight: 900;
   cursor: pointer;
+  transition: transform 0.08s ease, box-shadow 0.08s ease;
+}
+
+.v2-archive-pill:active {
+  transform: translate(1px, 1px);
+  box-shadow: 1px 1px 0 #090c12;
 }
 
 .v2-archive-pill.is-active {
@@ -7297,14 +7559,26 @@ html.ios-standalone .v2-viewport {
 }
 
 .v2-drill-hud-btns button {
-  padding: 2px 7px;
-  border: 1.5px solid #090c12;
+  padding: 3px 8px;
+  border: 2px solid #090c12;
   border-radius: 5px;
   background: #1f334a;
   color: #d9eeff;
+  box-shadow: 2px 2px 0 #090c12;
   font-size: 10.5px;
-  font-weight: 800;
+  font-weight: 900;
   cursor: pointer;
+  transition: transform 0.08s ease, box-shadow 0.08s ease;
+}
+
+.v2-drill-hud-btns button:active {
+  transform: translate(1px, 1px);
+  box-shadow: 1px 1px 0 #090c12;
+}
+
+.v2-cue-label,
+.v2-oc-badge {
+  white-space: nowrap;
 }
 
 .v2-drill-hud-list {

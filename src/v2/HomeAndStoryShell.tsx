@@ -398,6 +398,7 @@ export function HomeScreen(props: HomeScreenProps) {
               <button
                 type="button"
                 className="v2-home-icon-btn is-fullscreen"
+                aria-label={fullscreenLabel === '退出全屏' ? '退出全屏' : '进入全屏'}
                 onClick={onFullscreenAction}
               >
                 {fullscreenLabel}
@@ -1021,13 +1022,17 @@ export function SettingsModal(props: SettingsModalProps) {
             <div className="v2-start-eyebrow">SYSTEM SETTINGS // 终端配置</div>
             <h2 className="v2-protocol-title">系统设置与剧情档案</h2>
           </div>
-          <button type="button" className="v2-settings-close" onClick={onClose}>
-            关闭
+          <button type="button" className="v2-settings-close" onClick={onClose} aria-label="关闭系统设置">
+            <svg className="v2-close-icon" viewBox="0 0 14 14" aria-hidden="true">
+              <path d="M2.5 2.5 11.5 11.5M11.5 2.5 2.5 11.5" />
+            </svg>
+            <span>关闭</span>
           </button>
         </div>
 
-        {/* 剧情回顾入口（用户核心诉求：在设置中随时再次观看背景故事介绍） */}
-        <div className="v2-settings-story-box">
+        <div className="v2-settings-scroll">
+          {/* 剧情回顾入口（用户核心诉求：在设置中随时再次观看背景故事介绍） */}
+          <div className="v2-settings-story-box">
           <div>
             <em>STORY ARCHIVE // 开场序章</em>
             <strong>《2048：全城离线手操反攻》背景介绍</strong>
@@ -1125,10 +1130,11 @@ export function SettingsModal(props: SettingsModalProps) {
           </div>
         ) : null}
 
-        <div className="v2-result-actions">
-          <button type="button" className="v2-secondary-btn" onClick={onClose}>
-            返回
-          </button>
+          <div className="v2-result-actions">
+            <button type="button" className="v2-secondary-btn" onClick={onClose}>
+              返回
+            </button>
+          </div>
         </div>
       </div>
     </div>

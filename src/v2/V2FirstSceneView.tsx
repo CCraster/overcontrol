@@ -2200,11 +2200,9 @@ export function V2FirstSceneView() {
   const fullscreenButtonLabel =
     fullscreenControl === 'exit'
       ? '退出全屏'
-      : fullscreenControl === 'enter'
+      : fullscreenControl === 'enter' || fullscreenControl === 'guide'
         ? '全屏'
-        : fullscreenControl === 'guide'
-          ? '加桌面'
-          : null;
+        : null;
 
   const handleFinishStoryIntro = useCallback(() => {
     setStoryIntroOpen(false);
@@ -2577,7 +2575,9 @@ export function V2FirstSceneView() {
             {updateNotice.updating ? '更新中...' : '立即更新'}
           </button>
           <button type="button" className="v2-update-close" aria-label="关闭" onClick={updateNotice.dismiss}>
-            ✕
+            <svg className="v2-close-icon" viewBox="0 0 14 14" aria-hidden="true">
+              <path d="M2.5 2.5 11.5 11.5M11.5 2.5 2.5 11.5" />
+            </svg>
           </button>
         </div>
       ) : null}

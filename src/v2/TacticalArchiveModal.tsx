@@ -120,7 +120,9 @@ export function TacticalArchiveModal({
             <h2 className="v2-result-title">404 战术档案与实战演练</h2>
           </div>
           <button ref={closeBtnRef} type="button" className="v2-settings-x" onClick={onClose} aria-label="关闭战术档案">
-            ✕
+            <svg className="v2-close-icon" viewBox="0 0 14 14" aria-hidden="true">
+              <path d="M2.5 2.5 11.5 11.5M11.5 2.5 2.5 11.5" />
+            </svg>
           </button>
         </div>
 
