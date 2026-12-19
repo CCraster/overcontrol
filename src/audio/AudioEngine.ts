@@ -4,6 +4,17 @@ import { VOICE_MAP, VOICE_VARIANT_POOLS, getVoiceTier, type InterfaceVoiceId, ty
 import type { VoiceLineDef, WeaponId } from '../content/types';
 import type { SimEvent } from '../engine/types';
 import type { PlayerSettings } from '../storage/saveStore';
+import {
+  computeSafeLoopWindow,
+  createAudioMixGraph,
+  estimateAudioBufferBytes,
+  getAudioContextConstructor,
+  holdAudioParam as holdAudioParamKit,
+  playSilentUnlockBuffer,
+  scheduleAntiPopFadeIn,
+  trimDecodedBufferCache,
+  type AudioMixGraph,
+} from '../vendor/web-game-kit/audio';
 import { BGM_LOOP_SEC } from './bgmTiming';
 
 export type MusicIntensity = 'map' | 'run' | 'overclock' | 'boss2';
@@ -122,10 +133,8 @@ const CRITICAL_EPILOGUE_VOICE_IDS = new Set<string>(
 );
 
 function decodedBytes(buffer: AudioBuffer): number {
-  return (buffer.length ?? Math.round(buffer.duration * 44100)) * (buffer.numberOfChannels ?? 2) * 4;
+  return estimateAudioBufferBytes(buffer);
 }
-
-type AudioWindow = Window & { webkitAudioContext?: typeof AudioContext };
 
 /**
  * OVERCONTROL 混合音频引擎（全面对齐 iOS Safari / WKWebView / PWA 后台音频恢复工程底线）：
@@ -137,6 +146,7 @@ type AudioWindow = Window & { webkitAudioContext?: typeof AudioContext };
  */
 export class AudioEngine {
   private ctx: AudioContext | null = null;
+  private mixGraph: AudioMixGraph | null = null;
   private compressor: DynamicsCompressorNode | null = null;
   private masterGain: GainNode | null = null;
   private bgmBus: GainNode | null = null;
@@ -318,15 +328,9 @@ export class AudioEngine {
     this.clearNonGesturePendingWatch();
   }
 
-  /** 安全保持当前自动化音频参数值（优先 cancelAndHoldAtTime，旧 WebKit/Mock 退化为 cancel + 锚点） */
+  /** 安全保持当前自动化音频参数值（委托 web-game-kit/audio 优先 cancelAndHoldAtTime，旧 WebKit/Mock 自动回退） */
   private holdAudioParam(param: AudioParam, now: number, fallbackValue?: number): void {
-    const ext = param as AudioParam & { cancelAndHoldAtTime?: (t: number) => AudioParam };
-    if (typeof ext.cancelAndHoldAtTime === 'function') {
-      ext.cancelAndHoldAtTime(now);
-    } else {
-      param.cancelScheduledValues(now);
-      param.setValueAtTime(fallbackValue ?? param.value, now);
-    }
+    holdAudioParamKit(param, now, fallbackValue);
   }
 
   /** 为同一次恢复周期设置不可推迟的固定手势恢复截止时间，防止连续触摸反复刷新 350ms 计时器导致永不重建。 */
@@ -364,28 +368,16 @@ export class AudioEngine {
   }
 
   private connectDestinationOutput(): void {
-    if (!this.compressor || !this.ctx || this.ctx.state === 'closed' || this.outputConnected) return;
-    try {
-      this.compressor.connect(this.ctx.destination);
-      this.outputConnected = true;
-    } catch {
-      // ignore
-    }
+    if (!this.mixGraph) return;
+    this.mixGraph.connectOutput();
+    this.outputConnected = this.mixGraph.isOutputConnected();
   }
 
   /** 切后台或系统中断时立刻断开扬声器输出通路（保留录屏流），阻断压缩器前瞻残余样本进入冻结的硬件缓冲导致「哔」声。 */
   private disconnectDestinationOutput(): void {
-    if (!this.compressor || !this.ctx || !this.outputConnected) return;
-    this.outputConnected = false;
-    try {
-      this.compressor.disconnect(this.ctx.destination);
-    } catch {
-      try {
-        this.compressor.disconnect();
-      } catch {
-        // ignore
-      }
-    }
+    if (!this.mixGraph) return;
+    this.mixGraph.disconnectOutput();
+    this.outputConnected = this.mixGraph.isOutputConnected();
   }
 
   private registerOscillator(
@@ -522,30 +514,29 @@ export class AudioEngine {
   }
 
   private getAudioConstructor(): typeof AudioContext | null {
-    if (typeof window === 'undefined') return null;
-    return window.AudioContext || (window as AudioWindow).webkitAudioContext || null;
+    return getAudioContextConstructor();
   }
 
   private createGraph(ctx: AudioContext): void {
-    this.compressor = ctx.createDynamicsCompressor();
-    this.compressor.threshold.value = -10;
-    this.compressor.knee.value = 12;
-    this.compressor.ratio.value = 4;
-    this.compressor.attack.value = 0.004;
-    this.compressor.release.value = 0.14;
-    this.compressor.connect(ctx.destination);
-    this.outputConnected = true;
-
-    this.masterGain = ctx.createGain();
-    this.masterGain.gain.value = 0.94;
-    this.masterGain.connect(this.compressor);
+    const graph = createAudioMixGraph(ctx, {
+      masterGain: 0.94,
+      compressor: { threshold: -10, knee: 12, ratio: 4, attack: 0.004, release: 0.14 },
+      connectOutput: true,
+      connectBgmToMaster: false,
+    });
+    this.mixGraph = graph;
+    this.compressor = graph.compressor;
+    this.masterGain = graph.masterGain;
+    this.bgmBus = graph.bgmBus;
+    this.sfxBus = graph.sfxBus;
+    this.voiceBus = graph.voiceBus;
+    this.outputConnected = graph.isOutputConnected();
 
     this.duckGain = ctx.createGain();
     // 新建或停钟重建上下文时直接依据保留的语音状态、待续播记录与剧情队列锚定 Duck 初始增益，防止 180ms 提前重建漏出 1.0 满音量
     this.duckGain.gain.value = this.shouldDuckBgm() ? 0.42 : 1;
     this.duckGain.connect(this.masterGain);
 
-    this.bgmBus = ctx.createGain();
     this.bgmBus.gain.value = this.settings.bgmVolume * 0.54;
     // 战损与人声的音量包络互不取消。语音中受伤也能在 180ms 后恢复到播报音量。
     this.damageDuck = ctx.createGain();
@@ -560,13 +551,8 @@ export class AudioEngine {
     this.lastHeartbeat = -Infinity;
     this.lastRewardChord = -Infinity;
 
-    this.sfxBus = ctx.createGain();
     this.sfxBus.gain.value = this.settings.sfxVolume * 0.9;
-    this.sfxBus.connect(this.masterGain);
-
-    this.voiceBus = ctx.createGain();
     this.voiceBus.gain.value = this.settings.voiceVolume * 0.88;
-    this.voiceBus.connect(this.masterGain);
 
     ctx.onstatechange = this.onStateChange;
   }
@@ -606,6 +592,7 @@ export class AudioEngine {
     this.stopAllTransientAudio();
     this.buffers.clear();
     this.loadingPromises.clear();
+    this.mixGraph = null;
     this.compressor = null;
     this.masterGain = null;
     this.duckGain = null;
@@ -719,14 +706,7 @@ export class AudioEngine {
 
   /** iOS 要求在同步用户手势调用栈内播放 128 采样静音缓冲（标准 WebAudio 渲染量子）并调用 resume，以唤醒硬件音频路由并避免硬件 DAC 起振杂音。 */
   private playSilentUnlockSample(ctx: AudioContext): void {
-    try {
-      const silent = ctx.createBufferSource();
-      silent.buffer = ctx.createBuffer(1, 128, ctx.sampleRate || 44100);
-      silent.connect(ctx.destination);
-      silent.start(0);
-    } catch {
-      // ignore
-    }
+    playSilentUnlockBuffer(ctx);
   }
 
   private resumePlayback(fromGesture = false): void {
@@ -920,12 +900,7 @@ export class AudioEngine {
   }
 
   private silenceImmediate(): void {
-    const ctx = this.ctx;
-    if (!ctx || ctx.state === 'closed' || !this.masterGain) return;
-    const now = ctx.currentTime;
-    const param = this.masterGain.gain;
-    param.cancelScheduledValues(now);
-    param.setValueAtTime(0, now);
+    this.mixGraph?.silenceMasterImmediate();
   }
 
   private rememberBgmPosition(): void {
@@ -1325,23 +1300,16 @@ export class AudioEngine {
 
   /** 常驻配乐和音效优先。按最近使用顺序回收语音，保留正在播放或等待恢复的源。 */
   private trimVoiceCache(): void {
-    let total = 0;
-    let voices = 0;
-    for (const [key, buffer] of this.buffers) {
-      const bytes = decodedBytes(buffer);
-      total += bytes;
-      if (key.startsWith('voice_')) voices += bytes;
-    }
     const mib = 1024 * 1024;
-    for (const [key, buffer] of this.buffers) {
-      if (voices <= 8 * mib && total <= 40 * mib) break;
-      if (!key.startsWith('voice_') || key === `voice_${this.activeVoiceLineId}` ||
-          key === `voice_${this.pendingVoicePlayback?.lineId}`) continue;
-      this.buffers.delete(key);
-      const bytes = decodedBytes(buffer);
-      voices -= bytes;
-      total -= bytes;
-    }
+    trimDecodedBufferCache(this.buffers, {
+      maxTotalBytes: 40 * mib,
+      categoryPrefix: 'voice_',
+      maxCategoryBytes: 8 * mib,
+      canEvict: (key) =>
+        key.startsWith('voice_') &&
+        key !== `voice_${this.activeVoiceLineId}` &&
+        key !== `voice_${this.pendingVoicePlayback?.lineId}`,
+    });
   }
 
   private async loadBuffer(key: string): Promise<AudioBuffer | null> {
@@ -1661,11 +1629,11 @@ export class AudioEngine {
     src.loop = true;
 
     const exactLoop = BGM_LOOP_SEC[targetKey];
-    let safeStart = 0;
-    if (buf.duration > exactLoop + 0.06) {
-      safeStart = 0.048;
-      src.loopStart = safeStart;
-      src.loopEnd = safeStart + exactLoop;
+    const loopWin = computeSafeLoopWindow(buf.duration, exactLoop);
+    const safeStart = loopWin.safeStart;
+    if (loopWin.loopStart !== undefined && loopWin.loopEnd !== undefined) {
+      src.loopStart = loopWin.loopStart;
+      src.loopEnd = loopWin.loopEnd;
     }
     if (
       (targetKey === 'bgm_run' || targetKey === 'bgm_dam_run' || targetKey === 'bgm_sanctuary_run') &&
@@ -1682,13 +1650,10 @@ export class AudioEngine {
     this.pausedBgm = null;
 
     // 先将新建 GainNode 初始值归零并在 15ms 前瞻锚点后起播渐入，杜绝 WebKit 默认 gain=1.0 漏出一帧「嘟」爆音
-    const startAt = now + 0.015;
-    const fadeDur = fadeIn ? 0.35 : 0.52;
     const g = ctx.createGain();
-    g.gain.value = 0;
-    g.gain.setValueAtTime(0, now);
-    g.gain.setValueAtTime(0, startAt);
-    g.gain.linearRampToValueAtTime(1.0, startAt + fadeDur);
+    const { startAt, endAt } = scheduleAntiPopFadeIn(g, now, 1.0, {
+      fadeDurationSec: fadeIn ? 0.35 : 0.52,
+    });
 
     src.connect(g);
     g.connect(this.bgmBus);
@@ -1699,7 +1664,7 @@ export class AudioEngine {
     this.activeBgmGain = g;
     this.activeBgmStartedAt = startAt - Math.max(0, startOffset - safeStart);
     this.activeBgmFadeInStartAt = startAt;
-    this.activeBgmFadeInEndAt = startAt + fadeDur;
+    this.activeBgmFadeInEndAt = endAt;
 
     // 若循环源被系统意外中止，立即清空状态并自愈重启，永不留下“僵尸源”导致静默！
     src.onended = () => {

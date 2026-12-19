@@ -1,0 +1,10 @@
+{
+  "source": "packages/web-game-kit",
+  "format": "ts",
+  "files": {
+    "audio.ts": "547eb2db54aa5eb5c37f4092ad12364df73dab50c2a274130bb5314e26044349",
+    "display.ts": "39bf1efaf9fb14a5986605c21e9c66096bad68f34f942a0f4a285feaf049518e",
+    "update.ts": "8e78d69ed4dd556a03a9e27ebb09e074391408f530843598c38fb3cb3f0a5849",
+    "vite-build-meta.ts": "dd37cd5a8b0bbbd6f879a93715f888e4a26d378def8bb4b60efdef755f582b33"
+  }
+}
