@@ -504,3 +504,98 @@ export function syncSceneChromeColor(color: string, cssVarName: string = '--scen
     meta.content = color;
   }
 }
+
+export interface VisibleViewportInsetSyncOptions {
+  /** 返回主应用容器节点（用于比对其 100vh 布局高度与真实可见视口高度）。 */
+  getAppElement?: () => HTMLElement | null;
+  /** 写入底部溢出裁切补偿的 CSS 变量名（默认 '--hud-bottom-clip'）。 */
+  bottomClipCssVar?: string;
+  /** 写入真实可见视口高度的 CSS 变量名（默认 '--visible-viewport-h'）。 */
+  visibleHeightCssVar?: string;
+  /** 冷启动后补测延迟（毫秒，默认 [120, 350, 800]），覆盖 iOS 独立 PWA 首次入场视口回弹。 */
+  settleDelaysMs?: readonly number[];
+}
+
+export interface VisibleViewportInsetSnapshot {
+  appHeight: number;
+  visibleHeight: number;
+  overflowBottom: number;
+}
+
+/**
+ * 计算并回写 iOS 独立 PWA 下 100vh 与真实可见视口的底部差值：
+ * 当系统扣除顶部状态栏或冷启动阶段 window.innerHeight < 100vh 时，
+ * 将多出的溢出高度写入 --hud-bottom-clip，避免贴底工具栏与弹窗被推出可见屏底之外。
+ */
+export function syncVisibleViewportInsets(
+  options: VisibleViewportInsetSyncOptions = {},
+): VisibleViewportInsetSnapshot {
+  const {
+    getAppElement,
+    bottomClipCssVar = '--hud-bottom-clip',
+    visibleHeightCssVar = '--visible-viewport-h',
+  } = options;
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return { appHeight: 0, visibleHeight: 0, overflowBottom: 0 };
+  }
+  const root = document.documentElement;
+  const appEl = getAppElement?.() ?? document.body;
+  const rectH = appEl?.getBoundingClientRect?.().height ?? 0;
+  const innerH = window.innerHeight > 0 ? window.innerHeight : rectH;
+  const appHeight = rectH > 0 ? rectH : innerH;
+  const vv = window.visualViewport;
+  const vvH = vv && vv.height > 0 ? vv.height + (vv.offsetTop ?? 0) : innerH;
+  const visibleHeight = Math.min(innerH, vvH);
+  const overflowBottom =
+    Number.isFinite(visibleHeight) && appHeight > visibleHeight + 1
+      ? Math.ceil(appHeight - visibleHeight)
+      : 0;
+  root?.style?.setProperty?.(bottomClipCssVar, `${overflowBottom}px`);
+  root?.style?.setProperty?.(visibleHeightCssVar, `${Math.max(1, Math.round(visibleHeight))}px`);
+  return { appHeight, visibleHeight, overflowBottom };
+}
+
+/**
+ * 挂载真实可见视口与底部裁切补偿同步器（含首帧 rAF、冷启动补测及旋转/缩放监听），
+ * 返回统一的清理函数供应用 dispose 时释放全部监听与定时器。
+ */
+export function installVisibleViewportInsetSync(
+  options: VisibleViewportInsetSyncOptions = {},
+): () => void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return () => {};
+  }
+  const delays = options.settleDelaysMs ?? [120, 350, 800];
+  let disposed = false;
+  const sync = () => {
+    if (disposed) return;
+    syncVisibleViewportInsets(options);
+  };
+  sync();
+  const rafId =
+    typeof window.requestAnimationFrame === 'function' ? window.requestAnimationFrame(sync) : 0;
+  const timers = delays.map((ms) => window.setTimeout(sync, ms));
+
+  window.addEventListener?.('resize', sync);
+  window.addEventListener?.('orientationchange', sync);
+  window.addEventListener?.('pageshow', sync);
+  document.addEventListener?.('visibilitychange', sync);
+  window.visualViewport?.addEventListener?.('resize', sync);
+  window.visualViewport?.addEventListener?.('scroll', sync);
+
+  return () => {
+    disposed = true;
+    if (rafId && typeof window.cancelAnimationFrame === 'function') {
+      window.cancelAnimationFrame(rafId);
+    }
+    for (const t of timers) {
+      window.clearTimeout(t);
+    }
+    window.removeEventListener?.('resize', sync);
+    window.removeEventListener?.('orientationchange', sync);
+    window.removeEventListener?.('pageshow', sync);
+    document.removeEventListener?.('visibilitychange', sync);
+    window.visualViewport?.removeEventListener?.('resize', sync);
+    window.visualViewport?.removeEventListener?.('scroll', sync);
+  };
+}
