@@ -503,6 +503,68 @@ export function syncSceneChromeColor(color: string, cssVarName: string = '--scen
   if (meta) {
     meta.content = color;
   }
+
+  // iOS 26/27 Safari (Liquid Glass) 忽略 meta[name="theme-color"]，由 WebKit updateFixedContainerEdges
+  // 采样贴顶/贴底全宽 position:fixed 元素的实色 background-color 且会缓存首屏采样值。
+  // 对标记 data-chrome-anchor="solid" 的锚点写入实色并在变色时重建节点，强制 Safari 立刻同步新场景色。
+  if (typeof document.querySelectorAll === 'function') {
+    const anchors = document.querySelectorAll<HTMLElement>('[data-chrome-anchor="solid"]');
+    anchors.forEach((anchor) => {
+      const prevColor = anchor.dataset?.chromeColor;
+      if (anchor.style) {
+        anchor.style.backgroundColor = color;
+      }
+      if (anchor.dataset) {
+        anchor.dataset.chromeColor = color;
+      }
+      if (
+        prevColor &&
+        prevColor !== color &&
+        typeof anchor.replaceWith === 'function' &&
+        typeof anchor.cloneNode === 'function'
+      ) {
+        const fresh = anchor.cloneNode(true) as HTMLElement;
+        anchor.replaceWith(fresh);
+        void fresh.offsetHeight;
+      }
+    });
+  }
+}
+
+/**
+ * 幂等挂载 iOS 26/27 Safari (Liquid Glass) 顶底实色采色锚点（data-chrome-anchor="solid"）。
+ * 建议在应用根容器挂载完成后调用一次，或在模板中直接渲染同名节点；配合 syncSceneChromeColor 即可自动驱动系统上下栏变色。
+ */
+export function ensureSafariChromeAnchors(
+  container?: HTMLElement | null,
+): { top: HTMLElement | null; bottom: HTMLElement | null } {
+  if (typeof document === 'undefined') {
+    return { top: null, bottom: null };
+  }
+  const host = container ?? document.body;
+  if (!host || typeof document.createElement !== 'function') {
+    return { top: null, bottom: null };
+  }
+  const ensureOne = (className: string): HTMLElement => {
+    const existing = host.querySelector?.<HTMLElement>(`.${className}`);
+    if (existing) {
+      existing.setAttribute?.('data-chrome-anchor', 'solid');
+      return existing;
+    }
+    const el = document.createElement('div');
+    el.className = className;
+    el.setAttribute('data-chrome-anchor', 'solid');
+    el.setAttribute('aria-hidden', 'true');
+    if (typeof host.prepend === 'function') {
+      host.prepend(el);
+    } else {
+      host.appendChild?.(el);
+    }
+    return el;
+  };
+  const bottom = ensureOne('safari-bottom-chrome-anchor');
+  const top = ensureOne('safari-top-chrome-anchor');
+  return { top, bottom };
 }
 
 export interface VisibleViewportInsetSyncOptions {
