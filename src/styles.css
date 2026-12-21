@@ -917,7 +917,17 @@ html.ios-standalone .oc-stage::after {
   align-items: center;
   justify-content: center;
   padding: calc(16px + var(--safe-top)) 14px calc(16px + var(--safe-bottom));
-  background: rgba(18, 25, 34, 0.58);
+  background:
+    linear-gradient(
+      to bottom,
+      var(--scene-edge, #111822) 0,
+      var(--scene-edge, #111822) calc(max(20px, var(--safe-top)) + 4px),
+      transparent calc(max(20px, var(--safe-top)) + 40px),
+      transparent calc(100% - max(20px, var(--safe-bottom)) - 40px),
+      var(--scene-edge, #111822) calc(100% - max(20px, var(--safe-bottom)) - 4px),
+      var(--scene-edge, #111822) 100%
+    ),
+    rgba(18, 25, 34, 0.58);
   backdrop-filter: blur(4px);
 }
 

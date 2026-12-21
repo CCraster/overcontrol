@@ -2100,6 +2100,15 @@ html.ios-standalone .v2-viewport::before {
   gap: 8px;
   padding: calc(76px + var(--safe-top)) 14px calc(18px + var(--safe-bottom));
   background:
+    linear-gradient(
+      to bottom,
+      var(--scene-edge, #111822) 0,
+      var(--scene-edge, #111822) calc(max(20px, var(--safe-top)) + 4px),
+      transparent calc(max(20px, var(--safe-top)) + 40px),
+      transparent calc(100% - max(20px, var(--safe-bottom)) - 40px),
+      var(--scene-edge, #111822) calc(100% - max(20px, var(--safe-bottom)) - 4px),
+      var(--scene-edge, #111822) 100%
+    ),
     radial-gradient(rgba(9, 12, 18, 0.25) 1.5px, transparent 1.5px) 0 0 / 10px 10px,
     rgba(10, 15, 24, 0.68);
 }
@@ -3077,10 +3086,10 @@ html.ios-standalone .v2-viewport::before {
     linear-gradient(
       to bottom,
       var(--scene-edge, #111822) 0,
-      var(--scene-edge, #111822) calc(max(20px, var(--safe-top)) + 2px),
+      var(--scene-edge, #111822) calc(max(20px, var(--safe-top)) + 4px),
       transparent calc(max(20px, var(--safe-top)) + 44px),
       transparent calc(100% - max(20px, var(--safe-bottom)) - 44px),
-      var(--scene-edge, #111822) calc(100% - max(20px, var(--safe-bottom)) - 2px),
+      var(--scene-edge, #111822) calc(100% - max(20px, var(--safe-bottom)) - 4px),
       var(--scene-edge, #111822) 100%
     ),
     radial-gradient(circle at 50% 24%, rgba(17, 24, 34, 0.72), rgba(17, 24, 34, 0.94) 78%);
@@ -4853,10 +4862,10 @@ html.ios-standalone .v2-viewport::before {
     linear-gradient(
       to bottom,
       var(--scene-edge, #111822) 0,
-      var(--scene-edge, #111822) calc(max(20px, var(--safe-top)) + 2px),
+      var(--scene-edge, #111822) calc(max(20px, var(--safe-top)) + 4px),
       transparent calc(max(20px, var(--safe-top)) + 44px),
       transparent calc(100% - max(20px, var(--safe-bottom)) - 44px),
-      var(--scene-edge, #111822) calc(100% - max(20px, var(--safe-bottom)) - 2px),
+      var(--scene-edge, #111822) calc(100% - max(20px, var(--safe-bottom)) - 4px),
       var(--scene-edge, #111822) 100%
     ),
     radial-gradient(rgba(17, 24, 34, 0.4) 1px, transparent 1.2px) 0 0 / 5px 5px,
@@ -4869,10 +4878,10 @@ html.ios-standalone .v2-viewport::before {
     linear-gradient(
       to bottom,
       var(--scene-edge, #111822) 0,
-      var(--scene-edge, #111822) calc(max(20px, var(--safe-top)) + 2px),
+      var(--scene-edge, #111822) calc(max(20px, var(--safe-top)) + 4px),
       transparent calc(max(20px, var(--safe-top)) + 48px),
       transparent calc(100% - max(20px, var(--safe-bottom)) - 48px),
-      var(--scene-edge, #111822) calc(100% - max(20px, var(--safe-bottom)) - 2px),
+      var(--scene-edge, #111822) calc(100% - max(20px, var(--safe-bottom)) - 4px),
       var(--scene-edge, #111822) 100%
     ),
     radial-gradient(#13213755 1.2px, transparent 1.3px) 0 0 / 6px 6px,
@@ -5482,6 +5491,7 @@ html.ios-standalone .v2-viewport::before {
 /* ---------- 3. 系统设置面板（SettingsModal：固定顶部深墨标题栏 + 内部独立滚动） ---------- */
 .v2-settings-overlay {
   z-index: 58;
+  padding: calc(max(20px, var(--safe-top)) + 8px) 14px calc(max(20px, var(--safe-bottom)) + 8px + var(--hud-bottom-clip, 0px));
 }
 
 .v2-settings-panel {
@@ -5923,7 +5933,7 @@ html.ios-standalone .v2-viewport::before {
 
 /* 视口智能收敛：保证 390×844 / 393×852 / 1280×800 下设置、序章、调度中枢、暂停与战报零无谓滚动 */
 .v2-protocol-panel.v2-settings-panel {
-  max-height: calc(100dvh - 36px - var(--safe-top) - var(--safe-bottom));
+  max-height: calc(100dvh - max(20px, var(--safe-top)) - max(20px, var(--safe-bottom)) - 24px - var(--hud-bottom-clip, 0px));
 }
 
 .v2-result-card.v2-settlement > .v2-result-head,
