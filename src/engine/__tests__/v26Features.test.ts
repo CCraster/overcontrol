@@ -1303,9 +1303,9 @@ describe('v2.6.0 404 战术档案 32 词条全视觉映射、16 课实战演练�
     expect(homeTsx).toContain('v2-settings-scroll');
     const viewTsx = readFileSync(join(process.cwd(), 'src', 'v2', 'V2FirstSceneView.tsx'), 'utf8');
     expect(viewTsx).not.toContain("'加桌面'");
-    // 校验包版本已升级至 2.8.2
+    // 校验包版本已升级至 2.8.3
     const pkg = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8')) as { version: string };
-    expect(pkg.version).toBe('2.8.2');
+    expect(pkg.version).toBe('2.8.3');
   });
 
   it('跨帧率演练确定性（P1-R3-01）：6/20/30/60/90/120 Hz 下 DRILL-12 有效伤害、通关时刻与 DRILL-01 过门判定严格一致', () => {

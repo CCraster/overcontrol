@@ -636,7 +636,10 @@ export function installVisibleViewportInsetSync(
   sync();
   const rafId =
     typeof window.requestAnimationFrame === 'function' ? window.requestAnimationFrame(sync) : 0;
-  const timers = delays.map((ms) => window.setTimeout(sync, ms));
+  const setTimer = typeof window.setTimeout === 'function' ? window.setTimeout.bind(window) : globalThis.setTimeout;
+  const clearTimer =
+    typeof window.clearTimeout === 'function' ? window.clearTimeout.bind(window) : globalThis.clearTimeout;
+  const timers = delays.map((ms) => setTimer(sync, ms));
 
   window.addEventListener?.('resize', sync);
   window.addEventListener?.('orientationchange', sync);
@@ -647,17 +650,21 @@ export function installVisibleViewportInsetSync(
 
   return () => {
     disposed = true;
-    if (rafId && typeof window.cancelAnimationFrame === 'function') {
+    if (rafId && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
       window.cancelAnimationFrame(rafId);
     }
     for (const t of timers) {
-      window.clearTimeout(t);
+      clearTimer(t);
     }
-    window.removeEventListener?.('resize', sync);
-    window.removeEventListener?.('orientationchange', sync);
-    window.removeEventListener?.('pageshow', sync);
-    document.removeEventListener?.('visibilitychange', sync);
-    window.visualViewport?.removeEventListener?.('resize', sync);
-    window.visualViewport?.removeEventListener?.('scroll', sync);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener?.('resize', sync);
+      window.removeEventListener?.('orientationchange', sync);
+      window.removeEventListener?.('pageshow', sync);
+      window.visualViewport?.removeEventListener?.('resize', sync);
+      window.visualViewport?.removeEventListener?.('scroll', sync);
+    }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener?.('visibilitychange', sync);
+    }
   };
 }

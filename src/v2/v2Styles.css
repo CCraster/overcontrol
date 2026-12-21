@@ -1,4 +1,5 @@
 .v2-viewport {
+  --hud-safe-bottom: var(--safe-bottom);
   position: relative;
   width: 100%;
   height: 100%;
@@ -9,17 +10,97 @@
   touch-action: none;
 }
 
-/* iOS 主屏幕独立 PWA（从手机桌面图标进入）必须覆盖 100dvh 回退完整 100vh，避免底部 Home Indicator 露出 34px 色块！ */
+/* iOS 26/27 Safari 画布顶底光学柔边幕（位于 3D 画布与 20px 实色锚条之上、HUD 与底栏之下）：
+ * 顶底实色先越过 max(20px, var(--safe-*)) + 4px 消除 Display P3 与 WebGL sRGB 接缝，再向内平滑羽化；
+ * 底边收敛紧凑，不给路面和主角蒙雾。 */
+.v2-viewport::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 17;
+  pointer-events: none;
+  background:
+    linear-gradient(
+      to bottom,
+      var(--scene-edge, #111822) 0,
+      var(--scene-edge, #111822) calc(max(20px, var(--safe-top)) + 4px),
+      color-mix(in srgb, var(--scene-edge, #111822) 72%, transparent) calc(max(20px, var(--safe-top)) + 28px),
+      color-mix(in srgb, var(--scene-edge, #111822) 28%, transparent) calc(max(20px, var(--safe-top)) + 66px),
+      transparent calc(max(20px, var(--safe-top)) + 108px)
+    ),
+    linear-gradient(
+      to top,
+      var(--scene-edge, #111822) 0,
+      var(--scene-edge, #111822) calc(max(20px, var(--safe-bottom)) + 4px),
+      color-mix(in srgb, var(--scene-edge, #111822) 56%, transparent) calc(max(20px, var(--safe-bottom)) + 26px),
+      transparent calc(max(20px, var(--safe-bottom)) + 58px)
+    );
+}
+
+/* iOS 主屏幕独立 PWA（从手机桌面图标进入）必须覆盖 100dvh 回退完整 100vh，避免底部 Home Indicator 露出 34px 色块！
+ * 独立态仅保留顶部柔边衔接灵动岛实色锚条，底部完全透明由 3D 画面铺满，并为触屏保留底部安全区下限。 */
 @media (display-mode: standalone), (display-mode: fullscreen) {
   .v2-viewport {
     height: 100vh;
     min-height: 100vh;
+  }
+  .v2-viewport::before {
+    background: linear-gradient(
+      to bottom,
+      var(--scene-edge, #111822) 0,
+      var(--scene-edge, #111822) calc(max(20px, var(--safe-top)) + 4px),
+      color-mix(in srgb, var(--scene-edge, #111822) 72%, transparent) calc(max(20px, var(--safe-top)) + 28px),
+      color-mix(in srgb, var(--scene-edge, #111822) 28%, transparent) calc(max(20px, var(--safe-top)) + 66px),
+      transparent calc(max(20px, var(--safe-top)) + 108px)
+    );
   }
 }
 
 html.ios-standalone .v2-viewport {
   height: 100vh;
   min-height: 100vh;
+}
+
+html.ios-standalone .v2-viewport::before {
+  background: linear-gradient(
+    to bottom,
+    var(--scene-edge, #111822) 0,
+    var(--scene-edge, #111822) calc(max(20px, var(--safe-top)) + 4px),
+    color-mix(in srgb, var(--scene-edge, #111822) 72%, transparent) calc(max(20px, var(--safe-top)) + 28px),
+    color-mix(in srgb, var(--scene-edge, #111822) 28%, transparent) calc(max(20px, var(--safe-top)) + 66px),
+    transparent calc(max(20px, var(--safe-top)) + 108px)
+  );
+}
+
+@media (display-mode: standalone) and (pointer: coarse), (display-mode: fullscreen) and (pointer: coarse) {
+  .v2-viewport {
+    --hud-safe-bottom: max(var(--safe-bottom), 24px);
+  }
+}
+
+@media (pointer: coarse) {
+  html.ios-standalone .v2-viewport {
+    --hud-safe-bottom: max(var(--safe-bottom), 24px);
+  }
+}
+
+@media (display-mode: standalone) and (pointer: coarse) and (orientation: landscape),
+  (display-mode: fullscreen) and (pointer: coarse) and (orientation: landscape) {
+  .v2-viewport {
+    --hud-safe-bottom: max(var(--safe-bottom), 14px);
+  }
+}
+
+@media (pointer: coarse) and (orientation: landscape) {
+  html.ios-standalone .v2-viewport {
+    --hud-safe-bottom: max(var(--safe-bottom), 14px);
+  }
+}
+
+@media (min-width: 960px), (hover: hover) and (pointer: fine) {
+  .v2-viewport::before {
+    display: none;
+  }
 }
 
 .v2-canvas-host {
@@ -338,7 +419,7 @@ html.ios-standalone .v2-viewport {
 .v2-bottom-cue {
   position: absolute;
   left: 50%;
-  bottom: calc(12px + var(--safe-bottom));
+  bottom: calc(12px + var(--hud-safe-bottom, var(--safe-bottom)) + var(--hud-bottom-clip, 0px));
   transform: translateX(-50%);
   z-index: 18;
   display: inline-flex;
@@ -369,7 +450,7 @@ html.ios-standalone .v2-viewport {
 .v2-overcontrol-gauge {
   position: absolute;
   left: 50%;
-  bottom: calc(44px + var(--safe-bottom));
+  bottom: calc(44px + var(--hud-safe-bottom, var(--safe-bottom)) + var(--hud-bottom-clip, 0px));
   transform: translateX(-50%);
   z-index: 19;
   display: inline-flex;
@@ -471,7 +552,7 @@ html.ios-standalone .v2-viewport {
 /* 新版本漫画更新提示贴纸（停靠右下角 DBG 上方，粗黑墨线 + 硬边错位投影） */
 .v2-update-toast {
   position: fixed;
-  bottom: calc(48px + var(--safe-bottom));
+  bottom: calc(48px + var(--hud-safe-bottom, var(--safe-bottom)) + var(--hud-bottom-clip, 0px));
   right: 10px;
   z-index: 40;
   display: flex;
@@ -561,7 +642,7 @@ html.ios-standalone .v2-viewport {
    ========================================================= */
 .v2-fps-pill {
   position: absolute;
-  bottom: calc(12px + var(--safe-bottom));
+  bottom: calc(12px + var(--hud-safe-bottom, var(--safe-bottom)) + var(--hud-bottom-clip, 0px));
   left: 10px;
   z-index: 44;
   height: 28px;
@@ -581,10 +662,10 @@ html.ios-standalone .v2-viewport {
 
 @media (max-width: 760px) {
   .v2-bottom-cue.with-fps {
-    bottom: calc(48px + var(--safe-bottom));
+    bottom: calc(48px + var(--hud-safe-bottom, var(--safe-bottom)) + var(--hud-bottom-clip, 0px));
   }
   .v2-overcontrol-gauge.with-fps {
-    bottom: calc(80px + var(--safe-bottom));
+    bottom: calc(80px + var(--hud-safe-bottom, var(--safe-bottom)) + var(--hud-bottom-clip, 0px));
   }
 }
 
@@ -637,7 +718,7 @@ html.ios-standalone .v2-viewport {
 .v2-dbg-fab {
   position: absolute;
   right: 10px;
-  bottom: calc(12px + var(--safe-bottom));
+  bottom: calc(12px + var(--hud-safe-bottom, var(--safe-bottom)) + var(--hud-bottom-clip, 0px));
   z-index: 44;
   min-width: 42px;
   height: 28px;
@@ -658,12 +739,12 @@ html.ios-standalone .v2-viewport {
 .v2-dbg-drawer {
   position: absolute;
   right: 10px;
-  bottom: calc(12px + var(--safe-bottom));
+  bottom: calc(12px + var(--hud-safe-bottom, var(--safe-bottom)) + var(--hud-bottom-clip, 0px));
   z-index: 54;
   display: flex;
   flex-direction: column;
   width: min(356px, calc(100% - 20px));
-  max-height: min(640px, calc(100dvh - 28px - var(--safe-top) - var(--safe-bottom)));
+  max-height: min(640px, calc(var(--visible-viewport-h, 100dvh) - 24px - var(--safe-top) - var(--hud-safe-bottom, var(--safe-bottom))));
   padding: 0 11px 10px;
   overflow: hidden;
   background:
@@ -854,6 +935,9 @@ html.ios-standalone .v2-viewport {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
   padding-right: 2px;
 }
 
@@ -1793,9 +1877,9 @@ html.ios-standalone .v2-viewport {
 .v2-start-card {
   width: min(352px, 100%);
   max-height: calc(100dvh - 36px - var(--safe-top) - var(--safe-bottom));
-  overflow-y: auto;
-  overflow-x: hidden;
-  -webkit-overflow-scrolling: touch;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   pointer-events: auto;
   background:
     radial-gradient(rgba(16, 23, 36, 0.075) 1.2px, transparent 1.2px) 0 0 / 8px 8px,
@@ -2071,9 +2155,9 @@ html.ios-standalone .v2-viewport {
   width: min(362px, 100%);
   max-height: calc(100dvh - 108px - var(--safe-top) - var(--safe-bottom));
   padding: 0 15px 15px;
-  overflow-y: auto;
-  overflow-x: hidden;
-  -webkit-overflow-scrolling: touch;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   background:
     radial-gradient(rgba(16, 23, 36, 0.065) 1.1px, transparent 1.1px) 0 0 / 8px 8px,
     #fff7e4;
@@ -2081,6 +2165,29 @@ html.ios-standalone .v2-viewport {
   border-radius: 9px;
   box-shadow: 7px 7px 0 #090c12;
   color: #101724;
+}
+
+.v2-result-card.v2-settlement,
+.v2-result-card.v2-drill-done-card {
+  padding: 0;
+}
+
+.v2-result-card.v2-settlement > .v2-result-head,
+.v2-result-card.v2-drill-done-card > .v2-result-head {
+  flex: 0 0 auto;
+  margin: 0;
+  z-index: 2;
+}
+
+.v2-result-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 12px 15px 15px;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
 }
 
 .v2-result-head {
@@ -2374,14 +2481,14 @@ html.ios-standalone .v2-viewport {
   background: linear-gradient(90deg, #ff9a24 0%, #ffe36e 100%);
 }
 
-/* 检查站流派改造三选一漫改卡牌面板（暖白漫画工坊图纸板 + 粗黑墨线实体集换卡！） */
+/* 检查站流派改造三选一漫改卡牌面板（固定深墨顶栏 + 独立滚动卡牌区） */
 .v2-protocol-panel {
   width: min(364px, 100%);
   max-height: calc(100dvh - 116px - var(--safe-top) - var(--safe-bottom));
-  padding: 0 14px 14px;
-  overflow-y: auto;
-  overflow-x: hidden;
-  -webkit-overflow-scrolling: touch;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   background:
     radial-gradient(rgba(16, 23, 36, 0.065) 1.1px, transparent 1.1px) 0 0 / 8px 8px,
     #fff7e4;
@@ -2400,6 +2507,14 @@ html.ios-standalone .v2-viewport {
 }
 
 .v2-protocol-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  padding: 10px 14px 14px;
   display: flex;
   flex-direction: column;
   gap: 9px;
@@ -2796,14 +2911,14 @@ html.ios-standalone .v2-viewport {
 }
 
 .v2-protocol-top-row {
-  position: sticky;
-  top: 0;
+  flex: 0 0 auto;
+  position: static;
   z-index: 2;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin: 0 -14px 10px;
+  margin: 0;
   padding: 10px 14px;
   background: #141d2e;
   border-bottom: 3px solid #090c12;
@@ -3119,7 +3234,9 @@ html.ios-standalone .v2-viewport {
   padding: 10px 12px 12px;
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
   display: flex;
   flex-direction: column;
   gap: 9px;
@@ -4017,8 +4134,14 @@ html.ios-standalone .v2-viewport {
   .v2-home-logo {
     max-width: 240px;
   }
-  .v2-story-card {
-    padding: 12px 12px 12px;
+  .v2-story-top {
+    padding: 12px 12px 8px;
+  }
+  .v2-story-scroll {
+    padding: 10px 12px;
+  }
+  .v2-story-footer {
+    padding: 0 12px 12px;
   }
   .v2-story-stage {
     min-height: 128px;
@@ -4080,7 +4203,7 @@ html.ios-standalone .v2-viewport {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: max(12px, env(safe-area-inset-top)) 16px max(12px, env(safe-area-inset-bottom));
+  padding: max(12px, var(--safe-top)) 16px calc(max(12px, var(--hud-safe-bottom, var(--safe-bottom))) + var(--hud-bottom-clip, 0px));
   background: linear-gradient(
     180deg,
     rgba(11, 17, 26, 0.84) 0%,
@@ -4880,11 +5003,10 @@ html.ios-standalone .v2-viewport {
 .v2-story-card {
   width: 100%;
   max-width: 424px;
-  max-height: calc(100dvh - 30px);
-  overflow-y: auto;
-  overflow-x: hidden;
+  max-height: calc(100dvh - 30px - var(--safe-top) - var(--safe-bottom));
+  overflow: hidden;
   box-sizing: border-box;
-  padding: 14px 14px 14px;
+  padding: 0;
   border: 3.5px solid #090c12;
   border-radius: 14px;
   background:
@@ -4894,13 +5016,35 @@ html.ios-standalone .v2-viewport {
   color: #101826;
   display: flex;
   flex-direction: column;
-  gap: 11px;
+  gap: 0;
 }
 
 .v2-story-top {
+  flex: 0 0 auto;
+  z-index: 2;
+  padding: 14px 14px 10px;
+  border-bottom: 2px solid rgba(9, 12, 18, 0.14);
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.v2-story-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  padding: 11px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.v2-story-scroll > * {
+  flex-shrink: 0;
 }
 
 .v2-story-bars {
@@ -5257,11 +5401,13 @@ html.ios-standalone .v2-viewport {
 }
 
 .v2-story-footer {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   width: 100%;
+  padding: 0 14px 14px;
 }
 
 .v2-story-prev-btn {
@@ -5375,6 +5521,7 @@ html.ios-standalone .v2-viewport {
   overflow-x: hidden;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
   padding: 11px 14px 13px;
   display: flex;
   flex-direction: column;
@@ -5445,6 +5592,7 @@ html.ios-standalone .v2-viewport {
   overflow-x: hidden;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
   padding: 10px 14px 13px;
   display: flex;
   flex-direction: column;
@@ -5745,9 +5893,10 @@ html.ios-standalone .v2-viewport {
   max-height: calc(100dvh - 36px - var(--safe-top) - var(--safe-bottom));
 }
 
-.v2-result-card.v2-settlement .v2-result-head {
-  position: sticky;
-  top: 0;
+.v2-result-card.v2-settlement > .v2-result-head,
+.v2-result-card.v2-drill-done-card > .v2-result-head {
+  position: static;
+  margin: 0;
   z-index: 2;
 }
 
@@ -5795,6 +5944,16 @@ html.ios-standalone .v2-viewport {
 
 .v2-result-card {
   padding: 0 14px 12px;
+}
+
+.v2-result-card.v2-settlement,
+.v2-result-card.v2-drill-done-card {
+  padding: 0;
+}
+
+.v2-result-card.v2-settlement > .v2-result-head,
+.v2-result-card.v2-drill-done-card > .v2-result-head {
+  margin: 0;
 }
 
 .v2-result-head {
@@ -7001,6 +7160,7 @@ html.ios-standalone .v2-viewport {
   overflow-x: hidden;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
   padding: 10px 14px 12px;
   display: flex;
   flex-direction: column;
@@ -7197,6 +7357,8 @@ html.ios-standalone .v2-viewport {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
   display: flex;
   flex-direction: column;
   gap: 10px;

@@ -824,12 +824,22 @@ function StoryArchive({ onFinishToHome, onInteractAudio }: StoryIntroModalProps)
           </div>
         </div>
 
-        {/* 中段漫改视觉分镜画框 */}
+        {/* 中段漫改视觉分镜画框与叙事文案独立滚动，保证顶部进度/关闭与底部切幕按钮常驻可见 */}
+        <div className="v2-story-scroll">
         <div
           key={beat.id}
           className={`v2-story-stage is-${beat.visualKind}`}
+          role={isLast ? undefined : 'button'}
+          tabIndex={isLast ? undefined : 0}
+          aria-label={isLast ? undefined : '点击切换下一幕'}
           onClick={() => {
             if (!isLast) goStep(index + 1);
+          }}
+          onKeyDown={(e) => {
+            if (!isLast && (e.key === 'Enter' || e.key === ' ')) {
+              e.preventDefault();
+              goStep(index + 1);
+            }
           }}
         >
           <span className="v2-story-stamp">{beat.stamp}</span>
@@ -907,6 +917,7 @@ function StoryArchive({ onFinishToHome, onInteractAudio }: StoryIntroModalProps)
           <div className="v2-story-headline">{beat.headline}</div>
           <h2 className="v2-story-title">{beat.title}</h2>
           <p className="v2-story-body">{beat.body}</p>
+        </div>
         </div>
 
         {/* 底部控制条 */}

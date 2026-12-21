@@ -17,7 +17,7 @@ import {
   type SaveDataV1,
 } from './storage/saveStore';
 import { IndustrialSlider, IndustrialToggle } from './ui/Controls';
-import { syncSceneChrome } from './ui/sceneChrome';
+import { mountSafariChromeAnchors, syncSceneChrome } from './ui/sceneChrome';
 import { useUpdateCheck } from './ui/useUpdateCheck';
 import { APP_VERSION } from './version';
 
@@ -51,6 +51,7 @@ export function App() {
 
   const mapMountRef = useRef<HTMLDivElement | null>(null);
   const battleMountRef = useRef<HTMLDivElement | null>(null);
+  const chromeHostRef = useRef<HTMLDivElement | null>(null);
   const mapSceneRef = useRef<WorldMapScene | null>(null);
   const battleSceneRef = useRef<BattleScene | null>(null);
   const simRef = useRef<OvercontrolSim | null>(null);
@@ -65,6 +66,10 @@ export function App() {
   pausedRef.current = paused;
 
   // 严格同步 iOS 26/27 Safari 上下系统栏与页面边色，彻底消除上下色块
+  useLayoutEffect(() => {
+    mountSafariChromeAnchors(chromeHostRef.current);
+  }, []);
+
   useLayoutEffect(() => {
     syncSceneChrome(screen);
   }, [screen]);
@@ -327,9 +332,7 @@ export function App() {
 
   return (
     <div className="oc-viewport">
-      {/* iOS Safari 上下边缘光学渐隐锚点（彻底消除系统栏硬色块；独立 PWA 自动隐藏） */}
-      <div className="safari-top-chrome-anchor" aria-hidden="true" />
-      <div className="safari-bottom-chrome-anchor" aria-hidden="true" />
+      <div ref={chromeHostRef} className="safari-chrome-host" aria-hidden="true" />
 
       {/* 预览/发布新版本就绪提示条：实战中自动收纳为右上角不遮挡 HUD 与无线电字幕条的迷你胶囊 */}
       {updateNotice.available ? (

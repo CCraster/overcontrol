@@ -74,7 +74,14 @@ import {
   type PlayerSettings,
   type SettlementReceipts,
 } from '../storage/saveStore';
-import { syncSceneChrome } from '../ui/sceneChrome';
+import {
+  ensureSafariChromeAnchors,
+  installVisibleViewportInsetSync,
+  syncSceneChromeColor,
+  syncStandaloneClass,
+} from '../vendor/web-game-kit/display';
+import { resolveV2SceneChromeColor } from '../ui/sceneChrome';
+import { installAntiZoomGuard } from '../ui/viewportGuard';
 import { useUpdateCheck } from '../ui/useUpdateCheck';
 import {
   scheduleMobileInstallHint,
@@ -874,6 +881,8 @@ export function V2FirstSceneView() {
   const prevTopOverlayOpenRef = useRef<boolean>(false);
   const modalReturnFocusRef = useRef<HTMLElement | null>(null);
   const drillHudRef = useRef<HTMLDivElement | null>(null);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const chromeHostRef = useRef<HTMLDivElement | null>(null);
   const fullscreenRequestEpochRef = useRef<number>(0);
   const onHomeReadyRef = useRef<boolean>(false);
   const logoTapRef = useRef<{ count: number; lastAt: number; timer: number }>({ count: 0, lastAt: 0, timer: 0 });
@@ -1222,7 +1231,30 @@ export function V2FirstSceneView() {
   );
 
   useLayoutEffect(() => {
-    syncSceneChrome('v2');
+    ensureSafariChromeAnchors(chromeHostRef.current);
+  }, []);
+
+  useEffect(() => {
+    const disposeViewportSync = installVisibleViewportInsetSync({
+      getAppElement: () => viewportRef.current,
+      // 避开首帧后 350ms 预热调度中枢的定时器刻度
+      settleDelaysMs: [120, 360, 800],
+    });
+    const disposeAntiZoom = installAntiZoomGuard();
+    const onFullscreenChange = () => syncStandaloneClass();
+    const hasDocEvents = typeof document !== 'undefined' && typeof document.addEventListener === 'function';
+    if (hasDocEvents) {
+      document.addEventListener('fullscreenchange', onFullscreenChange);
+      document.addEventListener('webkitfullscreenchange', onFullscreenChange);
+    }
+    return () => {
+      disposeViewportSync();
+      disposeAntiZoom();
+      if (hasDocEvents && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('fullscreenchange', onFullscreenChange);
+        document.removeEventListener('webkitfullscreenchange', onFullscreenChange);
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -1642,6 +1674,12 @@ export function V2FirstSceneView() {
 
   const relay = hud?.activeRelays[0];
   const stageDef = STAGE_MAP[hud?.stageId ?? save.selectedStageId] ?? STAGE_MAP['1-1'];
+  const inBattleChrome = status !== 'ready' && !storyIntroOpen && !runIntermissionOpen;
+
+  useLayoutEffect(() => {
+    syncSceneChromeColor(resolveV2SceneChromeColor(stageDef.id, inBattleChrome), '--scene-edge');
+    syncStandaloneClass();
+  }, [stageDef.id, inBattleChrome, fullscreenControl]);
   const actDef = ACT_MAP[stageDef.actId];
   const bossTacticKey = getBossTacticStateKey(hud?.boss);
 
@@ -2558,9 +2596,8 @@ export function V2FirstSceneView() {
   );
 
   return (
-    <div className="v2-viewport">
-      <div className="safari-top-chrome-anchor" aria-hidden="true" />
-      <div className="safari-bottom-chrome-anchor" aria-hidden="true" />
+    <div ref={viewportRef} className="v2-viewport">
+      <div ref={chromeHostRef} className="safari-chrome-host" aria-hidden="true" />
 
       {updateNotice.available ? (
         <div className="v2-update-toast" role="status" aria-live="polite" onPointerDown={(e) => e.stopPropagation()}>
@@ -3311,53 +3348,55 @@ export function V2FirstSceneView() {
               </div>
               <span className="v2-pause-stamp is-drill-ok">已掌握</span>
             </div>
-            <p className="v2-drill-done-copy">
-              已完成「{activeDrill.title}」全部核心操作（用时 {activeDrill.elapsedSec.toFixed(1)} 秒，演练进度不占用主档）。
-            </p>
-            <div className="v2-result-actions">
-              {activeDrill.order < TRAINING_DRILLS.length ? (
-                <button
-                  type="button"
-                  className="v2-primary-btn"
-                  onClick={(e) =>
-                    handleStartTrainingDrill(TRAINING_DRILLS[activeDrill.order]!.id, e.nativeEvent)
-                  }
-                >
-                  下一课：{TRAINING_DRILLS[activeDrill.order]!.title} →
-                </button>
-              ) : null}
-              <div className="v2-result-actions-pair">
-                <button
-                  type="button"
-                  className="v2-secondary-btn"
-                  onClick={(e) => handleStartTrainingDrill(activeDrill.drillId, e.nativeEvent, activeDrill.focusEntryId)}
-                >
-                  再练一次
-                </button>
-                {status !== 'victory' ? (
+            <div className="v2-result-body">
+              <p className="v2-drill-done-copy">
+                已完成「{activeDrill.title}」全部核心操作（用时 {activeDrill.elapsedSec.toFixed(1)} 秒，演练进度不占用主档）。
+              </p>
+              <div className="v2-result-actions">
+                {activeDrill.order < TRAINING_DRILLS.length ? (
+                  <button
+                    type="button"
+                    className="v2-primary-btn"
+                    onClick={(e) =>
+                      handleStartTrainingDrill(TRAINING_DRILLS[activeDrill.order]!.id, e.nativeEvent)
+                    }
+                  >
+                    下一课：{TRAINING_DRILLS[activeDrill.order]!.title} →
+                  </button>
+                ) : null}
+                <div className="v2-result-actions-pair">
                   <button
                     type="button"
                     className="v2-secondary-btn"
-                    onClick={() => setDrillBannerDismissed(true)}
+                    onClick={(e) => handleStartTrainingDrill(activeDrill.drillId, e.nativeEvent, activeDrill.focusEntryId)}
                   >
-                    留在场内继续试招
+                    再练一次
                   </button>
-                ) : null}
-              </div>
-              <div className="v2-result-actions-pair">
-                <button
-                  type="button"
-                  className="v2-secondary-btn"
-                  onClick={() => {
-                    handleReturnToHome();
-                    handleOpenArchive('drills');
-                  }}
-                >
-                  返回演练目录
-                </button>
-                <button type="button" className="v2-secondary-btn" onClick={handleReturnToHome}>
-                  返回首页
-                </button>
+                  {status !== 'victory' ? (
+                    <button
+                      type="button"
+                      className="v2-secondary-btn"
+                      onClick={() => setDrillBannerDismissed(true)}
+                    >
+                      留在场内继续试招
+                    </button>
+                  ) : null}
+                </div>
+                <div className="v2-result-actions-pair">
+                  <button
+                    type="button"
+                    className="v2-secondary-btn"
+                    onClick={() => {
+                      handleReturnToHome();
+                      handleOpenArchive('drills');
+                    }}
+                  >
+                    返回演练目录
+                  </button>
+                  <button type="button" className="v2-secondary-btn" onClick={handleReturnToHome}>
+                    返回首页
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -3455,6 +3494,7 @@ export function V2FirstSceneView() {
               {status === 'victory' && hud ? <span className={`v2-rank-badge is-${hud.rank}`}>{hud.rank}</span> : null}
             </div>
 
+            <div className="v2-result-body">
             {status === 'defeat' ? (
               <>
                 <div className="v2-receipt-note">
@@ -3750,6 +3790,7 @@ export function V2FirstSceneView() {
               </> : <p>{defeatInfo.note}</p>}
               {dmgSummary && <DamageReport status={status} summary={dmgSummary} />}
             </details>
+            </div>
           </div>
         </div>
       ) : null}

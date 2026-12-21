@@ -2,7 +2,7 @@
   "name": "OVERCONTROL",
   "short_name": "OVERCONTROL",
   "start_url": "./",
-  "display": "standalone",
+  "display": "fullscreen",
   "orientation": "portrait",
   "background_color": "#111822",
   "theme_color": "#111822",

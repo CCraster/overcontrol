@@ -3,7 +3,13 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createDefaultSave, parseSaveData } from '../../storage/saveStore';
-import { SCENE_CHROME_COLORS, syncSceneChrome } from '../sceneChrome';
+import {
+  SCENE_CHROME_COLORS,
+  STAGE_CHROME_COLORS,
+  resolveV2SceneChromeColor,
+  syncSceneChrome,
+} from '../sceneChrome';
+import { installAntiZoomGuard } from '../viewportGuard';
 
 function collectFiles(dir: string): string[] {
   const out: string[] = [];
@@ -76,10 +82,28 @@ describe('OVERCONTROL 架构、iOS Safari 边缘与视觉规范守卫', () => {
     expect(showcaseSrc).toContain('computeResponsiveFov');
     expect(showcaseSrc).toContain('getRenderTarget().setSize');
     expect(existsSync(join(process.cwd(), 'public', 'manifest.webmanifest'))).toBe(true);
+    const manifestJson = JSON.parse(readFileSync(join(process.cwd(), 'public', 'manifest.webmanifest'), 'utf8')) as {
+      display?: string;
+    };
+    expect(manifestJson.display).toBe('fullscreen');
+    expect(css).toContain('background-color: var(--scene-edge);');
+    expect(css).toContain('height: max(20px, var(--safe-top));');
+    expect(css).toContain('height: max(20px, var(--safe-bottom));');
+    expect(css).toContain('touch-action: none;');
+    expect(v2Css).toContain('--hud-bottom-clip');
+    expect(v2Css).toContain('.v2-viewport::before');
+    expect(v2Css).toContain('.v2-result-body');
+    expect(v2Css).toContain('.v2-story-scroll');
     expect(SCENE_CHROME_COLORS.map).toMatch(/^#/);
     expect(SCENE_CHROME_COLORS.battle).toMatch(/^#/);
     expect(SCENE_CHROME_COLORS.v2).toMatch(/^#/);
+    for (const id of ['1-1', '1-2', '1-3', '2-1', '2-2', '2-3', '3-1', '3-2', '3-3'] as const) {
+      expect(STAGE_CHROME_COLORS[id]).toMatch(/^#[0-9a-f]{6}$/i);
+      expect(resolveV2SceneChromeColor(id, false)).toBe('#111822');
+      expect(resolveV2SceneChromeColor(id, true)).toBe(STAGE_CHROME_COLORS[id]);
+    }
     expect(typeof syncSceneChrome).toBe('function');
+    expect(typeof installAntiZoomGuard).toBe('function');
   });
 
   it('预览/发布版本热检测提示条已接入并兼容 BASE_URL', () => {

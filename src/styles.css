@@ -30,12 +30,17 @@ body,
   height: 100%;
   overflow: hidden;
   overscroll-behavior: none;
+  touch-action: none;
   background: var(--scene-edge);
   color: var(--oc-ink);
   font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', 'Segoe UI', sans-serif;
   -webkit-text-size-adjust: 100%;
   user-select: none;
   -webkit-user-select: none;
+}
+
+button {
+  touch-action: manipulation;
 }
 
 .oc-viewport {
@@ -48,7 +53,36 @@ body,
   background: var(--scene-edge);
 }
 
-/* iOS 独立 PWA 模式回退完整 100vh，并隐藏浏览器上下光学渐隐锚点 */
+/* iOS 26/27 Safari (Liquid Glass) 顶底实色采色锚点：
+ * - WebKit updateFixedContainerEdges 忽略纯 linear-gradient，必须使用 width:100%、height>=20px 且不透明 background-color；
+ * - z-index: 16 严格低于 HUD(20) 与底部提示条(18)，柔边交由 .v2-viewport::before(17) 承接；
+ * - 独立全屏 PWA 保留顶部实色条、隐藏底部锚条，桌面精确指针设备自动隐藏。 */
+.safari-chrome-host {
+  display: contents;
+}
+
+.safari-top-chrome-anchor,
+.safari-bottom-chrome-anchor {
+  position: fixed;
+  left: 0;
+  right: 0;
+  width: 100%;
+  z-index: 16;
+  pointer-events: none;
+  background-color: var(--scene-edge);
+}
+
+.safari-top-chrome-anchor {
+  top: 0;
+  height: max(20px, var(--safe-top));
+}
+
+.safari-bottom-chrome-anchor {
+  bottom: 0;
+  height: max(20px, var(--safe-bottom));
+}
+
+/* iOS 独立 PWA 模式回退完整 100vh，保留顶部实色采色锚条并隐藏底部锚条与旧版 legacy 渐变幕 */
 @media (display-mode: standalone), (display-mode: fullscreen) {
   html,
   body,
@@ -58,7 +92,11 @@ body,
     height: 100vh;
     min-height: 100vh;
   }
-  .safari-top-chrome-anchor,
+  .safari-top-chrome-anchor {
+    display: block;
+    height: max(20px, var(--safe-top));
+    background-color: var(--scene-edge);
+  }
   .safari-bottom-chrome-anchor,
   .oc-stage::after {
     display: none;
@@ -74,40 +112,15 @@ html.ios-standalone .v2-viewport {
   min-height: 100vh;
 }
 
-html.ios-standalone .safari-top-chrome-anchor,
+html.ios-standalone .safari-top-chrome-anchor {
+  display: block;
+  height: max(20px, var(--safe-top));
+  background-color: var(--scene-edge);
+}
+
 html.ios-standalone .safari-bottom-chrome-anchor,
 html.ios-standalone .oc-stage::after {
   display: none;
-}
-
-/* iOS 26/27 Safari 上下系统栏单色锚点：z-index 高于 HUD，保证浏览器边缘像素采样与 theme-color 100% 一致 */
-.safari-top-chrome-anchor,
-.safari-bottom-chrome-anchor {
-  position: fixed;
-  left: 0;
-  right: 0;
-  z-index: 25;
-  pointer-events: none;
-  background: linear-gradient(
-    var(--edge-direction),
-    var(--scene-edge) 0%,
-    var(--scene-edge) 22%,
-    color-mix(in srgb, var(--scene-edge) 74%, transparent) 52%,
-    color-mix(in srgb, var(--scene-edge) 22%, transparent) 82%,
-    transparent 100%
-  );
-}
-
-.safari-top-chrome-anchor {
-  --edge-direction: 180deg;
-  top: 0;
-  height: max(18px, calc(var(--safe-top) + 12px));
-}
-
-.safari-bottom-chrome-anchor {
-  --edge-direction: 0deg;
-  bottom: 0;
-  height: max(22px, calc(var(--safe-bottom) + 14px));
 }
 
 .oc-stage {
@@ -140,7 +153,9 @@ html.ios-standalone .oc-stage::after {
 /* 桌面大屏与精确指针浏览器隐藏移动 Safari 上下系统栏锚点，避免桌面端上下出现多余渐变色块 */
 @media (min-width: 960px), (hover: hover) and (pointer: fine) {
   .safari-top-chrome-anchor,
-  .safari-bottom-chrome-anchor {
+  .safari-bottom-chrome-anchor,
+  html.ios-standalone .safari-top-chrome-anchor,
+  html.ios-standalone .safari-bottom-chrome-anchor {
     display: none;
   }
   .oc-stage::after {
